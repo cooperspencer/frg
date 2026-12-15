@@ -243,6 +243,20 @@ func accountTab(ctx *Ctx) *Tab {
 		for _, k := range keys {
 			rows = append(rows, Row{Cols: []string{st.Accent.Render("ssh key"), k.Title, st.Faint.Render(k.Fingerprint), st.Faint.Render(ago(k.CreatedAt))}, Data: accountItem{kind: "key", id: k.ID}})
 		}
+		gpgKeys, _ := f.GPGKeys(c, ctx.User.ID)
+		for _, k := range gpgKeys {
+			detail := strings.Join(k.Emails, ", ")
+			if detail == "" {
+				detail = k.PrimaryUID
+			}
+			if !k.ExpiresAt.IsZero() {
+				if detail != "" {
+					detail += " · "
+				}
+				detail += "exp " + k.ExpiresAt.Format("2006-01-02")
+			}
+			rows = append(rows, Row{Cols: []string{st.StatusOK.Render("gpg key"), k.KeyID, st.Faint.Render(SanitizeLine(detail)), st.Faint.Render(ago(k.CreatedAt))}, Data: accountItem{kind: "gpg", id: k.ID}})
+		}
 		toks, _ := f.Store.AccessTokens(c, ctx.User.ID)
 		for _, tk := range toks {
 			rows = append(rows, Row{Cols: tokenRowCols(st, tk), Data: accountItem{kind: "token", id: tk.ID}})
@@ -253,7 +267,7 @@ func accountTab(ctx *Ctx) *Tab {
 		}
 		return rows
 	}
-	t.Keys = []Key{{"a", "add ssh key"}, {"t", "new API token"}, {"s", "CI secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
+	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "a":
@@ -263,6 +277,15 @@ func accountTab(ctx *Ctx) *Tab {
 						return nil, err
 					}
 					return tea.Sequence(pop, toast("key added")), nil
+				})), true
+		case "g":
+			return push(NewForm(ctx, "Add GPG key", []*Field{{Label: "Public key", Multiline: true, Placeholder: "-----BEGIN PGP PUBLIC KEY BLOCK-----", Hint: "export with: gpg --armor --export <key-id>"}},
+				func(v map[string]string) (tea.Cmd, error) {
+					gk, err := f.AddGPGKey(c, ctx.User, v["Public key"])
+					if err != nil {
+						return nil, err
+					}
+					return tea.Sequence(pop, toast("GPG key "+gk.KeyID+" added")), nil
 				})), true
 		case "t":
 			return push(newTokenForm(ctx)), true
@@ -274,7 +297,7 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(renameForm(ctx, ctx.User, pop)), true
 		case "e":
 			u := ctx.User
-			return push(NewForm(ctx, "Edit profile", []*Field{{Label: "Full name", Value: u.FullName}, {Label: "Email", Value: u.Email, Hint: "used for merge commits"}},
+			return push(NewForm(ctx, "Edit profile", []*Field{{Label: "Full name", Value: u.FullName}, {Label: "Email", Value: u.Email, Hint: "used for merge commits and SSH signature verification"}},
 				func(v map[string]string) (tea.Cmd, error) {
 					u.FullName, u.Email = v["Full name"], v["Email"]
 					if err := f.Store.UpdateUser(c, u); err != nil {
@@ -292,6 +315,8 @@ func accountTab(ctx *Ctx) *Tab {
 					switch it.kind {
 					case "key":
 						return f.Store.DeleteSSHKey(c, ctx.User.ID, it.id)
+					case "gpg":
+						return f.DeleteGPGKey(c, ctx.User, it.id)
 					case "secret":
 						return f.DeleteOwnerSecret(c, ctx.User, ctx.User, it.name)
 					}

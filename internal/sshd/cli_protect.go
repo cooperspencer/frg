@@ -46,6 +46,7 @@ type protectSetCmd struct {
 	AllowDelete    bool   `help:"Allow deleting the branch."`
 	BlockOnChanges bool   `default:"true" negatable:"" help:"No merging while changes are requested."`
 	AdminsBypass   bool   `help:"Repository admins can bypass the rules."`
+	RequireSigned  bool   `help:"Require all commits to have a verified GPG or SSH signature."`
 	Repo           string `arg:"" help:"owner/name"`
 	Pattern        string `arg:"" help:"Branch name or pattern, e.g. main or release/*."`
 }
@@ -56,7 +57,7 @@ func (x *protectSetCmd) Run(c *CLI) error {
 		return err
 	}
 	rule := protect.Rule{Pattern: x.Pattern, Push: x.Push, Approvals: x.Approvals, AllowForce: x.AllowForce, AllowDelete: x.AllowDelete,
-		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass}
+		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned}
 	if x.Checks != "" {
 		rule.Checks = strings.Split(x.Checks, ",")
 	}

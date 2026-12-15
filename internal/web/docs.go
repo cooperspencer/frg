@@ -19,8 +19,12 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
 
 ## Users
     GET    /api/v1/user                         current user
+    GET    /api/v1/user/gpg-keys                list your GPG keys
+    POST   /api/v1/user/gpg-keys                {armored_public_key}  add a GPG key (admin scope)
+    DELETE /api/v1/user/gpg-keys/{id}           remove a GPG key (admin scope)
     PATCH  /api/v1/users/{name}                 rename a user or org: {"name": "new"}
     GET    /api/v1/users/{name}
+    GET    /api/v1/users/{name}/gpg-keys        list a user's GPG public keys
     GET    /api/v1/users/{name}/heatmap         contributions of the last year in 15-minute buckets:
                                                 [{timestamp, contributions}] (readable repos only)
     GET    /api/v1/notifications
@@ -50,8 +54,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    .../branches | .../tags
     POST   .../branches                         {name, from?}   from: branch, tag or commit (default branch)
     POST   .../tags                             {name, target?, message?}   message: annotated tag
-    GET    .../commits?ref=&path=&limit=&skip=
-    GET    .../commits/{sha}                    commit + per-file patches
+    GET    .../commits?ref=&path=&limit=&skip=  each includes GPG/SSH signature verification
+    GET    .../commits/{sha}                    commit (with verification) + per-file patches
     POST   .../commits/{sha}/revert             {branch?, pull_request?}  undo a commit with a new one
                                                 (pull_request: on a new branch, with a PR)
     POST   .../commits/{sha}/cherry-pick        {branch, pull_request?}  apply a commit to branch
@@ -78,7 +82,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     PUT    .../protections/{pattern}            {push: write|admin|none, required_approvals,
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
                                                  allow_delete, block_on_requested_changes,
-                                                 admins_bypass}   (repo admin)
+                                                 require_signed_commits, admins_bypass}   (repo admin)
     DELETE .../protections/{pattern}            (repo admin)
 
     {pattern} is a branch name or glob (main, release/*). Pushes over SSH and HTTP,

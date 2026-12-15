@@ -54,6 +54,7 @@ type root struct {
 	Runner        runnerCmds  `cmd:"" help:"CI runners (admin)."`
 	User          userCmds    `cmd:"" help:"Users."`
 	Key           keyCmds     `cmd:"" help:"Your SSH keys."`
+	GPG           gpgCmds     `cmd:"" name:"gpg" help:"Your GPG keys."`
 	Token         tokenCmds   `cmd:"" help:"Your API tokens."`
 	Org           orgCmds     `cmd:"" help:"Organizations."`
 	Notifications notifCmds   `cmd:"" help:"Your inbox."`

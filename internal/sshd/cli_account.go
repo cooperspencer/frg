@@ -25,6 +25,7 @@ type userCmds struct {
 	Delete userDeleteCmd `cmd:"" help:"Delete a user and their repositories (admin)."`
 	Admin  userAdminCmd  `cmd:"" help:"Grant or revoke site admin (admin)."`
 	Addkey userAddKeyCmd `cmd:"" help:"Add an SSH key to a user (admin)."`
+	Addgpg userAddGPGCmd `cmd:"" help:"Add a GPG public key to a user (admin)."`
 	Rename userRenameCmd `cmd:"" help:"Rename yourself, or a user (admin) or organization (its owners)."`
 }
 

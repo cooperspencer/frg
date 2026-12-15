@@ -10,6 +10,7 @@ import (
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
+	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -281,20 +282,57 @@ func (s *repoState) refPicker() Page {
 
 // ---------------------------------------------------------------- commits
 
+func sigBadge(st *Styles, v *sigverify.Verification) string {
+	if v == nil || v.Reason == sigverify.ReasonUnsigned {
+		return " "
+	}
+	if v.Verified {
+		return st.StatusOK.Render("✓")
+	}
+	switch v.Reason {
+	case sigverify.ReasonBadSignature, sigverify.ReasonRevokedKey, sigverify.ReasonExpiredKey:
+		return st.StatusFail.Render("✗")
+	default:
+		return st.StatusRun.Render("?")
+	}
+}
+
+func sigDetailLine(st *Styles, v *sigverify.Verification) string {
+	if v == nil || v.Reason == sigverify.ReasonUnsigned {
+		return ""
+	}
+	fmtLabel := strings.ToUpper(v.Format)
+	if v.Verified {
+		return st.StatusOK.Render("✓ Verified") + st.Subtle.Render(fmt.Sprintf(" · %s key %s · signed by %s", fmtLabel, v.KeyID, SanitizeLine(v.Signer)))
+	}
+	var parts []string
+	parts = append(parts, v.HumanReason())
+	if fmtLabel != "" && v.KeyID != "" {
+		parts = append(parts, fmt.Sprintf("%s key %s", fmtLabel, v.KeyID))
+	} else if fmtLabel != "" {
+		parts = append(parts, fmtLabel)
+	}
+	if v.Signer != "" {
+		parts = append(parts, "signer "+SanitizeLine(v.Signer))
+	}
+	return st.StatusFail.Render("✗ Unverified") + st.Subtle.Render(" · "+strings.Join(parts, " · "))
+}
+
 func (s *repoState) commitList(p string) *Tab {
 	st := s.ctx.St
-	t := &Tab{Name: "Commits", List: NewList(st, Column{Title: "SHA", Width: 8}, Column{Title: "MESSAGE", Flex: 3}, Column{Title: "AUTHOR", Width: 16}, Column{Title: "WHEN", Width: 10, Right: true})}
+	t := &Tab{Name: "Commits", List: NewList(st, Column{Title: "SHA", Width: 8}, Column{Title: "", Width: 1}, Column{Title: "MESSAGE", Flex: 3}, Column{Title: "AUTHOR", Width: 16}, Column{Title: "WHEN", Width: 10, Right: true})}
 	t.Header = func() string { return " " + st.Label.Render(" "+trimRef(s.ref)+" ") }
 	t.Load = func() []Row {
 		cs, err := s.git.Log(s.ctx.Ctx, s.ref, 0, 500, p)
 		if err != nil {
 			t.List.Empty = "No commits."
 		}
+		s.ctx.F.VerifyCommits(s.ctx.Ctx, cs)
 		var rows []Row
 		for _, c := range cs {
 			c := c
 			subj := SanitizeLine(c.Subject)
-			rows = append(rows, Row{Cols: []string{st.Accent.Render(c.Short()), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))},
+			rows = append(rows, Row{Cols: []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))},
 				Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Author, Data: &c})
 		}
 		return rows
@@ -356,6 +394,12 @@ func (s *repoState) commitPage(c *gitx.Commit) Page {
 		b.WriteString("\n" + SanitizeText(c.Body) + "\n")
 	}
 	b.WriteString("\n" + st.Subtle.Render(fmt.Sprintf("%s <%s> · %s · %s", SanitizeLine(c.Author), SanitizeLine(c.AuthorEmail), c.When.Format("2006-01-02 15:04"), c.SHA)) + "\n")
+	if c.Verification == nil {
+		s.ctx.F.VerifyCommit(s.ctx.Ctx, c)
+	}
+	if line := sigDetailLine(st, c.Verification); line != "" {
+		b.WriteString(line + "\n")
+	}
 	if c.ChangeID != "" {
 		b.WriteString(st.Faint.Render("jj change ") + st.Label.Render(c.ChangeID) + "\n")
 	}

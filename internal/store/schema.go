@@ -472,4 +472,23 @@ SELECT id, repo_id, tag, title, notes, author_id, created_at FROM releases;
 DROP TABLE releases;
 ALTER TABLE releases_new RENAME TO releases;
 `,
+	// 15: GPG keys for commit signature verification, and branch protection
+	// requiring verified signed commits (GPG or SSH).
+	`
+CREATE TABLE gpg_keys (
+	id          INTEGER PRIMARY KEY,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	key_id      TEXT NOT NULL,
+	fingerprint TEXT NOT NULL UNIQUE,
+	subkey_ids  TEXT NOT NULL DEFAULT '',
+	emails      TEXT NOT NULL DEFAULT '',
+	primary_uid TEXT NOT NULL DEFAULT '',
+	public_key  TEXT NOT NULL,
+	expires_at  INTEGER NOT NULL DEFAULT 0,
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX gpg_keys_user ON gpg_keys(user_id);
+
+ALTER TABLE branch_protections ADD COLUMN require_signed INTEGER NOT NULL DEFAULT 0;
+`,
 }

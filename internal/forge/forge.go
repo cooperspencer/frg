@@ -862,6 +862,7 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		return st, err
 	}
 	st.Commits, _ = g.CommitsBetween(ctx, mb, head)
+	f.VerifyCommits(ctx, st.Commits)
 	st.Files, _ = g.Diff(ctx, mb, head)
 	headSHA := i.PR.HeadSHA
 	if i.State == "open" {

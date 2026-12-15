@@ -92,7 +92,14 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 		return nil, nil
 	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
-	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
+	env = protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
+	for _, rule := range rules {
+		if rule.RequireSigned {
+			env = append(env, protect.EnvDB+"="+dbPath(f.Cfg))
+			break
+		}
+	}
+	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env
 }
 
 // DeleteBranch deletes a branch unless it is the default or protected.
@@ -182,6 +189,17 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 					out = append(out, fmt.Sprintf("required check %q is %s", name, s))
 				}
 			}
+		}
+	}
+	if rule.RequireSigned {
+		unsigned := 0
+		for _, c := range st.Commits {
+			if c.Verification == nil || !c.Verification.Verified {
+				unsigned++
+			}
+		}
+		if unsigned > 0 {
+			out = append(out, fmt.Sprintf("%d commit(s) lack a verified signature", unsigned))
 		}
 	}
 	return out

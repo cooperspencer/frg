@@ -204,6 +204,9 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	if err := protect.CheckPush(rules, access, protect.Update{Old: head, New: sha, Ref: ref}, isAncestor); err != nil {
 		return nil, fmt.Errorf("%w; use a pull request instead", err)
 	}
+	if rule, ok := protect.Effective(rules, branch); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
+		return nil, fmt.Errorf("%s is protected: signed commits are required (revert or cherry-pick locally and push)", branch)
+	}
 	if err := g.UpdateRef(ctx, ref, sha, head); err != nil {
 		return nil, fmt.Errorf("%s moved meanwhile; try again", branch)
 	}

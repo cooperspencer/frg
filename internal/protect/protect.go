@@ -13,6 +13,8 @@ import (
 	"os/exec"
 	"path"
 	"strings"
+
+	"github.com/cooperspencer/frg/internal/sigverify"
 )
 
 // Who may push directly to a protected branch.
@@ -32,6 +34,7 @@ type Rule struct {
 	Checks         []string `json:"required_checks"` // pipeline names; "*" = all of them
 	BlockOnChanges bool     `json:"block_on_requested_changes"`
 	AdminBypass    bool     `json:"admins_bypass"`
+	RequireSigned  bool     `json:"require_signed_commits"`
 }
 
 // Validate normalises and checks a rule.
@@ -104,6 +107,9 @@ func (r Rule) Summary() string {
 	if !r.AllowDelete {
 		p = append(p, "no delete")
 	}
+	if r.RequireSigned {
+		p = append(p, "signed commits")
+	}
 	if r.AdminBypass {
 		p = append(p, "admins bypass")
 	}
@@ -136,6 +142,7 @@ func Effective(rules []Rule, branch string) (Rule, bool) {
 		out.Checks = append(out.Checks, r.Checks...)
 		out.BlockOnChanges = out.BlockOnChanges || r.BlockOnChanges
 		out.AdminBypass = out.AdminBypass && r.AdminBypass
+		out.RequireSigned = out.RequireSigned || r.RequireSigned
 		out.Pattern += ", " + r.Pattern
 	}
 	if found {
@@ -190,6 +197,7 @@ const (
 	EnvRules  = "FRG_PROTECT_RULES"
 	EnvAccess = "FRG_PROTECT_ACCESS"
 	EnvHint   = "FRG_PROTECT_HINT" // how to open a pull request instead
+	EnvDB     = "FRG_PROTECT_DB"   // SQLite DB path for verifying signed commits
 )
 
 // HookEnv is the environment that makes the pre-receive hook enforce rules.
@@ -220,6 +228,16 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 	isAncestor := func(old, new string) bool {
 		return exec.Command("git", "merge-base", "--is-ancestor", old, new).Run() == nil
 	}
+	var kr *sigverify.Keyring
+	krLoaded := false
+	var krErr error
+	loadKeyring := func() (*sigverify.Keyring, error) {
+		if !krLoaded {
+			krLoaded = true
+			kr, krErr = loadKeyringFromDB(os.Getenv(EnvDB))
+		}
+		return kr, krErr
+	}
 	var problems []string
 	sc := bufio.NewScanner(stdin)
 	for sc.Scan() {
@@ -227,7 +245,12 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 		if len(f) != 3 {
 			continue
 		}
-		if err := CheckPush(rules, access, Update{Old: f[0], New: f[1], Ref: f[2]}, isAncestor); err != nil {
+		u := Update{Old: f[0], New: f[1], Ref: f[2]}
+		if err := CheckPush(rules, access, u, isAncestor); err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		if err := checkPushSigned(rules, access, u, loadKeyring); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}

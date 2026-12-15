@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/cooperspencer/frg/internal/sigverify"
 )
 
 var ErrNotFound = errors.New("not found")
@@ -243,14 +245,16 @@ func (r *Repo) FetchRef(ctx context.Context, srcPath, srcRef, dstRef string) err
 // ------------------------------------------------------------------ commits
 
 type Commit struct {
-	SHA         string
-	Parents     []string
-	Author      string
-	AuthorEmail string
-	When        time.Time
-	Subject     string
-	Body        string
-	ChangeID    string // jj change ID, if the commit has one
+	SHA          string
+	Parents      []string
+	Author       string
+	AuthorEmail  string
+	When         time.Time
+	Subject      string
+	Body         string
+	ChangeID     string                  // jj change ID, if the commit has one
+	Sig          sigverify.CommitSig     // raw gpgsig header + signed payload (populated in batch cat-file)
+	Verification *sigverify.Verification // populated by forge.VerifyCommits / VerifyCommit
 }
 
 func (c *Commit) Short() string {

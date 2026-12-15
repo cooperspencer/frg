@@ -250,6 +250,7 @@ func protectForm(ctx *Ctx, r *store.Repo, rule protect.Rule, editing bool) Page 
 		{Label: "Required approvals", Value: fmt.Sprint(rule.Approvals), Hint: "to merge a pull request (the author's own doesn't count)"},
 		{Label: "Required checks", Value: strings.Join(rule.Checks, ", "), Placeholder: "pipeline names, comma separated; * = all; empty = none"},
 		{Label: "Block on changes", Checkbox: true, Value: fmt.Sprint(rule.BlockOnChanges), Placeholder: "No merging while a reviewer requests changes"},
+		{Label: "Signed commits", Checkbox: true, Value: fmt.Sprint(rule.RequireSigned), Placeholder: "Require all commits to have a verified GPG or SSH signature"},
 		{Label: "Force pushes", Checkbox: true, Value: fmt.Sprint(rule.AllowForce), Placeholder: "Allow force pushes (rewriting history)"},
 		{Label: "Deletion", Checkbox: true, Value: fmt.Sprint(rule.AllowDelete), Placeholder: "Allow deleting the branch"},
 		{Label: "Admins", Checkbox: true, Value: fmt.Sprint(rule.AdminBypass), Placeholder: "Repository admins can bypass these rules"},
@@ -259,8 +260,8 @@ func protectForm(ctx *Ctx, r *store.Repo, rule protect.Rule, editing bool) Page 
 			return nil, fmt.Errorf("required approvals must be a number")
 		}
 		nr := protect.Rule{Pattern: v["Branches"], Approvals: n, Checks: strings.Split(v["Required checks"], ","),
-			BlockOnChanges: v["Block on changes"] == "true", AllowForce: v["Force pushes"] == "true",
-			AllowDelete: v["Deletion"] == "true", AdminBypass: v["Admins"] == "true"}
+			BlockOnChanges: v["Block on changes"] == "true", RequireSigned: v["Signed commits"] == "true",
+			AllowForce: v["Force pushes"] == "true", AllowDelete: v["Deletion"] == "true", AdminBypass: v["Admins"] == "true"}
 		for i, ch := range pushChoices {
 			if ch == v["Direct pushes"] {
 				nr.Push = pushValues[i]

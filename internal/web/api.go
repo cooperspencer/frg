@@ -12,6 +12,7 @@ import (
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/heatmap"
+	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -175,7 +176,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	const R = "/api/v1/repos/{owner}/{repo}"
 
 	h("GET /api/v1/user", "", s.getSelf)
+	h("GET /api/v1/user/gpg-keys", "", s.listSelfGPGKeys)
+	h("POST /api/v1/user/gpg-keys", "admin", s.addSelfGPGKey)
+	h("DELETE /api/v1/user/gpg-keys/{id}", "admin", s.deleteSelfGPGKey)
 	h("GET /api/v1/users/{name}", "", s.getUser)
+	h("GET /api/v1/users/{name}/gpg-keys", "", s.listUserGPGKeys)
 	h("PATCH /api/v1/users/{name}", "admin", s.patchUser)
 	h("GET /api/v1/users/{name}/heatmap", "code:read", s.getHeatmap)
 	h("GET /api/v1/users/{name}/secrets", "admin", s.listOwnerSecrets)
@@ -618,18 +623,19 @@ func (s *Server) createRef(tag bool) apiFunc {
 }
 
 type commitDTO struct {
-	SHA      string    `json:"sha"`
-	Parents  []string  `json:"parents"`
-	Author   string    `json:"author"`
-	Email    string    `json:"email"`
-	Date     time.Time `json:"date"`
-	Subject  string    `json:"subject"`
-	Body     string    `json:"body"`
-	ChangeID string    `json:"change_id,omitempty"` // jj change ID
+	SHA          string                  `json:"sha"`
+	Parents      []string                `json:"parents"`
+	Author       string                  `json:"author"`
+	Email        string                  `json:"email"`
+	Date         time.Time               `json:"date"`
+	Subject      string                  `json:"subject"`
+	Body         string                  `json:"body"`
+	ChangeID     string                  `json:"change_id,omitempty"` // jj change ID
+	Verification *sigverify.Verification `json:"verification,omitempty"`
 }
 
 func toCommit(c *gitx.Commit) commitDTO {
-	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.When, c.Subject, c.Body, c.ChangeID}
+	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.When, c.Subject, c.Body, c.ChangeID, c.Verification}
 }
 
 func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -654,6 +660,7 @@ func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.Us
 	if err != nil {
 		return err
 	}
+	s.F.VerifyCommits(r.Context(), cs)
 	out := []commitDTO{}
 	for _, c := range cs {
 		out = append(out, toCommit(&c))
@@ -672,6 +679,7 @@ func (s *Server) getCommit(w http.ResponseWriter, r *http.Request, u *store.User
 	if err != nil {
 		return err
 	}
+	s.F.VerifyCommit(r.Context(), c)
 	diffs, err := g.Diff(r.Context(), "", c.SHA)
 	if err != nil {
 		return err

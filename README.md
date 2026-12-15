@@ -26,7 +26,8 @@ and secrets — without a browser.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
-- **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals and checks.
+- **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits.
+- **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
 
 ## Screenshots
@@ -118,7 +119,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 
 Screens and their main actions:
 
-- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys, API tokens, `s` CI secrets for all your repos, `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
+- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys, `g` GPG keys, API tokens, `s` CI secrets for all your repos, `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets, `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
@@ -311,6 +312,7 @@ name or a pattern (`release/*`) and decides:
 | Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count |
 | Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all) |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
+| Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |
 | Force pushes | not allowed | rewriting the branch's history |
 | Deletion | not allowed | deleting the branch (push `:branch` or `d` in Branches) |
 | Admins bypass | off | repository admins aren't bound by the rule |
@@ -323,9 +325,26 @@ remote: frg: ✗ main is protected: changes must go through a pull request
 remote: frg:   push to another branch and open a pull request: ssh host pr create acme/api <branch>
 ```
 
-Merges (TUI `m`, `pr merge`, API) check the approvals and checks; the pull request shows what's
+Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
 still missing. Protected branches have a 🔒 in the Branches tab. Repositories without rules are pushed
 to without any hook. If several rules match a branch, the strictest setting of each wins.
+
+### Commit signature verification (GPG & SSH)
+
+frg verifies commit signatures in pure Go (no `gpg` binary needed on the server) for both OpenPGP
+(`gpg.format=openpgp`) and OpenSSH (`gpg.format=ssh`):
+
+- **GPG keys** — add your armored public key in **Home › Account › `g`**, via SSH
+  (`gpg --armor --export alice@example.com | ssh host gpg add`), or via the HTTP API
+  (`POST /api/v1/user/gpg-keys`). Primary keys and signing subkeys are both matched; the commit's
+  committer email must match one of the key's UID emails.
+- **SSH signatures** — reuses the SSH keys already registered on your account. Set your email in
+  **Home › Account › `e`** so it matches your git committer email, then sign commits with
+  `git config gpg.format ssh` and `git commit -S`.
+- **Where it shows up** — verified (`✓`) and unverified (`?` / `✗`) badges in the TUI Commits and
+  PR Commits tabs, full signer and key details on the commit page, `repo log` / `repo show`, and
+  the `verification` object on commit API responses. Enable **Signed commits** (`--require-signed`)
+  in branch protection to reject unsigned or unverified commits on push and pull request merge.
 
 ### Pull requests from forks need approval
 

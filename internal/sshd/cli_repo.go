@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -315,9 +316,18 @@ func (x *repoLogCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	c.F.VerifyCommits(c.Ctx, cs)
 	w := c.table()
 	for _, cm := range cs {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", cm.Short(), ts(cm.When), cm.Author, cm.Subject)
+		sig := ""
+		if cm.Verification != nil && cm.Verification.Reason != sigverify.ReasonUnsigned {
+			if cm.Verification.Verified {
+				sig = " [verified]"
+			} else {
+				sig = " [unverified]"
+			}
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s%s\n", cm.Short(), ts(cm.When), cm.Author, cm.Subject, sig)
 	}
 	return w.Flush()
 }
@@ -337,9 +347,25 @@ func (x *repoShowCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	c.F.VerifyCommit(c.Ctx, cm)
 	fmt.Fprintf(c.Out, "commit %s\nAuthor: %s <%s>\nDate:   %s\n", cm.SHA, cm.Author, cm.AuthorEmail, ts(cm.When))
 	if cm.ChangeID != "" {
 		fmt.Fprintf(c.Out, "Change: %s\n", cm.ChangeID)
+	}
+	if cm.Verification != nil && cm.Verification.Reason != sigverify.ReasonUnsigned {
+		v := cm.Verification
+		if v.Verified {
+			fmt.Fprintf(c.Out, "Signed: verified (%s, key %s, by %s)\n", v.Format, v.KeyID, v.Signer)
+		} else {
+			extra := v.HumanReason()
+			if v.KeyID != "" {
+				extra += ", key " + v.KeyID
+			}
+			if v.Signer != "" {
+				extra += ", signer " + v.Signer
+			}
+			fmt.Fprintf(c.Out, "Signed: unverified (%s)\n", extra)
+		}
 	}
 	fmt.Fprintf(c.Out, "\n    %s\n", cm.Subject)
 	if cm.Body != "" {
