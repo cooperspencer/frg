@@ -144,6 +144,24 @@ func (s *Store) AddLinuxFile(ctx context.Context, f *LinuxPkgFile) error {
 	return nil
 }
 
+func (s *Store) UpsertLinuxFile(ctx context.Context, f *LinuxPkgFile) error {
+	ts := now()
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO pkg_linux_files(package_id,distribution,component,arch,version,filename,digest,size,metadata,creator,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(package_id,distribution,component,arch,filename) DO UPDATE SET
+			version=excluded.version, digest=excluded.digest, size=excluded.size,
+			metadata=excluded.metadata, creator=excluded.creator, created_at=excluded.created_at
+		RETURNING id`,
+		f.PackageID, f.Distribution, f.Component, f.Arch, f.Version, f.Filename, f.Digest, f.Size, f.Metadata, f.Creator, ts).Scan(&f.ID)
+	if err != nil {
+		return err
+	}
+	f.CreatedAt = time.Unix(ts, 0)
+	s.TouchPackage(ctx, f.PackageID)
+	return nil
+}
+
 // LinuxFiles lists all files of one Linux package, newest first.
 func (s *Store) LinuxFiles(ctx context.Context, pkgID int64) ([]*LinuxPkgFile, error) {
 	return s.queryLinuxFiles(ctx, linuxFileSelect+` WHERE f.package_id=? ORDER BY f.created_at DESC, f.version, f.arch, f.filename`, pkgID)

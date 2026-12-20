@@ -172,7 +172,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
 Container images are served by the OCI distribution API at /v2/ (docker
 login with username + API token; CI jobs use frg-job + $FRG_TOKEN).
 
-    PUT    /api/packages/{owner}/generic/{name}/{version}/{file}   upload (body); 409 if it exists
+    PUT    /api/packages/{owner}/generic/{name}/{version}/{file}   upload (body); 409 if it exists (?replace=1 overwrites)
     GET    /api/packages/{owner}/generic/{name}/{version}/{file}   download (Range supported)
     DELETE /api/packages/{owner}/generic/{name}/{version}[/{file}]
 
@@ -182,7 +182,7 @@ Debian / APT repositories (signed with an auto-generated per-owner PGP key):
     GET    /api/packages/{owner}/debian/dists/{dist}/{InRelease|Release|Release.gpg}
     GET    /api/packages/{owner}/debian/dists/{dist}/{comp}/binary-{arch}/{Packages|Packages.gz}
     GET    /api/packages/{owner}/debian/pool/{dist}/{comp}/{name}/{file}
-    PUT    /api/packages/{owner}/debian/pool/{dist}/{comp}/upload
+    PUT    /api/packages/{owner}/debian/pool/{dist}/{comp}/upload[?replace=1]
     DELETE /api/packages/{owner}/debian/pool/{dist}/{comp}/{name}/{file}
 
 RPM / YUM / DNF repositories (optional {group}, signed with the owner's PGP key):
@@ -192,7 +192,7 @@ RPM / YUM / DNF repositories (optional {group}, signed with the owner's PGP key)
     GET    /api/packages/{owner}/rpm/{group}.repo
     GET    /api/packages/{owner}/rpm/[{group}/]repodata/{repomd.xml|repomd.xml.asc|*.xml.gz}
     GET    /api/packages/{owner}/rpm/[{group}/]packages/{arch}/{file}
-    PUT    /api/packages/{owner}/rpm/[{group}/]upload
+    PUT    /api/packages/{owner}/rpm/[{group}/]upload[?replace=1]
     DELETE /api/packages/{owner}/rpm/[{group}/]packages/{arch}/{file}
 
 Alpine / APK repositories (signed with an auto-generated per-owner RSA key):
@@ -200,7 +200,7 @@ Alpine / APK repositories (signed with an auto-generated per-owner RSA key):
     GET    /api/packages/{owner}/alpine/key
     GET    /api/packages/{owner}/alpine/{branch}/{repo}/{arch}/APKINDEX.tar.gz
     GET    /api/packages/{owner}/alpine/{branch}/{repo}/{arch}/{file}
-    PUT    /api/packages/{owner}/alpine/{branch}/{repo}
+    PUT    /api/packages/{owner}/alpine/{branch}/{repo}[?replace=1]
     DELETE /api/packages/{owner}/alpine/{branch}/{repo}/{arch}/{file}
 
     GET    /api/v1/packages[/{owner}]                              packages you can read

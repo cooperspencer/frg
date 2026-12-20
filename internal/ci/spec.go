@@ -28,6 +28,7 @@ const (
 	MaxMatrixCells   = 128 // maximum matrix combinations per job
 	MaxPipelineFiles = 32  // maximum pipeline files loaded per commit
 	MaxJobSteps      = 100 // maximum steps per job
+	MaxJobPackages   = 32  // maximum package publish entries per job
 	MaxJobTimeout    = 24 * time.Hour
 )
 
@@ -124,8 +125,55 @@ type Job struct {
 	Matrix    map[string][]string `yaml:"matrix"`
 	Steps     []Step              `yaml:"steps"`
 	Artifacts []string            `yaml:"artifacts"`
+	Packages  []PackagePublish    `yaml:"packages"`
 	Timeout   string              `yaml:"timeout"`
 	If        string              `yaml:"if"` // "always" runs even if needs failed
+}
+
+// PackagePublish declares files produced by a job to upload to frg's package
+// registry after its steps succeed. A bare string ("- dist/*.deb") is shorthand
+// for {files: ["dist/*.deb"]} with the registry type inferred from each file's
+// extension (.deb -> debian, .rpm -> rpm, .apk -> alpine, otherwise generic).
+type PackagePublish struct {
+	Type       string     `yaml:"type" json:"type,omitempty"`
+	Files      StringList `yaml:"files" json:"files"`
+	Dist       string     `yaml:"dist" json:"dist,omitempty"`
+	Component  string     `yaml:"component" json:"component,omitempty"`
+	Group      string     `yaml:"group" json:"group,omitempty"`
+	Branch     string     `yaml:"branch" json:"branch,omitempty"`
+	Repository string     `yaml:"repository" json:"repository,omitempty"`
+	Name       string     `yaml:"name" json:"name,omitempty"`
+	Version    string     `yaml:"version" json:"version,omitempty"`
+	Replace    bool       `yaml:"replace" json:"replace,omitempty"`
+}
+
+// UnmarshalYAML accepts either a bare glob string or a mapping.
+func (p *PackagePublish) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		p.Files = StringList{n.Value}
+		return nil
+	}
+	type raw PackagePublish
+	return n.Decode((*raw)(p))
+}
+
+// NormalizePackageType validates and normalizes a PackagePublish type.
+// Empty means auto-detect from each matched file's extension.
+func NormalizePackageType(t string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "":
+		return "", nil
+	case "debian", "deb", "apt":
+		return "debian", nil
+	case "rpm", "yum", "dnf":
+		return "rpm", nil
+	case "alpine", "apk":
+		return "alpine", nil
+	case "generic":
+		return "generic", nil
+	default:
+		return "", fmt.Errorf("unknown package type %q (want debian, rpm, alpine, or generic)", t)
+	}
 }
 
 type Step struct {
@@ -169,6 +217,7 @@ type JobSpec struct {
 	Env       map[string]string `json:"env"`
 	Secrets   []string          `json:"secrets"`
 	Artifacts []string          `json:"artifacts"`
+	Packages  []PackagePublish  `json:"packages,omitempty"`
 	Timeout   time.Duration     `json:"timeout"`
 	Labels    []string          `json:"labels"`
 	Needs     []string          `json:"needs"`
@@ -241,6 +290,32 @@ func (p *Pipeline) validate() error {
 		}
 		if len(j.Steps) > MaxJobSteps {
 			return fmt.Errorf("job %q: too many steps (%d, max %d)", k, len(j.Steps), MaxJobSteps)
+		}
+		if len(j.Packages) > MaxJobPackages {
+			return fmt.Errorf("job %q: too many packages entries (%d, max %d)", k, len(j.Packages), MaxJobPackages)
+		}
+		for pi := range j.Packages {
+			pk := &j.Packages[pi]
+			if len(pk.Files) == 0 {
+				return fmt.Errorf("job %q packages[%d]: files is required", k, pi)
+			}
+			for _, f := range pk.Files {
+				if strings.TrimSpace(f) == "" || strings.IndexByte(f, 0) >= 0 {
+					return fmt.Errorf("job %q packages[%d]: invalid file pattern %q", k, pi, f)
+				}
+			}
+			if pk.Type != "" && !strings.Contains(pk.Type, "${{") {
+				norm, err := NormalizePackageType(pk.Type)
+				if err != nil {
+					return fmt.Errorf("job %q packages[%d]: %w", k, pi, err)
+				}
+				pk.Type = norm
+			}
+			for _, field := range []string{pk.Type, pk.Dist, pk.Component, pk.Group, pk.Branch, pk.Repository, pk.Name, pk.Version} {
+				if strings.IndexByte(field, 0) >= 0 {
+					return fmt.Errorf("job %q packages[%d]: field contains NUL byte", k, pi)
+				}
+			}
 		}
 		for ek, ev := range j.Env {
 			if err := ValidEnvName(ek); err != nil {
@@ -533,14 +608,44 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 					steps[i].Name = first
 				}
 			}
+			labels := make([]string, len(j.RunsOn))
+			for i, l := range j.RunsOn {
+				labels[i] = interpolate(l, cell)
+			}
+			var pkgs []PackagePublish
+			if len(j.Packages) > 0 {
+				pkgs = make([]PackagePublish, len(j.Packages))
+				for i, pk := range j.Packages {
+					files := make(StringList, len(pk.Files))
+					for fi, f := range pk.Files {
+						files[fi] = interpolate(f, cell)
+					}
+					typ := interpolate(pk.Type, cell)
+					if norm, err := NormalizePackageType(typ); err == nil {
+						typ = norm
+					}
+					pkgs[i] = PackagePublish{
+						Type:       typ,
+						Files:      files,
+						Dist:       interpolate(pk.Dist, cell),
+						Component:  interpolate(pk.Component, cell),
+						Group:      interpolate(pk.Group, cell),
+						Branch:     interpolate(pk.Branch, cell),
+						Repository: interpolate(pk.Repository, cell),
+						Name:       interpolate(pk.Name, cell),
+						Version:    interpolate(pk.Version, cell),
+						Replace:    pk.Replace,
+					}
+				}
+			}
 			timeout := time.Hour
 			if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Timeout: timeout,
-				Labels: j.RunsOn, Needs: j.Needs, Matrix: cell, Always: j.If == "always",
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Packages: pkgs, Timeout: timeout,
+				Labels: labels, Needs: j.Needs, Matrix: cell, Always: j.If == "always",
 			})
 		}
 	}

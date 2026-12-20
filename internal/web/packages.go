@@ -99,14 +99,25 @@ func (s *Server) genericHandler(fn genericFunc) http.HandlerFunc {
 	}
 }
 
+func queryBool(r *http.Request, key string) bool {
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get(key))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
 func (s *Server) genericPut(w http.ResponseWriter, r *http.Request, q *genericReq) error {
 	ctx := r.Context()
+	replace := queryBool(r, "replace")
 	p, err := s.F.Store.EnsurePackage(ctx, q.owner.ID, store.PkgGeneric, q.name)
 	if err != nil {
 		return err
 	}
-	if _, err := s.F.Store.File(ctx, p.ID, q.ver, q.file); err == nil {
-		return fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), q.ver, q.file)
+	if !replace {
+		if _, err := s.F.Store.File(ctx, p.ID, q.ver, q.file); err == nil {
+			return fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), q.ver, q.file)
+		}
 	}
 	// Stage the upload body before acquiring pkgMu so slow clients cannot
 	// block garbage collection or other package operations.
@@ -120,7 +131,11 @@ func (s *Server) genericPut(w http.ResponseWriter, r *http.Request, q *genericRe
 	if err != nil {
 		return err
 	}
-	if err := s.F.Store.AddFile(ctx, &store.PkgFile{PackageID: p.ID, Version: q.ver, Filename: q.file, Digest: digest, Size: size, Creator: q.actor.Name()}); err != nil {
+	addFn := s.F.Store.AddFile
+	if replace {
+		addFn = s.F.Store.UpsertFile
+	}
+	if err := addFn(ctx, &store.PkgFile{PackageID: p.ID, Version: q.ver, Filename: q.file, Digest: digest, Size: size, Creator: q.actor.Name()}); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			return fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), q.ver, q.file)
 		}

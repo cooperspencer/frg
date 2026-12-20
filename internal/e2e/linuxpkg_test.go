@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -607,5 +608,115 @@ func TestLinuxPackagesCLIAPIGCRekeyAndCI(t *testing.T) {
 	}
 	if st.Blobs != 1 {
 		t.Errorf("GC after deleting deb package: removed %d blobs, want 1", st.Blobs)
+	}
+}
+
+func TestPackageReplaceAndCIPublish(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	f := e.f
+	if _, err := f.CreateRepo(ctx, e.admin, "admin", "nib", "", false); err != nil {
+		t.Fatal(err)
+	}
+	admin := &reg{t: t, base: e.srv.URL, user: "admin", pass: e.token}
+
+	// 1. Generic ?replace=1 overwrites existing version/file cleanly.
+	if resp, _ := admin.do("PUT", "/api/packages/admin/generic/nib/0.1.0/app.bin", []byte("v1"), nil); resp.StatusCode != 201 {
+		t.Fatalf("generic v1 put: %d", resp.StatusCode)
+	}
+	if resp, _ := admin.do("PUT", "/api/packages/admin/generic/nib/0.1.0/app.bin", []byte("v2"), nil); resp.StatusCode != 409 {
+		t.Fatalf("generic dup without replace = %d, want 409", resp.StatusCode)
+	}
+	if resp, body := admin.do("PUT", "/api/packages/admin/generic/nib/0.1.0/app.bin?replace=1", []byte("v2"), nil); resp.StatusCode != 201 {
+		t.Fatalf("generic put with replace=1: %d %s", resp.StatusCode, body)
+	}
+	if resp, got := admin.do("GET", "/api/packages/admin/generic/nib/0.1.0/app.bin", nil, nil); resp.StatusCode != 200 || string(got) != "v2" {
+		t.Fatalf("generic get after replace: %d %q", resp.StatusCode, got)
+	}
+
+	// 2. Debian, RPM, Alpine ?replace=1 overwrite cleanly.
+	deb1 := makeDebBytes(t, "nib", "0.1.0", "amd64", "gz")
+	deb2 := makeDebBytes(t, "nib", "0.1.0", "amd64", "gz")
+	if resp, _ := admin.do("PUT", "/api/packages/admin/debian/pool/stable/main/upload", deb1, nil); resp.StatusCode != 201 {
+		t.Fatalf("deb upload 1: %d", resp.StatusCode)
+	}
+	if resp, _ := admin.do("PUT", "/api/packages/admin/debian/pool/stable/main/upload", deb2, nil); resp.StatusCode != 409 {
+		t.Fatalf("deb dup = %d, want 409", resp.StatusCode)
+	}
+	if resp, body := admin.do("PUT", "/api/packages/admin/debian/pool/stable/main/upload?replace=1", deb2, nil); resp.StatusCode != 201 {
+		t.Fatalf("deb replace=1: %d %s", resp.StatusCode, body)
+	}
+
+	rpm1 := makeRPMBytes(t, "nib", "0.1.0", "1", "x86_64")
+	if resp, _ := admin.do("PUT", "/api/packages/admin/rpm/upload", rpm1, nil); resp.StatusCode != 201 {
+		t.Fatalf("rpm upload 1: %d", resp.StatusCode)
+	}
+	if resp, body := admin.do("PUT", "/api/packages/admin/rpm/upload?replace=1", rpm1, nil); resp.StatusCode != 201 {
+		t.Fatalf("rpm replace=1: %d %s", resp.StatusCode, body)
+	}
+
+	apk1, _ := makeAPKBytes(t, "nib", "0.1.0-r0", "x86_64")
+	if resp, _ := admin.do("PUT", "/api/packages/admin/alpine/edge/main", apk1, nil); resp.StatusCode != 201 {
+		t.Fatalf("apk upload 1: %d", resp.StatusCode)
+	}
+	if resp, body := admin.do("PUT", "/api/packages/admin/alpine/edge/main?replace=1", apk1, nil); resp.StatusCode != 201 {
+		t.Fatalf("apk replace=1: %d %s", resp.StatusCode, body)
+	}
+
+	// 3. End-to-end CI shell runner with matrix runs-on + declarative packages: block.
+	e.startRunner(t, "tier-a")
+	e.startRunner(t, "tier-b")
+
+	work := t.TempDir()
+	git(t, work, "init", "-b", "main")
+	pipeline := `name: release
+on:
+  push:
+    tags: ["v*"]
+jobs:
+  publish:
+    image: alpine
+    matrix:
+      tier: [tier-a, tier-b]
+    runs-on: [shell, "${{ matrix.tier }}"]
+    steps:
+      - mkdir -p dist
+      - echo "payload-${MATRIX_TIER}" > "dist/nib-${MATRIX_TIER}.txt"
+    packages:
+      - type: generic
+        files: ["dist/nib-${{ matrix.tier }}.txt"]
+        replace: true
+`
+	if err := os.WriteFile(filepath.Join(work, ".frg.yml"), []byte(pipeline), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "add", ".frg.yml")
+	git(t, work, "commit", "-m", "add pipeline")
+	remoteURL := strings.Replace(e.srv.URL, "http://", "http://admin:"+e.token+"@", 1) + "/admin/nib.git"
+	git(t, work, "remote", "add", "origin", remoteURL)
+	git(t, work, "push", "-u", "origin", "main")
+	git(t, work, "tag", "v0.2.0")
+	git(t, work, "push", "origin", "v0.2.0")
+
+	// Wait for the tag run to finish.
+	repo, _ := f.Store.RepoByName(ctx, "admin", "nib")
+	deadline := time.Now().Add(20 * time.Second)
+	var run *store.Run
+	for time.Now().Before(deadline) {
+		runs, _ := f.Store.Runs(ctx, repo.ID, 5)
+		if len(runs) > 0 && (runs[0].Status == store.StatusSuccess || runs[0].Status == store.StatusFailure) {
+			run = runs[0]
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if run == nil || run.Status != store.StatusSuccess {
+		t.Fatalf("CI package publish run = %+v, want success", run)
+	}
+	for _, tier := range []string{"tier-a", "tier-b"} {
+		resp, body := admin.do("GET", "/api/packages/admin/generic/nib/0.2.0/nib-"+tier+".txt", nil, nil)
+		if resp.StatusCode != 200 || strings.TrimSpace(string(body)) != "payload-"+tier {
+			t.Fatalf("generic %s = %d %q", tier, resp.StatusCode, body)
+		}
 	}
 }

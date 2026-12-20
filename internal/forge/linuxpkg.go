@@ -192,7 +192,7 @@ func (f *Forge) rekeySigningKeys(ctx context.Context, open func(ct, aad string) 
 // ---------------------------------------------------------------- uploads
 
 // UploadDebian ingests a .deb file into owner's Debian repository under dist/comp.
-func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.User, dist, comp string, body io.Reader) (*store.LinuxPkgFile, *linuxpkg.DebMeta, error) {
+func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.User, dist, comp string, body io.Reader, replace bool) (*store.LinuxPkgFile, *linuxpkg.DebMeta, error) {
 	if !linuxpkg.ValidDebDistOrComp(dist) || !linuxpkg.ValidDebDistOrComp(comp) {
 		return nil, nil, fmt.Errorf("invalid debian distribution or component (letters, digits, . _ -)")
 	}
@@ -239,7 +239,11 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 		Metadata:     string(metaJSON),
 		Creator:      actor.Name(),
 	}
-	if err := f.Store.AddLinuxFile(ctx, fl); err != nil {
+	addFn := f.Store.AddLinuxFile
+	if replace {
+		addFn = f.Store.UpsertLinuxFile
+	}
+	if err := addFn(ctx, fl); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			return nil, nil, fmt.Errorf("%w: %s %s (%s/%s/%s); delete it first", store.ErrExists, p.FullName(), meta.Version, dist, comp, meta.Architecture)
 		}
@@ -250,7 +254,7 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 }
 
 // UploadRPM ingests an .rpm file into owner's RPM repository (optional group).
-func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User, group string, body io.Reader) (*store.LinuxPkgFile, *linuxpkg.RPMMeta, error) {
+func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User, group string, body io.Reader, replace bool) (*store.LinuxPkgFile, *linuxpkg.RPMMeta, error) {
 	group = strings.Trim(group, "/")
 	if !linuxpkg.ValidRPMGroup(group) {
 		return nil, nil, fmt.Errorf("invalid rpm group %q", group)
@@ -298,7 +302,11 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 		Metadata:     string(metaJSON),
 		Creator:      actor.Name(),
 	}
-	if err := f.Store.AddLinuxFile(ctx, fl); err != nil {
+	addFn := f.Store.AddLinuxFile
+	if replace {
+		addFn = f.Store.UpsertLinuxFile
+	}
+	if err := addFn(ctx, fl); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			return nil, nil, fmt.Errorf("%w: %s %s (%s); delete it first", store.ErrExists, p.FullName(), fl.Version, fl.Arch)
 		}
@@ -313,7 +321,7 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 }
 
 // UploadAlpine ingests an .apk file into owner's Alpine repository under branch/repo.
-func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.User, branch, repo string, body io.Reader) (*store.LinuxPkgFile, *linuxpkg.APKMeta, error) {
+func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.User, branch, repo string, body io.Reader, replace bool) (*store.LinuxPkgFile, *linuxpkg.APKMeta, error) {
 	if !linuxpkg.ValidAPKBranchOrRepo(branch) || !linuxpkg.ValidAPKBranchOrRepo(repo) {
 		return nil, nil, fmt.Errorf("invalid alpine branch or repository (letters, digits, . _ -)")
 	}
@@ -360,7 +368,11 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 		Metadata:     string(metaJSON),
 		Creator:      actor.Name(),
 	}
-	if err := f.Store.AddLinuxFile(ctx, fl); err != nil {
+	addFn := f.Store.AddLinuxFile
+	if replace {
+		addFn = f.Store.UpsertLinuxFile
+	}
+	if err := addFn(ctx, fl); err != nil {
 		if errors.Is(err, store.ErrExists) {
 			return nil, nil, fmt.Errorf("%w: %s %s (%s/%s/%s); delete it first", store.ErrExists, p.FullName(), meta.Version, branch, repo, meta.Arch)
 		}

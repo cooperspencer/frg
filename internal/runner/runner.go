@@ -555,9 +555,34 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		out.Printf("%s✓%s %s %s(%s)%s\n", cGreen, cReset, name, cDim, took, cReset)
 	}
 
+	pubEnv := map[string]string{}
+	for k, v := range p.Env {
+		pubEnv[k] = v
+	}
+	for k, v := range p.Spec.Env {
+		pubEnv[k] = v
+	}
+
+	fixed := false
+	if status == "success" && len(p.Spec.Packages) > 0 && ctx.Err() == nil {
+		out.Printf("\n%s%s▸ packages%s\n", cBold, cCyan, cReset)
+		if p.Spec.Fork {
+			out.Printf("%s[frg] pull request from a fork: skipping package publishing%s\n", cDim, cReset)
+		} else {
+			ex.Fix(ctx)
+			fixed = true
+			if err := r.publishPackages(ctx, p, ws, pubEnv, out); err != nil {
+				out.Printf("%s%s✗ package publishing failed: %v%s\n", cBold, cRed, err, cReset)
+				status, exit = "failure", 1
+			}
+		}
+	}
+
 	if len(p.Spec.Artifacts) > 0 && ctx.Err() == nil {
 		out.Printf("\n%s%s▸ artifacts%s\n", cBold, cCyan, cReset)
-		ex.Fix(ctx) // make container-created files readable
+		if !fixed {
+			ex.Fix(ctx) // make container-created files readable
+		}
 		r.uploadArtifacts(ctx, p, ws, out)
 	}
 	return status, exit

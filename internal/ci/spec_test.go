@@ -260,3 +260,57 @@ func TestAdvanceDeepDAG(t *testing.T) {
 		t.Errorf("run status = %q, want failure", gotRun.Status)
 	}
 }
+
+func TestPackagesAndRunsOnMatrix(t *testing.T) {
+	p, err := Parse([]byte(`
+name: release
+jobs:
+  build:
+    image: rust:1-bookworm
+    matrix:
+      arch: [amd64, arm64]
+    runs-on: [docker, linux, "${{ matrix.arch }}"]
+    steps: ["echo build"]
+    packages:
+      - dist/*.deb
+      - dist/*.rpm
+      - type: generic
+        files: [dist/*.tar.gz, "dist/SHA256SUMS-${{ matrix.arch }}"]
+        replace: true
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := p.Expand("release")
+	if len(specs) != 2 {
+		t.Fatalf("want 2 expanded jobs, got %d", len(specs))
+	}
+	if len(specs[0].Labels) != 3 || specs[0].Labels[2] != "amd64" {
+		t.Errorf("specs[0].Labels = %v, want [docker linux amd64]", specs[0].Labels)
+	}
+	if len(specs[1].Labels) != 3 || specs[1].Labels[2] != "arm64" {
+		t.Errorf("specs[1].Labels = %v, want [docker linux arm64]", specs[1].Labels)
+	}
+	if len(specs[0].Packages) != 3 {
+		t.Fatalf("specs[0].Packages len = %d, want 3", len(specs[0].Packages))
+	}
+	if specs[0].Packages[0].Type != "" || len(specs[0].Packages[0].Files) != 1 || specs[0].Packages[0].Files[0] != "dist/*.deb" {
+		t.Errorf("shorthand package = %+v", specs[0].Packages[0])
+	}
+	if specs[0].Packages[2].Type != "generic" || !specs[0].Packages[2].Replace || specs[0].Packages[2].Files[1] != "dist/SHA256SUMS-amd64" {
+		t.Errorf("explicit generic package = %+v", specs[0].Packages[2])
+	}
+	if specs[1].Packages[2].Files[1] != "dist/SHA256SUMS-arm64" {
+		t.Errorf("arm64 generic package files = %v", specs[1].Packages[2].Files)
+	}
+
+	// Validation errors
+	for name, y := range map[string]string{
+		"empty files": "jobs:\n  a:\n    image: x\n    steps: [x]\n    packages:\n      - type: debian\n",
+		"bad type":    "jobs:\n  a:\n    image: x\n    steps: [x]\n    packages:\n      - type: bogus\n        files: [dist/*]\n",
+	} {
+		if _, err := Parse([]byte(y)); err == nil {
+			t.Errorf("%s: expected error", name)
+		}
+	}
+}

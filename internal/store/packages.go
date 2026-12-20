@@ -307,6 +307,18 @@ func (s *Store) AddFile(ctx context.Context, f *PkgFile) error {
 	return err
 }
 
+func (s *Store) UpsertFile(ctx context.Context, f *PkgFile) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO pkg_files(package_id,version,filename,digest,size,creator,created_at) VALUES (?,?,?,?,?,?,?)
+		ON CONFLICT(package_id,version,filename) DO UPDATE SET
+			digest=excluded.digest, size=excluded.size, creator=excluded.creator, created_at=excluded.created_at`,
+		f.PackageID, f.Version, f.Filename, f.Digest, f.Size, f.Creator, now())
+	if err == nil {
+		s.TouchPackage(ctx, f.PackageID)
+	}
+	return err
+}
+
 const fileCols = `package_id, version, filename, digest, size, creator, created_at`
 
 func scanFile(sc interface{ Scan(...any) error }) (*PkgFile, error) {

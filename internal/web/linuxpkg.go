@@ -223,7 +223,7 @@ func (s *Server) debianDispatch(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, store.ErrNotFound)
 				return
 			}
-			fl, meta, err := s.F.UploadDebian(r.Context(), a, owner, dist, comp, r.Body)
+			fl, meta, err := s.F.UploadDebian(r.Context(), a, owner, dist, comp, r.Body, queryBool(r, "replace"))
 			if err != nil {
 				writeUploadErr(w, err)
 				return
@@ -328,7 +328,7 @@ func (s *Server) rpmDispatch(w http.ResponseWriter, r *http.Request) {
 		} else if i := strings.LastIndex(group, "/"); i >= 0 && strings.HasSuffix(group[i+1:], ".rpm") {
 			group = group[:i]
 		}
-		fl, meta, err := s.F.UploadRPM(r.Context(), a, owner, group, r.Body)
+		fl, meta, err := s.F.UploadRPM(r.Context(), a, owner, group, r.Body, queryBool(r, "replace"))
 		if err != nil {
 			writeUploadErr(w, err)
 			return
@@ -467,7 +467,7 @@ func (s *Server) alpineDispatch(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, store.ErrNotFound)
 			return
 		}
-		fl, meta, err := s.F.UploadAlpine(r.Context(), a, owner, branch, repo, r.Body)
+		fl, meta, err := s.F.UploadAlpine(r.Context(), a, owner, branch, repo, r.Body, queryBool(r, "replace"))
 		if err != nil {
 			writeUploadErr(w, err)
 			return

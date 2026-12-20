@@ -234,12 +234,17 @@ jobs:
   build:
     image: golang:1.23
     needs: [test]
-    runs-on: [docker, amd64]     # only runners with all these labels
+    runs-on: [docker, amd64]     # only runners with all these labels (${{ matrix.* }} supported)
     timeout: 20m
     secrets: [DEPLOY_TOKEN]      # exposed as env vars, masked in logs
     steps:
       - go build -o dist/app ./cmd/app
     artifacts: [dist/*]          # files, or directories (uploaded as .tar.gz)
+    packages:                    # published to frg's package registry on success
+      - dist/*.deb               # auto-detected: .deb -> debian, .rpm -> rpm, .apk -> alpine
+      - type: generic            # explicit options: dist, component, group, branch, repository, name, version, replace
+        files: [dist/*]
+        replace: true
 
   notify:
     image: alpine
@@ -253,7 +258,7 @@ at `/workspace`. Steps run with `sh -e`. Jobs get `CI=true` and `FRG_REPO`, `FRG
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
 `FRG_JOB`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
-values. `${{ matrix.key }}` is interpolated in `image`, names, `env` and `run`.
+values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
 
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
@@ -486,9 +491,30 @@ For private Linux repositories, supply HTTP Basic credentials (username + API to
 Browse them in the TUI (Home › Packages, or a repository's Packages tab: `d` delete a tag/file,
 `D` a version, `X` the package) or with `ssh host package list|show|rm|key`.
 
-**From CI**, every job gets `FRG_REGISTRY` (host:port) and `FRG_TOKEN` (valid only while the job
-runs, masked in logs). It can push packages linked to the job's own repository — not to others, and
-not at all in pull requests from forks:
+**From CI**, jobs can publish generic and Linux packages declaratively with a `packages:` block
+(no `curl` or upload script needed — the runner uploads matched workspace files directly after the
+steps succeed, using the job's short-lived token; skipped on pull requests from forks):
+
+```yaml
+jobs:
+  release:
+    image: rust:1-bookworm
+    matrix:
+      arch: [amd64, arm64]
+    runs-on: [docker, linux, "${{ matrix.arch }}"]
+    steps:
+      - ./packaging/build.sh
+    packages:
+      - dist/*.deb                     # debian (defaults: dist=stable, component=main)
+      - dist/*.rpm                     # rpm (default: root repo; set group: el9 for a subgroup)
+      - type: generic                  # defaults: name=<repo>, version=<tag without leading v>
+        files: [dist/*.tar.gz]
+        replace: true                  # pass ?replace=1 to overwrite an existing version
+```
+
+For container images (or custom uploads), every job also gets `FRG_REGISTRY` (host:port) and
+`FRG_TOKEN` (valid only while the job runs, masked in logs). All generic, Debian, RPM, and Alpine
+`PUT` endpoints also accept `?replace=1` to overwrite an existing file instead of returning `409`:
 
 ```yaml
 jobs:
@@ -501,7 +527,6 @@ jobs:
         echo "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
         IMAGE="$FRG_REGISTRY/$(echo $FRG_REPO | tr A-Z a-z)"
         docker build -t "$IMAGE:$FRG_SHA" . && docker push "$IMAGE:$FRG_SHA"
-      - curl -fsS -u "frg-job:$FRG_TOKEN" -T dist/app "$FRG_SERVER_URL/api/packages/acme/generic/app/$FRG_TAG/app"
 ```
 
 **Notes**
