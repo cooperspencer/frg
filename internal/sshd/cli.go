@@ -50,7 +50,7 @@ type root struct {
 	Protect       protectCmds `cmd:"" help:"Branch protection."`
 	Search        searchCmds  `cmd:"" help:"Code search."`
 	Secret        secretCmds  `cmd:"" help:"CI secrets."`
-	Package       packageCmds `cmd:"" help:"Container images and generic packages."`
+	Package       packageCmds `cmd:"" help:"Container images, generic files and Linux repositories (deb, rpm, apk)."`
 	Runner        runnerCmds  `cmd:"" help:"CI runners (admin)."`
 	User          userCmds    `cmd:"" help:"Users."`
 	Key           keyCmds     `cmd:"" help:"Your SSH keys."`

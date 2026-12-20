@@ -434,6 +434,11 @@ func (f *Forge) DeletePackageVersion(ctx context.Context, a PkgActor, owner *sto
 		} else {
 			err = f.Store.DeleteTag(ctx, p.ID, version)
 		}
+	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+		err = f.Store.DeleteLinuxFiles(ctx, p.ID, version, file)
+		if file != "" {
+			what += "/" + file
+		}
 	default:
 		err = f.Store.DeleteFiles(ctx, p.ID, version, file)
 		if file != "" {
@@ -652,7 +657,7 @@ func (f *Forge) ResolvePackage(ctx context.Context, a PkgActor, full, typ string
 	if acc < store.AccessRead {
 		return nil, nil, 0, ErrNotFound
 	}
-	types := []string{store.PkgContainer, store.PkgGeneric}
+	types := []string{store.PkgContainer, store.PkgGeneric, store.PkgDebian, store.PkgRPM, store.PkgAlpine}
 	if typ != "" {
 		types = []string{typ}
 	}
@@ -668,5 +673,9 @@ func (f *Forge) ResolvePackage(ctx context.Context, a PkgActor, full, typ string
 	case 1:
 		return found[0], owner, acc, nil
 	}
-	return nil, nil, 0, fmt.Errorf("both a container and a generic package are named %s; pass --type", full)
+	var names []string
+	for _, p := range found {
+		names = append(names, p.Type)
+	}
+	return nil, nil, 0, fmt.Errorf("multiple package types (%s) are named %s; pass --type", strings.Join(names, ", "), full)
 }

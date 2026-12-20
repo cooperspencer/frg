@@ -48,6 +48,16 @@ func latestVersion(ctx *Ctx, p *store.Package) string {
 			more = fmt.Sprintf(" +%d", len(tags)-1)
 		}
 		return tags[0].Name + more
+	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+		files, _ := ctx.F.Store.LinuxFiles(ctx.Ctx, p.ID)
+		if len(files) == 0 {
+			return "no files"
+		}
+		more := ""
+		if len(files) > 1 {
+			more = fmt.Sprintf(" +%d", len(files)-1)
+		}
+		return files[0].Version + " (" + files[0].Arch + ")" + more
 	default:
 		files, _ := ctx.F.Store.Files(ctx.Ctx, p.ID)
 		if len(files) == 0 {
@@ -61,6 +71,19 @@ type pkgItem struct {
 	version, file string
 }
 
+func linuxPkgChannel(typ string, fl *store.LinuxPkgFile) string {
+	switch typ {
+	case store.PkgDebian, store.PkgAlpine:
+		return fl.Distribution + "/" + fl.Component
+	case store.PkgRPM:
+		if fl.Distribution == "" {
+			return "default"
+		}
+		return fl.Distribution
+	}
+	return ""
+}
+
 func newPackagePage(ctx *Ctx, p *store.Package) Page {
 	st, f, c := ctx.St, ctx.F, ctx.Ctx
 	owner, _ := f.Store.UserByID(c, p.OwnerID)
@@ -71,7 +94,8 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 		return f.PackageAccess(c, ctx.pkgActor(), owner, p.Name)
 	}
 	var t *Tab
-	if p.Type == store.PkgContainer {
+	switch p.Type {
+	case store.PkgContainer:
 		t = &Tab{Name: "Tags", List: NewList(st, Column{Title: "TAG", Flex: 1}, Column{Title: "DIGEST", Width: 14},
 			Column{Title: "PLATFORMS", Width: 26}, Column{Title: "SIZE", Width: 9, Right: true}, Column{Title: "PUSHED", Width: 10, Right: true})}
 		t.List.Empty = "No tags. Push one with: docker push " + f.ImageRef(p) + ":<tag>"
@@ -84,7 +108,20 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 			}
 			return rows
 		}
-	} else {
+	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+		t = &Tab{Name: "Files", List: NewList(st, Column{Title: "VERSION", Width: 16}, Column{Title: "ARCH", Width: 10},
+			Column{Title: "CHANNEL", Width: 18}, Column{Title: "FILE", Flex: 1}, Column{Title: "SIZE", Width: 9, Right: true}, Column{Title: "UPLOADED", Width: 10, Right: true})}
+		t.List.Empty = "No files."
+		t.Load = func() []Row {
+			files, _ := f.Store.LinuxFiles(c, p.ID)
+			var rows []Row
+			for _, fl := range files {
+				rows = append(rows, Row{Cols: []string{st.Bold.Render(fl.Version), st.Subtle.Render(fl.Arch), st.Faint.Render(linuxPkgChannel(p.Type, fl)),
+					fl.Filename, humanSize(fl.Size), st.Faint.Render(ago(fl.CreatedAt))}, Data: pkgItem{fl.Version, fl.Filename}})
+			}
+			return rows
+		}
+	default:
 		t = &Tab{Name: "Files", List: NewList(st, Column{Title: "VERSION", Width: 14}, Column{Title: "FILE", Flex: 1},
 			Column{Title: "SHA256", Width: 14}, Column{Title: "SIZE", Width: 9, Right: true}, Column{Title: "BY", Width: 14}, Column{Title: "UPLOADED", Width: 10, Right: true})}
 		t.List.Empty = "No files."
@@ -100,9 +137,16 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 	}
 	t.Header = func() string {
 		var how string
-		if p.Type == store.PkgContainer {
+		switch p.Type {
+		case store.PkgContainer:
 			how = st.Subtle.Render("pull ") + st.Accent.Render("docker pull "+f.ImageRef(p)+":<tag>")
-		} else {
+		case store.PkgDebian:
+			how = st.Subtle.Render("apt ") + st.Accent.Render(f.DebianBaseURL(p.Owner)) + st.Subtle.Render(" (key: …/repository.key)")
+		case store.PkgRPM:
+			how = st.Subtle.Render("dnf ") + st.Accent.Render(f.RPMBaseURL(p.Owner, "")+".repo") + st.Subtle.Render(" (key: …/repository.key)")
+		case store.PkgAlpine:
+			how = st.Subtle.Render("apk ") + st.Accent.Render(f.Cfg.HTTP.PublicURL+"/api/packages/"+p.Owner+"/alpine/<branch>/<repo>") + st.Subtle.Render(" (key: …/key)")
+		default:
 			how = st.Subtle.Render("download ") + st.Accent.Render("curl -LO "+f.GenericURL(p, "<version>", "<file>"))
 		}
 		link := st.Subtle.Render("not linked to a repository (private to " + p.Owner + ")")

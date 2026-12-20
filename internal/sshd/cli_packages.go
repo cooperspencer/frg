@@ -12,6 +12,7 @@ type packageCmds struct {
 	List packageListCmd `cmd:"" help:"List packages you can see."`
 	Show packageShowCmd `cmd:"" help:"Show tags (images) or versions and files."`
 	Rm   packageRmCmd   `cmd:"" help:"Delete a tag, version or file, or the whole package."`
+	Key  packageKeyCmd  `cmd:"" help:"Print or rotate an owner's Linux repository signing key (pgp or rsa)."`
 	GC   packageGCCmd   `cmd:"" name:"gc" help:"Remove unreferenced package data now (admin)."`
 }
 
@@ -43,7 +44,7 @@ func (x *packageListCmd) Run(c *CLI) error {
 }
 
 type packageShowCmd struct {
-	Type    string `enum:"container,generic," default:"" help:"container or generic (when both exist)."`
+	Type    string `enum:"container,generic,debian,rpm,alpine," default:"" help:"Package type (container, generic, debian, rpm, alpine) when multiple exist."`
 	Package string `arg:"" placeholder:"owner/name"`
 }
 
@@ -65,6 +66,32 @@ func (x *packageShowCmd) Run(c *CLI) error {
 			fmt.Fprintf(c.Out, "%-24s %s  %8s  %-22s %s\n", t.Name, short(t.Digest, 19), human(c.F.ImageSize(c.Ctx, p, t.Digest)),
 				c.F.ImageKind(c.Ctx, p, t.Digest), ts(t.UpdatedAt))
 		}
+	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+		files, err := c.F.Store.LinuxFiles(c.Ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(c.Out)
+		for _, f := range files {
+			ch := linuxChannel(p.Type, f)
+			fmt.Fprintf(c.Out, "%-16s %-10s %-18s %-36s %8s  %s\n", f.Version, f.Arch, ch, f.Filename, human(f.Size), ts(f.CreatedAt))
+		}
+		if len(files) > 0 {
+			f0 := files[0]
+			fmt.Fprintln(c.Out)
+			switch p.Type {
+			case store.PkgDebian:
+				fmt.Fprintf(c.Out, "key:  curl -fsSL %s/repository.key -o /etc/apt/keyrings/frg-%s.asc\n", c.F.DebianBaseURL(p.Owner), strings.ToLower(p.Owner))
+				fmt.Fprintf(c.Out, "apt:  deb [signed-by=/etc/apt/keyrings/frg-%s.asc] %s %s %s\n", strings.ToLower(p.Owner), c.F.DebianBaseURL(p.Owner), f0.Distribution, f0.Component)
+			case store.PkgRPM:
+				repoURL := c.F.RPMBaseURL(p.Owner, f0.Distribution) + ".repo"
+				fmt.Fprintf(c.Out, "dnf:  dnf config-manager addrepo --from-repofile=%s\n", repoURL)
+				fmt.Fprintf(c.Out, "key:  %s/repository.key\n", c.F.RPMBaseURL(p.Owner, ""))
+			case store.PkgAlpine:
+				fmt.Fprintf(c.Out, "key:  curl -fsSL %s/api/packages/%s/alpine/key -o /etc/apk/keys/%s\n", c.F.Cfg.HTTP.PublicURL, p.Owner, c.F.AlpineKeyName(p.Owner))
+				fmt.Fprintf(c.Out, "apk:  %s\n", c.F.AlpineBaseURL(p.Owner, f0.Distribution, f0.Component))
+			}
+		}
 	default:
 		files, err := c.F.Store.Files(c.Ctx, p.ID)
 		if err != nil {
@@ -81,11 +108,24 @@ func (x *packageShowCmd) Run(c *CLI) error {
 	return nil
 }
 
+func linuxChannel(typ string, f *store.LinuxPkgFile) string {
+	switch typ {
+	case store.PkgDebian, store.PkgAlpine:
+		return f.Distribution + "/" + f.Component
+	case store.PkgRPM:
+		if f.Distribution == "" {
+			return "(default)"
+		}
+		return f.Distribution
+	}
+	return ""
+}
+
 type packageRmCmd struct {
-	Type    string `enum:"container,generic," default:"" help:"container or generic (when both exist)."`
+	Type    string `enum:"container,generic,debian,rpm,alpine," default:"" help:"Package type when multiple exist."`
 	Package string `arg:"" placeholder:"owner/name"`
 	Version string `arg:"" optional:"" placeholder:"tag|digest|version" help:"Only this tag, digest or version."`
-	File    string `arg:"" optional:"" help:"Only this file of a generic package version."`
+	File    string `arg:"" optional:"" help:"Only this file of a version."`
 }
 
 func (x *packageRmCmd) Run(c *CLI) error {
@@ -104,6 +144,44 @@ func (x *packageRmCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintln(c.Out, "deleted", strings.TrimSuffix(x.Version+"/"+x.File, "/"))
+	return nil
+}
+
+type packageKeyCmd struct {
+	Kind   string `enum:"pgp,rsa" default:"pgp" help:"Signing key kind: pgp (Debian/RPM) or rsa (Alpine)."`
+	Rotate bool   `help:"Generate a new signing keypair (owner, org owner, or admin)."`
+	Owner  string `arg:"" optional:"" help:"User or organization (defaults to you)."`
+}
+
+func (x *packageKeyCmd) Run(c *CLI) error {
+	var owner *store.User
+	var err error
+	if x.Owner == "" {
+		if err := c.needUser(); err != nil {
+			return err
+		}
+		owner = c.User
+	} else {
+		if err := c.needRead(); err != nil {
+			return err
+		}
+		if owner, err = c.F.Store.UserByName(c.Ctx, x.Owner); err != nil {
+			return fmt.Errorf("no user or organization %q", x.Owner)
+		}
+	}
+	var k *store.PkgSigningKey
+	if x.Rotate {
+		if err := c.needUser(); err != nil {
+			return err
+		}
+		k, err = c.F.RotateSigningKey(c.Ctx, c.User, owner, x.Kind)
+	} else {
+		k, err = c.F.SigningPublicKey(c.Ctx, owner, x.Kind)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprint(c.Out, k.PublicKey)
 	return nil
 }
 

@@ -491,4 +491,34 @@ CREATE INDEX gpg_keys_user ON gpg_keys(user_id);
 
 ALTER TABLE branch_protections ADD COLUMN require_signed INTEGER NOT NULL DEFAULT 0;
 `,
+	// 16: Linux package repositories (Debian/APT, RPM/YUM/DNF, Alpine/APK)
+	// and per-owner signing keys (OpenPGP for Debian/RPM, RSA for Alpine).
+	`
+CREATE TABLE pkg_signing_keys (
+	owner_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	kind        TEXT NOT NULL,            -- pgp | rsa
+	public_key  TEXT NOT NULL,
+	private_key TEXT NOT NULL,            -- encrypted with secretbox
+	fingerprint TEXT NOT NULL DEFAULT '',
+	created_at  INTEGER NOT NULL,
+	PRIMARY KEY (owner_id, kind)
+);
+
+CREATE TABLE pkg_linux_files (
+	id           INTEGER PRIMARY KEY,
+	package_id   INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+	distribution TEXT NOT NULL DEFAULT '',
+	component    TEXT NOT NULL DEFAULT '',
+	arch         TEXT NOT NULL,
+	version      TEXT NOT NULL,
+	filename     TEXT NOT NULL,
+	digest       TEXT NOT NULL,
+	size         INTEGER NOT NULL,
+	metadata     TEXT NOT NULL,
+	creator      TEXT NOT NULL DEFAULT '',
+	created_at   INTEGER NOT NULL,
+	UNIQUE (package_id, distribution, component, arch, filename)
+);
+CREATE INDEX pkg_linux_files_pkg ON pkg_linux_files(package_id);
+`,
 }

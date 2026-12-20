@@ -130,6 +130,14 @@ func (f *Forge) Rekey(ctx context.Context, oldMaterial []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
+	k, err := f.rekeySigningKeys(ctx, old.Open, func(ct string) bool {
+		kid, _ := secretbox.KeyID(ct)
+		return kid == old.ID() && kid != f.box.ID()
+	})
+	n += k
+	if err != nil {
+		return n, err
+	}
 	if n > 0 {
 		f.Store.Compact(ctx)
 	}

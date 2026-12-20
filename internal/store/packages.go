@@ -12,7 +12,15 @@ import (
 const (
 	PkgContainer = "container"
 	PkgGeneric   = "generic"
+	PkgDebian    = "debian"
+	PkgRPM       = "rpm"
+	PkgAlpine    = "alpine"
 )
+
+// IsLinuxPkg reports whether typ is one of the Linux repository package types.
+func IsLinuxPkg(typ string) bool {
+	return typ == PkgDebian || typ == PkgRPM || typ == PkgAlpine
+}
 
 // ErrExists: the thing being created already exists.
 var ErrExists = errors.New("already exists")
@@ -369,7 +377,7 @@ type GCState struct {
 
 func (s *Store) LoadGCState(ctx context.Context) (*GCState, error) {
 	st := &GCState{Referenced: map[string]bool{}}
-	rows, err := s.db.QueryContext(ctx, `SELECT digest, '' FROM pkg_files UNION ALL SELECT digest, refs FROM oci_manifests`)
+	rows, err := s.db.QueryContext(ctx, `SELECT digest, '' FROM pkg_files UNION ALL SELECT digest, '' FROM pkg_linux_files UNION ALL SELECT digest, refs FROM oci_manifests`)
 	if err != nil {
 		return nil, err
 	}
@@ -463,6 +471,7 @@ func (s *Store) UploadExists(ctx context.Context, id string) bool {
 func (s *Store) DeleteEmptyPackages(ctx context.Context, t time.Time) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM packages WHERE updated_at < ?
 		AND NOT EXISTS (SELECT 1 FROM pkg_files f WHERE f.package_id=packages.id)
+		AND NOT EXISTS (SELECT 1 FROM pkg_linux_files lf WHERE lf.package_id=packages.id)
 		AND NOT EXISTS (SELECT 1 FROM oci_manifests m WHERE m.package_id=packages.id)
 		AND NOT EXISTS (SELECT 1 FROM oci_blob_links l WHERE l.package_id=packages.id)
 		AND NOT EXISTS (SELECT 1 FROM oci_uploads u WHERE u.package_id=packages.id)`, t.Unix())

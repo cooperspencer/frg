@@ -21,7 +21,7 @@ and secrets — without a browser.
 - **Scriptable** — every TUI action is also an SSH command (`ssh host pr merge acme/api 12`) and a JSON HTTP API.
 - **Git-native** — plain bare repositories on disk, standard git over SSH and smart HTTP. No proprietary format.
 - **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman runners, streaming logs, artifacts, secrets.
-- **Package registry** — container images (`docker push`) and generic files, with repository permissions.
+- **Package registry** — container images (`docker push`), generic files, and signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), with repository permissions.
 - **Git LFS** — per repository, over HTTP and SSH, fetched automatically in CI.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
@@ -418,14 +418,17 @@ and never expire. Tokens can't create tokens.
 ## Packages
 
 frg includes a package registry: **container images** (anything that speaks the OCI/Docker
-registry API — docker, podman, buildx, skopeo, crane) and **generic files** (any file, by name and
-version, over plain HTTP). Content is deduplicated in one blob store under `data/packages/`.
+registry API — docker, podman, buildx, skopeo, crane), **generic files** (any file, by name and
+version, over plain HTTP), and **signed Linux package repositories** for **Debian/Ubuntu (APT `.deb`)**,
+**RHEL/Fedora/SUSE (YUM/DNF `.rpm`)**, and **Alpine Linux (APK `.apk`)**. Content is deduplicated in
+one blob store under `data/packages/`.
 
 **Ownership and permissions.** Packages belong to a user or organization. A package named after
 one of the owner's repositories — `acme/api`, or `acme/api/worker` — is *linked* to it and uses its
 permissions: pull needs read (so public repos give public packages), push needs write, and the
 repository's CI jobs can push. A package without such a repository is private to its owner (the
-user, or the org's members).
+user, or the org's members). Linux repository metadata (`InRelease`, `repomd.xml`, `APKINDEX.tar.gz`)
+is generated per owner and filtered to only the packages the requester can read.
 
 ```sh
 # containers: log in with your username and an API token (Account tab → t, or `ssh host token create`)
@@ -438,8 +441,47 @@ curl -u alice:$TOKEN -T app.tar.gz https://git.example.com/api/packages/acme/gen
 curl -LO https://git.example.com/api/packages/acme/generic/api/1.4.0/app.tar.gz
 ```
 
+**Linux package repositories (`.deb`, `.rpm`, `.apk`).** Metadata is signed automatically with
+per-owner keys (OpenPGP for Debian and RPM, RSA-SHA256 for Alpine), encrypted at rest with the
+same key as CI secrets (`ssh host package key [owner] [--kind pgp|rsa] [--rotate]`):
+
+```sh
+# Debian / Ubuntu (APT) — upload .deb to <distribution>/<component>
+curl -u alice:$TOKEN -T api_1.4.0_amd64.deb \
+  https://git.example.com/api/packages/acme/debian/pool/bookworm/main/upload
+
+# Client setup (APT):
+curl -fsSL https://git.example.com/api/packages/acme/debian/repository.key \
+  -o /etc/apt/keyrings/frg-acme.asc
+echo "deb [signed-by=/etc/apt/keyrings/frg-acme.asc] https://git.example.com/api/packages/acme/debian bookworm main" \
+  > /etc/apt/sources.list.d/frg-acme.list
+apt-get update && apt-get install api
+
+# RHEL / Fedora / SUSE (YUM/DNF) — upload .rpm (optionally into a group like el9)
+curl -u alice:$TOKEN -T api-1.4.0-1.x86_64.rpm \
+  https://git.example.com/api/packages/acme/rpm/el9/upload
+
+# Client setup (DNF):
+dnf config-manager addrepo --from-repofile=https://git.example.com/api/packages/acme/rpm/el9.repo
+dnf install api
+
+# Alpine Linux (APK) — upload .apk to <branch>/<repository>
+curl -u alice:$TOKEN -T api-1.4.0-r0.apk \
+  https://git.example.com/api/packages/acme/alpine/v3.20/main
+
+# Client setup (APK):
+curl -fsSL https://git.example.com/api/packages/acme/alpine/key \
+  -o /etc/apk/keys/acme@git.example.com.rsa.pub
+echo "https://git.example.com/api/packages/acme/alpine/v3.20/main" >> /etc/apk/repositories
+apk update && apk add api
+```
+
+For private Linux repositories, supply HTTP Basic credentials (username + API token) via
+`/etc/apt/auth.conf.d/` (APT), `username=`/`password=` in the `.repo` file (DNF), or
+`https://user:token@…` (APK).
+
 Browse them in the TUI (Home › Packages, or a repository's Packages tab: `d` delete a tag/file,
-`D` a version, `X` the package) or with `ssh host package list|show|rm`.
+`D` a version, `X` the package) or with `ssh host package list|show|rm|key`.
 
 **From CI**, every job gets `FRG_REGISTRY` (host:port) and `FRG_TOKEN` (valid only while the job
 runs, masked in logs). It can push packages linked to the job's own repository — not to others, and

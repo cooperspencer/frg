@@ -34,6 +34,7 @@ func (s *Server) packageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+g+"/{file}", s.genericHandler(s.genericGet))
 	mux.HandleFunc("DELETE "+g+"/{file}", s.genericHandler(s.genericDelete))
 	mux.HandleFunc("DELETE "+g, s.genericHandler(s.genericDelete))
+	s.linuxPackageRoutes(mux)
 
 	h := func(pattern, scopes string, fn apiFunc) { mux.HandleFunc(pattern, s.api(scopes, fn)) }
 	h("GET /api/v1/packages", "packages:read", s.listPackages)
@@ -228,6 +229,41 @@ func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.Use
 		}
 		out["tags"] = ts
 		out["pull"] = "docker pull " + s.F.ImageRef(p) + ":<tag>"
+	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+		files, _ := s.F.Store.LinuxFiles(ctx, p.ID)
+		fs := []map[string]any{}
+		for _, f := range files {
+			item := map[string]any{
+				"version": f.Version, "arch": f.Arch, "file": f.Filename, "size": f.Size,
+				"sha256": strings.TrimPrefix(f.Digest, "sha256:"), "created_at": f.CreatedAt, "by": f.Creator,
+				"url": s.F.LinuxFileURL(p, f),
+			}
+			switch p.Type {
+			case store.PkgDebian:
+				item["distribution"] = f.Distribution
+				item["component"] = f.Component
+			case store.PkgRPM:
+				if f.Distribution != "" {
+					item["group"] = f.Distribution
+				}
+			case store.PkgAlpine:
+				item["branch"] = f.Distribution
+				item["repository"] = f.Component
+			}
+			fs = append(fs, item)
+		}
+		out["files"] = fs
+		switch p.Type {
+		case store.PkgDebian:
+			out["repository"] = s.F.DebianBaseURL(p.Owner)
+			out["key"] = s.F.DebianBaseURL(p.Owner) + "/repository.key"
+		case store.PkgRPM:
+			out["repository"] = s.F.RPMBaseURL(p.Owner, "")
+			out["key"] = s.F.RPMBaseURL(p.Owner, "") + "/repository.key"
+		case store.PkgAlpine:
+			out["repository"] = fmt.Sprintf("%s/api/packages/%s/alpine", s.F.Cfg.HTTP.PublicURL, p.Owner)
+			out["key"] = fmt.Sprintf("%s/api/packages/%s/alpine/key", s.F.Cfg.HTTP.PublicURL, p.Owner)
+		}
 	default:
 		files, _ := s.F.Store.Files(ctx, p.ID)
 		fs := []map[string]any{}
