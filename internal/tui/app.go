@@ -177,7 +177,11 @@ func (a *App) reauth() bool {
 	var u *store.User
 	var err error
 	if c.PubKey != nil {
-		u, err = c.F.UserForKey(c.Ctx, c.PubKey)
+		var k *store.SSHKey
+		u, k, err = c.F.AuthKey(c.Ctx, c.PubKey)
+		if err == nil && (k == nil || !k.AllowsTUI()) {
+			return false
+		}
 	} else {
 		u, err = c.F.Store.UserByID(c.Ctx, c.User.ID)
 	}

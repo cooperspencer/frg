@@ -191,15 +191,27 @@ func ParseKey(line string) (gossh.PublicKey, string, error) {
 func Fingerprint(pk gossh.PublicKey) string { return gossh.FingerprintSHA256(pk) }
 
 func (f *Forge) AddKey(ctx context.Context, u *store.User, line string) error {
+	return f.AddKeyWithAccess(ctx, u, line, store.KeyAccessFull)
+}
+
+func (f *Forge) AddKeyWithAccess(ctx context.Context, u *store.User, line, access string) error {
+	access, err := store.NormalizeKeyAccess(access)
+	if err != nil {
+		return err
+	}
 	pk, comment, err := ParseKey(line)
 	if err != nil {
 		return err
 	}
-	return f.Store.AddSSHKey(ctx, u.ID, comment, Fingerprint(pk), strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk))))
+	return f.Store.AddSSHKeyWithAccess(ctx, u.ID, comment, Fingerprint(pk), strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk))), access)
 }
 
 func (f *Forge) UserForKey(ctx context.Context, pk gossh.PublicKey) (*store.User, error) {
 	return f.Store.UserByFingerprint(ctx, Fingerprint(pk))
+}
+
+func (f *Forge) AuthKey(ctx context.Context, pk gossh.PublicKey) (*store.User, *store.SSHKey, error) {
+	return f.Store.UserAndKeyByFingerprint(ctx, Fingerprint(pk))
 }
 
 // Register creates an account bound to pk (self-service signup).
@@ -223,15 +235,24 @@ func requireAdmin(u *store.User) error {
 }
 
 func (f *Forge) AdminCreateUser(ctx context.Context, actor *store.User, name, key string, admin bool) (*store.User, error) {
+	return f.AdminCreateUserWithAccess(ctx, actor, name, key, store.KeyAccessFull, admin)
+}
+
+func (f *Forge) AdminCreateUserWithAccess(ctx context.Context, actor *store.User, name, key, keyAccess string, admin bool) (*store.User, error) {
 	if err := requireAdmin(actor); err != nil {
 		return nil, err
+	}
+	if key != "" {
+		if _, err := store.NormalizeKeyAccess(keyAccess); err != nil {
+			return nil, err
+		}
 	}
 	u, err := f.Store.CreateUser(ctx, name, admin, false)
 	if err != nil {
 		return nil, err
 	}
 	if key != "" {
-		if err := f.AddKey(ctx, u, key); err != nil {
+		if err := f.AddKeyWithAccess(ctx, u, key, keyAccess); err != nil {
 			f.Store.DeleteUser(ctx, u.ID)
 			return nil, err
 		}

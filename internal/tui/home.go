@@ -223,10 +223,15 @@ func newMirrorForm(ctx *Ctx) Page {
 // ---------------------------------------------------------------- account
 
 type accountItem struct {
-	kind string // key | token | secret
-	id   int64
-	name string
+	kind   string // key | gpg | token | secret
+	id     int64
+	name   string
+	access string
 }
+
+var keyAccessChoices = []string{store.KeyAccessFull, store.KeyAccessGitRead, store.KeyAccessGit}
+
+const keyAccessHint = "full: TUI/CLI/git · git-read: pull/clone only · git: pull & push only (no TUI/CLI)"
 
 func accountTab(ctx *Ctx) *Tab {
 	st, f, c := ctx.St, ctx.F, ctx.Ctx
@@ -240,7 +245,12 @@ func accountTab(ctx *Ctx) *Tab {
 		var rows []Row
 		keys, _ := f.Store.SSHKeys(c, ctx.User.ID)
 		for _, k := range keys {
-			rows = append(rows, Row{Cols: []string{st.Accent.Render("ssh key"), k.Title, st.Faint.Render(k.Fingerprint), st.Faint.Render(ago(k.CreatedAt))}, Data: accountItem{kind: "key", id: k.ID}})
+			detail := st.Faint.Render(k.Fingerprint)
+			if k.Access != "" && k.Access != store.KeyAccessFull {
+				detail = st.StatusWait.Render(k.Access) + st.Faint.Render(" · "+k.Fingerprint)
+			}
+			rows = append(rows, Row{Cols: []string{st.Accent.Render("ssh key"), k.Title, detail, st.Faint.Render(ago(k.CreatedAt))},
+				Data: accountItem{kind: "key", id: k.ID, name: k.Title, access: k.Access}})
 		}
 		gpgKeys, _ := f.GPGKeys(c, ctx.User.ID)
 		for _, k := range gpgKeys {
@@ -262,21 +272,55 @@ func accountTab(ctx *Ctx) *Tab {
 		}
 		ss, _ := f.OwnerSecrets(c, ctx.User, ctx.User)
 		for _, sc := range ss {
-			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("secret"), sc.Name, st.Faint.Render("•••••• inherited by all your repositories"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: accountItem{"secret", 0, sc.Name}})
+			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("secret"), sc.Name, st.Faint.Render("•••••• inherited by all your repositories"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: accountItem{kind: "secret", name: sc.Name}})
 		}
 		return rows
 	}
 	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
-		case "a":
-			return push(NewForm(ctx, "Add SSH key", []*Field{{Label: "Public key", Placeholder: "ssh-ed25519 AAAA… comment"}},
-				func(v map[string]string) (tea.Cmd, error) {
-					if err := f.AddKey(c, ctx.User, v["Public key"]); err != nil {
-						return nil, err
+		case "enter":
+			if row == nil {
+				return nil, false
+			}
+			it := row.Data.(accountItem)
+			if it.kind != "key" {
+				return nil, false
+			}
+			cur := it.access
+			if cur == "" {
+				cur = store.KeyAccessFull
+			}
+			return push(NewForm(ctx, "SSH key access", []*Field{
+				{Label: "Access", Options: keyAccessChoices, Value: cur, Hint: keyAccessHint},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				if v["Access"] != store.KeyAccessFull {
+					ks, _ := f.Store.SSHKeys(c, ctx.User.ID)
+					full := 0
+					for _, sk := range ks {
+						if sk.AllowsTUI() && sk.ID != it.id {
+							full++
+						}
 					}
-					return tea.Sequence(pop, toast("key added")), nil
-				})), true
+					if full == 0 {
+						return nil, fmt.Errorf("cannot restrict your last full-access key")
+					}
+				}
+				if err := f.Store.SetSSHKeyAccess(c, ctx.User.ID, it.id, v["Access"]); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("key access: "+v["Access"])), nil
+			})), true
+		case "a":
+			return push(NewForm(ctx, "Add SSH key", []*Field{
+				{Label: "Public key", Placeholder: "ssh-ed25519 AAAA… comment"},
+				{Label: "Access", Options: keyAccessChoices, Value: store.KeyAccessFull, Hint: keyAccessHint},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				if err := f.AddKeyWithAccess(c, ctx.User, v["Public key"], v["Access"]); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("key added")), nil
+			})), true
 		case "g":
 			return push(NewForm(ctx, "Add GPG key", []*Field{{Label: "Public key", Multiline: true, Placeholder: "-----BEGIN PGP PUBLIC KEY BLOCK-----", Hint: "export with: gpg --armor --export <key-id>"}},
 				func(v map[string]string) (tea.Cmd, error) {
@@ -603,13 +647,17 @@ func usersTab(ctx *Ctx) *Tab {
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "n":
-			return push(NewForm(ctx, "New user", []*Field{{Label: "Name"}, {Label: "SSH public key", Placeholder: "ssh-ed25519 AAAA…"}, {Label: "Role", Options: []string{"user", "admin"}}},
-				func(v map[string]string) (tea.Cmd, error) {
-					if _, err := f.AdminCreateUser(c, ctx.User, v["Name"], v["SSH public key"], v["Role"] == "admin"); err != nil {
-						return nil, err
-					}
-					return tea.Sequence(pop, toast("user created")), nil
-				})), true
+			return push(NewForm(ctx, "New user", []*Field{
+				{Label: "Name"},
+				{Label: "SSH public key", Placeholder: "ssh-ed25519 AAAA…"},
+				{Label: "Key access", Options: keyAccessChoices, Value: store.KeyAccessFull, Hint: keyAccessHint},
+				{Label: "Role", Options: []string{"user", "admin"}},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				if _, err := f.AdminCreateUserWithAccess(c, ctx.User, v["Name"], v["SSH public key"], v["Key access"], v["Role"] == "admin"); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("user created")), nil
+			})), true
 		}
 		if row == nil {
 			return nil, false
@@ -619,8 +667,11 @@ func usersTab(ctx *Ctx) *Tab {
 		case "R":
 			return push(renameForm(ctx, u, pop)), true
 		case "k":
-			return push(NewForm(ctx, "Add key for "+u.Name, []*Field{{Label: "SSH public key"}}, func(v map[string]string) (tea.Cmd, error) {
-				if err := f.AddKey(c, u, v["SSH public key"]); err != nil {
+			return push(NewForm(ctx, "Add key for "+u.Name, []*Field{
+				{Label: "SSH public key"},
+				{Label: "Access", Options: keyAccessChoices, Value: store.KeyAccessFull, Hint: keyAccessHint},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				if err := f.AddKeyWithAccess(c, u, v["SSH public key"], v["Access"]); err != nil {
 					return nil, err
 				}
 				return tea.Sequence(pop, toast("key added")), nil

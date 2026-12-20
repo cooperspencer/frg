@@ -30,9 +30,10 @@ type userCmds struct {
 }
 
 type keyCmds struct {
-	List keyListCmd `cmd:"" help:"List your SSH keys."`
-	Add  keyAddCmd  `cmd:"" help:"Add an SSH key."`
-	Rm   keyRmCmd   `cmd:"" help:"Remove an SSH key."`
+	List   keyListCmd   `cmd:"" help:"List your SSH keys."`
+	Add    keyAddCmd    `cmd:"" help:"Add an SSH key."`
+	Access keyAccessCmd `cmd:"" help:"Change an SSH key's access mode (full, git-read, git)."`
+	Rm     keyRmCmd     `cmd:"" help:"Remove an SSH key."`
 }
 
 type tokenCmds struct {
@@ -228,14 +229,31 @@ func (userListCmd) Run(c *CLI) error {
 	return w.Flush()
 }
 
+func resolveKeyAccess(access string, readOnly bool) (string, error) {
+	if readOnly {
+		a := strings.ToLower(strings.TrimSpace(access))
+		if a != "" && a != store.KeyAccessFull && a != store.KeyAccessGitRead {
+			return "", fmt.Errorf("--read-only cannot be combined with --access %s", access)
+		}
+		return store.KeyAccessGitRead, nil
+	}
+	return store.NormalizeKeyAccess(access)
+}
+
 type userCreateCmd struct {
-	Admin bool     `help:"Make the user a site admin."`
-	Name  string   `arg:""`
-	Key   []string `arg:"" optional:"" name:"ssh-key" help:"Their public key (ssh-ed25519 AAAA… comment)."`
+	Admin    bool     `help:"Make the user a site admin."`
+	Access   string   `default:"full" placeholder:"full|git-read|git" help:"Access mode for the initial SSH key: full (TUI, CLI, git), git-read (pull/clone only), or git (pull/push only, no TUI/CLI)."`
+	ReadOnly bool     `name:"read-only" help:"Shortcut for --access git-read on the initial SSH key."`
+	Name     string   `arg:""`
+	Key      []string `arg:"" optional:"" name:"ssh-key" help:"Their public key (ssh-ed25519 AAAA… comment)."`
 }
 
 func (x *userCreateCmd) Run(c *CLI) error {
-	u, err := c.F.AdminCreateUser(c.Ctx, c.User, x.Name, strings.Join(x.Key, " "), x.Admin)
+	access, err := resolveKeyAccess(x.Access, x.ReadOnly)
+	if err != nil {
+		return err
+	}
+	u, err := c.F.AdminCreateUserWithAccess(c.Ctx, c.User, x.Name, strings.Join(x.Key, " "), access, x.Admin)
 	if err != nil {
 		return err
 	}
@@ -278,19 +296,25 @@ func (x *userAdminCmd) Run(c *CLI) error {
 }
 
 type userAddKeyCmd struct {
-	Name string   `arg:""`
-	Key  []string `arg:"" name:"ssh-key"`
+	Access   string   `default:"full" placeholder:"full|git-read|git" help:"Key access: full (TUI, CLI, git), git-read (pull/clone only), or git (pull/push only, no TUI/CLI)."`
+	ReadOnly bool     `name:"read-only" help:"Shortcut for --access git-read (pull/clone only, no TUI or CLI)."`
+	Name     string   `arg:""`
+	Key      []string `arg:"" name:"ssh-key"`
 }
 
 func (x *userAddKeyCmd) Run(c *CLI) error {
 	if err := c.admin(); err != nil {
 		return err
 	}
+	access, err := resolveKeyAccess(x.Access, x.ReadOnly)
+	if err != nil {
+		return err
+	}
 	u, err := c.F.Store.UserByName(c.Ctx, x.Name)
 	if err != nil {
 		return err
 	}
-	return c.F.AddKey(c.Ctx, u, strings.Join(x.Key, " "))
+	return c.F.AddKeyWithAccess(c.Ctx, u, strings.Join(x.Key, " "), access)
 }
 
 type userRenameCmd struct {
@@ -334,26 +358,77 @@ func (keyListCmd) Run(c *CLI) error {
 		return err
 	}
 	w := c.table()
-	fmt.Fprintln(w, "ID\tFINGERPRINT\tTITLE\tADDED")
+	fmt.Fprintln(w, "ID\tACCESS\tFINGERPRINT\tTITLE\tADDED")
 	for _, k := range ks {
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", k.ID, k.Fingerprint, k.Title, ts(k.CreatedAt))
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", k.ID, k.Access, k.Fingerprint, k.Title, ts(k.CreatedAt))
 	}
 	return w.Flush()
 }
 
 type keyAddCmd struct {
-	Key []string `arg:"" name:"ssh-key" help:"ssh-ed25519 AAAA… comment"`
+	Access   string   `default:"full" placeholder:"full|git-read|git" help:"Key access: full (TUI, CLI, git), git-read (pull/clone only), or git (pull/push only, no TUI/CLI)."`
+	ReadOnly bool     `name:"read-only" help:"Shortcut for --access git-read (pull/clone only, no TUI or CLI)."`
+	Key      []string `arg:"" name:"ssh-key" help:"ssh-ed25519 AAAA… comment"`
 }
 
 func (x *keyAddCmd) Run(c *CLI) error {
 	if err := c.needUser(); err != nil {
 		return err
 	}
-	if err := c.F.AddKey(c.Ctx, c.User, strings.Join(x.Key, " ")); err != nil {
+	access, err := resolveKeyAccess(x.Access, x.ReadOnly)
+	if err != nil {
 		return err
 	}
-	fmt.Fprintln(c.Out, "key added")
+	if err := c.F.AddKeyWithAccess(c.Ctx, c.User, strings.Join(x.Key, " "), access); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "key added (%s)\n", access)
 	return nil
+}
+
+type keyAccessCmd struct {
+	ID     string `arg:"" name:"id" help:"See key list."`
+	Access string `arg:"" placeholder:"full|git-read|git" help:"New access mode."`
+}
+
+func (x *keyAccessCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "key id")
+	if err != nil {
+		return err
+	}
+	access, err := store.NormalizeKeyAccess(x.Access)
+	if err != nil {
+		return err
+	}
+	ks, err := c.F.Store.SSHKeys(c.Ctx, c.User.ID)
+	if err != nil {
+		return err
+	}
+	if access != store.KeyAccessFull && isLastFullKey(ks, id) {
+		return fmt.Errorf("refusing to restrict your last full-access key")
+	}
+	if err := c.F.Store.SetSSHKeyAccess(c.Ctx, c.User.ID, id, access); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "key %d access set to %s\n", id, access)
+	return nil
+}
+
+func isLastFullKey(ks []store.SSHKey, targetID int64) bool {
+	fullCount := 0
+	targetFull := false
+	for _, k := range ks {
+		if k.AllowsTUI() {
+			fullCount++
+			if k.ID == targetID {
+				targetFull = true
+			}
+		}
+	}
+	return targetFull && fullCount <= 1
 }
 
 type keyRmCmd struct {
@@ -371,6 +446,9 @@ func (x *keyRmCmd) Run(c *CLI) error {
 	ks, _ := c.F.Store.SSHKeys(c.Ctx, c.User.ID)
 	if len(ks) == 1 {
 		return fmt.Errorf("refusing to remove your last key")
+	}
+	if isLastFullKey(ks, id) {
+		return fmt.Errorf("refusing to remove your last full-access key")
 	}
 	return c.F.Store.DeleteSSHKey(c.Ctx, c.User.ID, id)
 }

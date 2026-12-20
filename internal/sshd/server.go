@@ -85,22 +85,22 @@ func (s *Server) ListenAndServe() error {
 
 func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
 
-func (s *Server) user(sess ssh.Session) *store.User {
+func (s *Server) auth(sess ssh.Session) (*store.User, *store.SSHKey) {
 	pk := sess.PublicKey()
 	if pk == nil {
-		return nil
+		return nil, nil
 	}
-	u, err := s.F.UserForKey(sess.Context(), pk)
+	u, k, err := s.F.AuthKey(sess.Context(), pk)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	return u
+	return u, k
 }
 
 func (s *Server) handle(next ssh.Handler) ssh.Handler {
 	return func(sess ssh.Session) {
 		defer next(sess)
-		u := s.user(sess)
+		u, key := s.auth(sess)
 		cmd := sess.Command()
 		who := "anonymous"
 		if u != nil {
@@ -108,14 +108,26 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 		}
 		if len(cmd) > 0 && strings.HasPrefix(cmd[0], "git-") {
 			s.F.Log.Info().Str("user", who).Str("cmd", strings.Join(cmd, " ")).Str("remote", sess.RemoteAddr().String()).Msg("git")
-			code := s.git(sess, u, cmd)
+			code := s.git(sess, u, key, cmd)
 			sess.Exit(code)
 			return
 		}
 		if len(cmd) > 0 {
+			if key != nil && !key.AllowsCLI() {
+				s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("access", key.Access).Str("remote", sess.RemoteAddr().String()).Msg("cli denied by key access")
+				fmt.Fprintf(sess.Stderr(), "frg: CLI commands are not allowed for this SSH key (access: %s)\n", key.Access)
+				sess.Exit(1)
+				return
+			}
 			s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("remote", sess.RemoteAddr().String()).Msg("cli")
 			cli := &CLI{F: s.F, User: u, PubKey: sess.PublicKey(), In: sess, Out: sess, Err: sess.Stderr(), Ctx: sess.Context()}
 			sess.Exit(cli.Run(cmd))
+			return
+		}
+		if key != nil && !key.AllowsTUI() {
+			s.F.Log.Info().Str("user", who).Str("access", key.Access).Str("remote", sess.RemoteAddr().String()).Msg("tui denied by key access")
+			fmt.Fprintf(sess.Stderr(), "frg: interactive TUI is disabled for this SSH key (access: %s)\n", key.Access)
+			sess.Exit(1)
 			return
 		}
 		s.tui(sess, u)
@@ -184,7 +196,7 @@ func nameOf(u *store.User) string {
 
 // ---------------------------------------------------------------- git
 
-func (s *Server) git(sess ssh.Session, u *store.User, cmd []string) int {
+func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []string) int {
 	ctx := sess.Context()
 	stderr := sess.Stderr()
 	fail := func(format string, a ...any) int {
@@ -193,7 +205,7 @@ func (s *Server) git(sess ssh.Session, u *store.User, cmd []string) int {
 	}
 	switch cmd[0] {
 	case "git-lfs-authenticate":
-		return s.lfsAuthenticate(sess, u, cmd)
+		return s.lfsAuthenticate(sess, u, key, cmd)
 	case "git-lfs-transfer":
 		// the pure-SSH LFS protocol; the client falls back to HTTP via
 		// git-lfs-authenticate when this fails
@@ -208,6 +220,9 @@ func (s *Server) git(sess ssh.Session, u *store.User, cmd []string) int {
 	case "git-upload-pack", "git-upload-archive":
 		need = store.AccessRead
 	case "git-receive-pack":
+		if key != nil && !key.AllowsGitWrite() {
+			return fail("permission denied: this SSH key is read-only (pull/clone only)")
+		}
 		need = store.AccessWrite
 	default:
 		return fail("unsupported command %s", service)
@@ -367,7 +382,7 @@ func (e sshEnviron) Getenv(k string) string {
 // lfsAuthenticate implements `git-lfs-authenticate <repo> <download|upload>`:
 // it tells git-lfs where the LFS API is and hands out a short-lived token,
 // so LFS works with nothing but the SSH key.
-func (s *Server) lfsAuthenticate(sess ssh.Session, u *store.User, cmd []string) int {
+func (s *Server) lfsAuthenticate(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []string) int {
 	ctx := sess.Context()
 	fail := func(format string, a ...any) int {
 		fmt.Fprintf(sess.Stderr(), "frg: "+format+"\n", a...)
@@ -377,6 +392,9 @@ func (s *Server) lfsAuthenticate(sess ssh.Session, u *store.User, cmd []string) 
 		return fail("usage: git-lfs-authenticate <repo> download|upload")
 	}
 	write := cmd[2] == "upload"
+	if write && key != nil && !key.AllowsGitWrite() {
+		return fail("permission denied: this SSH key is read-only (pull/clone only)")
+	}
 	need := store.AccessRead
 	if write {
 		need = store.AccessWrite

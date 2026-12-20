@@ -71,6 +71,20 @@ func TestTUISessionReauth(t *testing.T) {
 		t.Error("the session survived the removal of its key")
 	}
 
+	// key downgraded to git-read ends the open TUI session
+	frank, _ := f.Store.CreateUser(ctx, "frank", false, false)
+	_, press = session(frank)
+	if !press("j") {
+		t.Fatal("frank session should start alive")
+	}
+	fkeys, _ := f.Store.SSHKeys(ctx, frank.ID)
+	if err := f.Store.SetSSHKeyAccess(ctx, frank.ID, fkeys[0].ID, store.KeyAccessGitRead); err != nil {
+		t.Fatal(err)
+	}
+	if press("j") {
+		t.Error("the TUI session survived its key being restricted to git-read")
+	}
+
 	// account deleted
 	erin, _ := f.Store.CreateUser(ctx, "erin", false, false)
 	_, press = session(erin)

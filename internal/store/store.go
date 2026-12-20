@@ -393,22 +393,71 @@ func (s *Store) OrgMembers(ctx context.Context, orgID int64) ([]OrgMember, error
 
 // ------------------------------------------------------------------ keys
 
+// SSH key access modes.
+const (
+	KeyAccessFull    = "full"     // TUI, CLI, git pull & push
+	KeyAccessGit     = "git"      // git pull & push only (no TUI or CLI)
+	KeyAccessGitRead = "git-read" // git pull/clone only (no push, TUI or CLI)
+)
+
+// NormalizeKeyAccess validates and normalizes an SSH key access mode.
+func NormalizeKeyAccess(access string) (string, error) {
+	access = strings.ToLower(strings.TrimSpace(access))
+	switch access {
+	case "", KeyAccessFull:
+		return KeyAccessFull, nil
+	case KeyAccessGit, KeyAccessGitRead:
+		return access, nil
+	default:
+		return "", fmt.Errorf("invalid key access %q: use full, git-read, or git", access)
+	}
+}
+
 type SSHKey struct {
 	ID          int64
 	UserID      int64
 	Title       string
 	Fingerprint string
 	PublicKey   string
+	Access      string
 	CreatedAt   time.Time
 }
 
+func (k *SSHKey) AllowsTUI() bool      { return k.Access == "" || k.Access == KeyAccessFull }
+func (k *SSHKey) AllowsCLI() bool      { return k.Access == "" || k.Access == KeyAccessFull }
+func (k *SSHKey) AllowsGitRead() bool  { return true }
+func (k *SSHKey) AllowsGitWrite() bool { return k.Access == "" || k.Access == KeyAccessFull || k.Access == KeyAccessGit }
+
 func (s *Store) AddSSHKey(ctx context.Context, userID int64, title, fingerprint, pub string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO ssh_keys(user_id,title,fingerprint,public_key,created_at) VALUES (?,?,?,?,?)`,
-		userID, title, fingerprint, pub, now())
+	return s.AddSSHKeyWithAccess(ctx, userID, title, fingerprint, pub, KeyAccessFull)
+}
+
+func (s *Store) AddSSHKeyWithAccess(ctx context.Context, userID int64, title, fingerprint, pub, access string) error {
+	access, err := NormalizeKeyAccess(access)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO ssh_keys(user_id,title,fingerprint,public_key,access,created_at) VALUES (?,?,?,?,?,?)`,
+		userID, title, fingerprint, pub, access, now())
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return fmt.Errorf("key is already registered")
 	}
 	return err
+}
+
+func (s *Store) SetSSHKeyAccess(ctx context.Context, userID, keyID int64, access string) error {
+	access, err := NormalizeKeyAccess(access)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE ssh_keys SET access=? WHERE id=? AND user_id=?`, access, keyID, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteSSHKey(ctx context.Context, userID, keyID int64) error {
@@ -423,7 +472,7 @@ func (s *Store) DeleteSSHKey(ctx context.Context, userID, keyID int64) error {
 }
 
 func (s *Store) SSHKeys(ctx context.Context, userID int64) ([]SSHKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,title,fingerprint,public_key,created_at FROM ssh_keys WHERE user_id=? ORDER BY id`, userID)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,title,fingerprint,public_key,access,created_at FROM ssh_keys WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +481,7 @@ func (s *Store) SSHKeys(ctx context.Context, userID int64) ([]SSHKey, error) {
 	for rows.Next() {
 		var k SSHKey
 		var ts int64
-		if err := rows.Scan(&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &ts); err != nil {
+		if err := rows.Scan(&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &ts); err != nil {
 			return nil, err
 		}
 		k.CreatedAt = time.Unix(ts, 0)
@@ -442,8 +491,29 @@ func (s *Store) SSHKeys(ctx context.Context, userID int64) ([]SSHKey, error) {
 }
 
 func (s *Store) UserByFingerprint(ctx context.Context, fp string) (*User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at
-		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp))
+	u, _, err := s.UserAndKeyByFingerprint(ctx, fp)
+	return u, err
+}
+
+func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, *SSHKey, error) {
+	var u User
+	var k SSHKey
+	var adm, org int
+	var uts, kts int64
+	err := s.db.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at,
+		k.id, k.user_id, k.title, k.fingerprint, k.public_key, k.access, k.created_at
+		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp).
+		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &adm, &org, &uts,
+			&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &kts)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	u.IsAdmin, u.IsOrg, u.CreatedAt = adm != 0, org != 0, time.Unix(uts, 0)
+	k.CreatedAt = time.Unix(kts, 0)
+	return &u, &k, nil
 }
 
 // Compact rewrites the database file and truncates the WAL so that deleted or

@@ -521,4 +521,9 @@ CREATE TABLE pkg_linux_files (
 );
 CREATE INDEX pkg_linux_files_pkg ON pkg_linux_files(package_id);
 `,
+	// 17: SSH key access modes: full (TUI, CLI, git pull/push), git (git
+	// pull/push only, no TUI/CLI), or git-read (pull/clone only, no TUI/CLI).
+	`
+ALTER TABLE ssh_keys ADD COLUMN access TEXT NOT NULL DEFAULT 'full';
+`,
 }
