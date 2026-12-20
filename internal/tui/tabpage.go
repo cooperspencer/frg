@@ -58,13 +58,14 @@ type Pane interface {
 }
 
 type TabPage struct {
-	ctx    *Ctx
-	title  string
-	tabs   []*Tab
-	t      Tabs
-	w, h   int
-	top    func() string // optional summary line(s) above tabs
-	loaded map[int]bool
+	ctx       *Ctx
+	title     string
+	tabs      []*Tab
+	t         Tabs
+	w, h      int
+	top       func() string // optional summary line(s) above tabs
+	loaded    map[int]bool
+	focusSide bool // false = right pane (content) focused, true = left sidebar focused
 
 	// global handles keys not consumed by the active tab.
 	global     func(key string) (tea.Cmd, bool)
@@ -81,18 +82,61 @@ func NewTabPage(ctx *Ctx, title string, tabs []*Tab) *TabPage {
 
 func (p *TabPage) Title() string { return p.title }
 func (p *TabPage) cur() *Tab     { return p.tabs[p.t.Active] }
+func (p *TabPage) hasTabs() bool { return len(p.tabs) > 1 }
 
-// Switch makes tab i the active one (the command palette's "Go to").
-func (p *TabPage) Switch(i int) {
+func (p *TabPage) setFocusSide(on bool) tea.Cmd {
+	if !p.hasTabs() {
+		on = false
+	}
+	p.focusSide = on
+	p.t.Focused = on
+	return p.syncFocus()
+}
+
+func (p *TabPage) syncFocus() tea.Cmd {
+	var cmd tea.Cmd
+	for i, t := range p.tabs {
+		on := !p.focusSide && i == p.t.Active
+		if t.List != nil {
+			t.List.Focus(on)
+		}
+		if f, ok := t.Custom.(interface{ SetFocus(bool) tea.Cmd }); ok {
+			if c := f.SetFocus(on); c != nil && on {
+				cmd = c
+			}
+		}
+	}
+	return cmd
+}
+
+func (p *TabPage) selectTab(i int, keepSide bool) tea.Cmd {
 	if i < 0 || i >= len(p.tabs) {
-		return
+		return nil
 	}
 	p.t.Active = i
 	p.SetSize(p.w, p.h)
 	p.reload()
+	return p.setFocusSide(keepSide)
+}
+
+func (p *TabPage) moveTab(delta int) tea.Cmd {
+	next := clamp(p.t.Active+delta, 0, len(p.tabs)-1)
+	if next == p.t.Active {
+		return nil
+	}
+	return p.selectTab(next, true)
+}
+
+// Switch makes tab i the active one and focuses its content (the command
+// palette's "Go to").
+func (p *TabPage) Switch(i int) tea.Cmd {
+	return p.selectTab(i, false)
 }
 
 func (p *TabPage) Capturing() bool {
+	if p.focusSide {
+		return false
+	}
 	t := p.cur()
 	if t.Custom != nil {
 		return t.Custom.Capturing()
@@ -101,14 +145,32 @@ func (p *TabPage) Capturing() bool {
 }
 
 func (p *TabPage) Keys() []Key {
-	t := p.cur()
-	if t.Custom != nil {
-		return t.Custom.Keys()
+	if p.focusSide {
+		move := "↑↓"
+		if p.tabLine() {
+			move = "←→"
+		}
+		return []Key{{move, "select tab"}, {"tab", "content"}, {"enter", "open"}}
 	}
-	return append(append(append([]Key{}, t.Keys...), p.globalKeys...), Key{"/", "filter"})
+	t := p.cur()
+	var keys []Key
+	if p.hasTabs() {
+		pane := "sidebar"
+		if p.tabLine() {
+			pane = "tabs"
+		}
+		keys = append(keys, Key{"tab", pane})
+	}
+	if t.Custom != nil {
+		return append(keys, t.Custom.Keys()...)
+	}
+	return append(append(append(keys, t.Keys...), p.globalKeys...), Key{"/", "filter"})
 }
 
-func (p *TabPage) Init() tea.Cmd { p.reload(); return nil }
+func (p *TabPage) Init() tea.Cmd {
+	p.reload()
+	return p.syncFocus()
+}
 
 func (p *TabPage) reload() {
 	t := p.cur()
@@ -251,39 +313,84 @@ func (p *TabPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			return p, nil
 		}
 		if p.t.Click(p.ctx.St, msg) {
-			p.SetSize(p.w, p.h)
-			p.reload()
-			return p, nil
+			return p, p.selectTab(p.t.Active, false)
 		}
 		if t.Custom != nil {
+			focusCmd := p.setFocusSide(false)
 			cmd, _ := t.Custom.Update(msg)
-			return p, cmd
+			return p, tea.Batch(focusCmd, cmd)
 		}
 		if t.List != nil {
 			// a click selects a row; a click on the selected row opens it
 			if i := t.List.RowAt(msg); i >= 0 {
-				if i != t.List.Cursor() {
+				wasSide := p.focusSide
+				p.setFocusSide(false)
+				if wasSide || i != t.List.Cursor() {
 					t.List.SetCursor(i)
 					return p, nil
 				}
 				return p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			}
 		}
+		if p.ctx.St.Hit("content", msg) {
+			return p, p.setFocusSide(false)
+		}
 		return p, nil
 	case tea.KeyPressMsg:
-		owned := false
-		if o, ok := t.Custom.(interface{ OwnsKey(string) bool }); ok {
-			owned = o.OwnsKey(msg.String())
-		}
-		if !p.Capturing() && !owned {
-			if p.t.Update(msg) {
-				p.SetSize(p.w, p.h)
-				p.reload()
+		k := msg.String()
+		if p.focusSide {
+			switch k {
+			case "tab", "shift+tab", "enter":
+				return p, p.setFocusSide(false)
+			case "up", "k", "ctrl+p":
+				return p, p.moveTab(-1)
+			case "down", "j", "ctrl+n":
+				return p, p.moveTab(1)
+			case "left", "h":
+				if p.tabLine() {
+					return p, p.moveTab(-1)
+				}
 				return p, nil
+			case "right", "l":
+				if p.tabLine() {
+					return p, p.moveTab(1)
+				}
+				return p, nil
+			case "home", "g":
+				return p, p.selectTab(0, true)
+			case "end", "G":
+				return p, p.selectTab(len(p.tabs)-1, true)
+			case "r":
+				p.reload()
+				return p, toast("refreshed")
+			}
+			if p.t.SelectDigit(k) {
+				return p, p.selectTab(p.t.Active, false)
+			}
+			if p.global != nil {
+				if cmd, ok := p.global(k); ok {
+					return p, cmd
+				}
+			}
+			return p, nil
+		}
+
+		if p.hasTabs() && (k == "tab" || k == "shift+tab") {
+			canTabOut := !p.Capturing()
+			if !canTabOut {
+				if to, ok := t.Custom.(interface{ TabOut() bool }); ok && to.TabOut() {
+					canTabOut = true
+				}
+			}
+			if canTabOut {
+				return p, p.setFocusSide(true)
 			}
 		}
 		if !p.Capturing() {
-			if msg.String() == "r" {
+			if p.t.SelectDigit(k) {
+				return p, p.selectTab(p.t.Active, false)
+			}
+			if k == "r" {
 				p.reload()
 				return p, toast("refreshed")
 			}
@@ -303,12 +410,12 @@ func (p *TabPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			if t.List != nil {
 				row = t.List.Selected()
 			}
-			if cmd, ok := t.Handle(msg.String(), row); ok {
+			if cmd, ok := t.Handle(k, row); ok {
 				return p, cmd
 			}
 		}
 		if p.global != nil && !p.Capturing() {
-			if cmd, ok := p.global(msg.String()); ok {
+			if cmd, ok := p.global(k); ok {
 				return p, cmd
 			}
 		}
@@ -342,7 +449,7 @@ func (p *TabPage) View() string {
 		b.WriteString(p.content(cw))
 		return b.String()
 	}
-	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, p.sidebar(sw, h), block(p.content(cw), cw, h)))
+	b.WriteString(lipgloss.JoinHorizontal(lipgloss.Top, p.sidebar(sw, h), st.Zone("content", block(p.content(cw), cw, h))))
 	return b.String()
 }
 
@@ -390,7 +497,11 @@ func (p *TabPage) sidebar(sw, h int) string {
 		gap := strings.Repeat(" ", max(inner-2-ansi.StringWidth(name)-len(num), 0))
 		var l string
 		if i == p.t.Active {
-			l = st.SideMark.Render("▍") + st.SideActive.Render(" "+name+gap) + st.SideActive.Faint(true).Render(num)
+			if p.focusSide {
+				l = st.SideMark.Render("▍") + st.SideActive.Render(" "+name+gap) + st.SideActive.Faint(true).Render(num)
+			} else {
+				l = st.SideActiveBlur.Render("  "+name+gap) + st.SideActiveBlur.Faint(true).Render(num)
+			}
 		} else {
 			l = "  " + st.Side.Render(name+gap) + st.SideNum.Render(num)
 		}
@@ -405,8 +516,12 @@ func (p *TabPage) sidebar(sw, h int) string {
 	for len(lines) < h {
 		lines = append(lines, strings.Repeat(" ", inner))
 	}
+	border := st.SideBorder
+	if p.focusSide {
+		border = st.SideBorderFocus
+	}
 	for i := range lines {
-		lines[i] += st.SideBorder.Render("│") + " "
+		lines[i] += border.Render("│") + " "
 	}
 	return strings.Join(lines, "\n")
 }

@@ -103,11 +103,24 @@ func TestClickTabsAndRows(t *testing.T) {
 		t.Fatalf("click on the selected row should open it, opened %q", opened)
 	}
 	p.Update(s.at("Second"))
-	if p.t.Active != 1 {
-		t.Fatalf("click on a tab: active %d", p.t.Active)
+	if p.t.Active != 1 || p.focusSide {
+		t.Fatalf("click on a tab: active %d focusSide %v", p.t.Active, p.focusSide)
 	}
 	if s := render(t, st, p.View); !strings.Contains(strings.Join(s.lines, "\n"), "gamma") {
 		t.Errorf("second tab not loaded after click")
+	}
+
+	// when sidebar is focused, clicking the already-selected row focuses the
+	// right pane without opening it immediately
+	opened = ""
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide {
+		t.Fatal("tab should focus sidebar")
+	}
+	s = render(t, st, p.View)
+	p.Update(s.at("gamma"))
+	if p.focusSide || opened != "" {
+		t.Fatalf("click from sidebar should focus right pane without opening: focusSide=%v opened=%q", p.focusSide, opened)
 	}
 }
 

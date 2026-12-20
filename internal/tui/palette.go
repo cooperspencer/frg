@@ -79,7 +79,7 @@ func (a *App) commands() []command {
 			if i < 10 {
 				hint = fmt.Sprint((i + 1) % 10)
 			}
-			cmds = append(cmds, command{Label: t.Name, Kind: "Go to", Hint: hint, Run: func() tea.Cmd { tp.Switch(i); return nil }})
+			cmds = append(cmds, command{Label: t.Name, Kind: "Go to", Hint: hint, Run: func() tea.Cmd { return tp.Switch(i) }})
 		}
 	}
 	general := []command{

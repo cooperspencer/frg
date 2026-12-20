@@ -15,12 +15,13 @@ import (
 // searchPane is code search: a query box above the matches. scope nil
 // searches every repository the user can read.
 type searchPane struct {
-	ctx    *Ctx
-	scope  *store.Repo
-	input  textinput.Model
-	list   *List
-	typing bool
-	w, h   int
+	ctx     *Ctx
+	scope   *store.Repo
+	input   textinput.Model
+	list    *List
+	typing  bool
+	focused bool
+	w, h    int
 
 	q    forge.CodeQuery
 	res  *forge.CodeResult
@@ -48,13 +49,37 @@ func newSearchPane(ctx *Ctx, scope *store.Repo, autofocus bool) *searchPane {
 	if scope != nil {
 		cols = cols[1:]
 	}
-	p := &searchPane{ctx: ctx, scope: scope, input: ti, list: NewList(ctx.St, cols...)}
+	p := &searchPane{ctx: ctx, scope: scope, input: ti, list: NewList(ctx.St, cols...), focused: autofocus}
 	p.list.Empty = "Type a query and press enter."
 	if autofocus {
 		p.focusInput()
+	} else {
+		p.list.Focus(false)
 	}
 	return p
 }
+
+func (p *searchPane) SetFocus(on bool) tea.Cmd {
+	wasFocused := p.focused
+	p.focused = on
+	if !on {
+		p.typing = false
+		p.input.Blur()
+		p.list.Focus(false)
+		return nil
+	}
+	if !wasFocused {
+		if len(p.list.rows) == 0 && p.res == nil {
+			return p.focusInput()
+		}
+		p.focusList()
+		return nil
+	}
+	p.list.Focus(!p.typing)
+	return nil
+}
+
+func (p *searchPane) TabOut() bool { return true }
 
 func (p *searchPane) focusInput() tea.Cmd {
 	p.typing = true
@@ -78,7 +103,7 @@ func (p *searchPane) SetSize(w, h int) {
 
 func (p *searchPane) Keys() []Key {
 	if p.typing {
-		return []Key{{"enter", "search"}, {"tab/↓", "results"}, {"esc", "leave the query"}}
+		return []Key{{"enter", "search"}, {"↓", "results"}, {"esc", "leave query"}}
 	}
 	return []Key{{"enter", "open file"}, {"/", "edit query"}, {"↑↓", "select"}}
 }
@@ -139,7 +164,7 @@ func (p *searchPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 			switch k {
 			case "enter":
 				return p.run(), true
-			case "tab", "down":
+			case "tab", "shift+tab", "down":
 				if len(p.list.rows) > 0 {
 					p.focusList()
 				}
@@ -154,8 +179,12 @@ func (p *searchPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 		}
 		if !p.list.Filtering() {
 			switch k {
-			case "/", "i":
+			case "/", "i", "tab", "shift+tab":
 				return p.focusInput(), true
+			case "up":
+				if p.list.Cursor() == 0 {
+					return p.focusInput(), true
+				}
 			case "enter":
 				if row := p.list.Selected(); row != nil {
 					m := row.Data.(forge.CodeMatch)

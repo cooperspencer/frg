@@ -32,9 +32,10 @@ type Styles struct {
 
 	App, Header, Brand, Crumb, CrumbSep, User                  lipgloss.Style
 	Footer, Key, KeyDesc, Status, Error                        lipgloss.Style
-	Tab, TabActive, TabBar                                     lipgloss.Style
+	Tab, TabActive, TabActiveFocus, TabBar                     lipgloss.Style
 	Bar, BarCrumb, BarSep, BarUser, BarUnread                  lipgloss.Style // header bar
-	Side, SideActive, SideMark, SideNum, SideBorder            lipgloss.Style // tab sidebar
+	Side, SideActive, SideActiveBlur, SideMark, SideNum        lipgloss.Style // tab sidebar
+	SideBorder, SideBorderFocus                                lipgloss.Style
 	SelMark                                                    lipgloss.Style
 	Title, Subtle, Faint, Bold, Accent, Box, BoxFocus          lipgloss.Style
 	Selected, SelectedBlur, Row, ColHeader                     lipgloss.Style
@@ -91,6 +92,7 @@ func (s *Styles) SetTheme(t *Theme) {
 	s.Error = ns().Foreground(cRed).Bold(true)
 	s.Tab = ns().Foreground(cSubtle).Padding(0, 1)
 	s.TabActive = ns().Foreground(cAccent).Bold(true).Padding(0, 1).Underline(true)
+	s.TabActiveFocus = ns().Foreground(cAccent).Background(cSelBg).Bold(true).Padding(0, 1).Underline(true)
 	s.TabBar = ns().BorderStyle(lipgloss.NormalBorder()).BorderBottom(true).BorderForeground(cBorder)
 	// the header bar: every piece carries the bar's background, or a
 	// piece's reset would cut a hole into it
@@ -101,9 +103,11 @@ func (s *Styles) SetTheme(t *Theme) {
 	s.BarUnread = s.Bar.Foreground(cAccent).Bold(true)
 	s.Side = ns().Foreground(cSubtle)
 	s.SideActive = ns().Foreground(cAccent).Background(cSelBg).Bold(true)
+	s.SideActiveBlur = ns().Foreground(cText).Background(cSelBg2).Bold(true)
 	s.SideMark = ns().Foreground(cAccent).Background(cSelBg)
 	s.SideNum = ns().Foreground(cFaint)
 	s.SideBorder = ns().Foreground(cBorder)
+	s.SideBorderFocus = ns().Foreground(cAccent)
 	s.SelMark = ns().Foreground(cAccent).Background(cSelBg)
 	s.Title = ns().Bold(true).Foreground(cText)
 	s.Subtle = ns().Foreground(cSubtle)

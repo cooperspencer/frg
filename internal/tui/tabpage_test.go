@@ -41,8 +41,11 @@ func TestSidebar(t *testing.T) {
 	defer st.Close()
 	var tabs []*Tab
 	for i := range 14 {
+		i := i
 		tabs = append(tabs, &Tab{Name: fmt.Sprintf("Tab %d", i), List: NewList(st, Column{Title: "NAME", Flex: 1}),
-			Load: func() []Row { return []Row{{Cols: []string{fmt.Sprintf("row of %d", i)}}} }})
+			Load: func() []Row {
+				return []Row{{Cols: []string{fmt.Sprintf("row of %d a", i)}}, {Cols: []string{fmt.Sprintf("row of %d b", i)}}}
+			}})
 	}
 	p := NewTabPage(&Ctx{St: st}, "x", tabs)
 	p.SetSize(100, 20)
@@ -56,17 +59,30 @@ func TestSidebar(t *testing.T) {
 			t.Errorf("line %d is %d wide: %q", i, ansi.StringWidth(l), l)
 		}
 	}
-	if !strings.HasPrefix(lines[0], "▍ Tab 0") || !strings.Contains(lines[0], "│") || !strings.Contains(lines[1], "row of 0") {
-		t.Errorf("sidebar with the first tab active, its list beside it:\n%s", strings.Join(lines[:3], "\n"))
+	// starts focused on the right pane: no focus bar in the sidebar yet
+	if p.focusSide || !tabs[0].List.focused {
+		t.Fatalf("expected initial focus in right pane (focusSide=%v, listFocused=%v)", p.focusSide, tabs[0].List.focused)
+	}
+	if !strings.HasPrefix(lines[0], "  Tab 0") || !strings.Contains(lines[0], "│") || !strings.Contains(lines[1], "▍row of 0 a") {
+		t.Errorf("initial view should focus the right pane:\n%s", strings.Join(lines[:3], "\n"))
 	}
 	if tabs[0].List.w != 100-p.sideW() {
 		t.Errorf("list width %d, want the content width %d", tabs[0].List.w, 100-p.sideW())
 	}
 
+	// tab moves focus to the left sidebar
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide || tabs[0].List.focused {
+		t.Fatalf("tab should focus sidebar (focusSide=%v, listFocused=%v)", p.focusSide, tabs[0].List.focused)
+	}
+	lines = strings.Split(ansi.Strip(p.View()), "\n")
+	if !strings.HasPrefix(lines[0], "▍ Tab 0") || strings.Contains(lines[1], "▍row of 0 a") {
+		t.Errorf("focused sidebar should move ▍ to sidebar:\n%s", strings.Join(lines[:3], "\n"))
+	}
+
 	// short: the sidebar scrolls to the active (last) tab
 	p.SetSize(100, 6)
-	p.t.Active = 13
-	p.reload()
+	p.selectTab(13, true)
 	v := ansi.Strip(p.View())
 	if !strings.Contains(v, "▍ Tab 13") || !strings.Contains(v, "↑ more") || strings.Contains(v, "Tab 0 ") {
 		t.Errorf("scrolled sidebar:\n%s", v)
@@ -77,5 +93,123 @@ func TestSidebar(t *testing.T) {
 	lines = strings.Split(ansi.Strip(p.View()), "\n")
 	if p.sideW() != 0 || strings.Contains(lines[0], "│") || !strings.HasPrefix(lines[1], "────") {
 		t.Errorf("narrow page should have a tab line:\n%s", strings.Join(lines[:3], "\n"))
+	}
+}
+
+// TestTabPagePaneNavigation: starts in right pane, tab switches between left
+// and right panes, arrow keys navigate the focused pane, left/right never
+// switch panes on a sidebar layout, and digits jump directly to a tab.
+func TestTabPagePaneNavigation(t *testing.T) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	makeTab := func(name string, rows ...string) *Tab {
+		return &Tab{Name: name, List: NewList(st, Column{Title: "NAME", Flex: 1}), Load: func() []Row {
+			var out []Row
+			for _, r := range rows {
+				out = append(out, Row{Cols: []string{r}})
+			}
+			return out
+		}}
+	}
+	t0 := makeTab("First", "a1", "a2")
+	t1 := makeTab("Second", "b1", "b2")
+	t2 := makeTab("Third", "c1", "c2")
+	p := NewTabPage(&Ctx{St: st}, "x", []*Tab{t0, t1, t2})
+	p.SetSize(100, 20)
+	p.Init()
+
+	// right pane focused: down moves list, left/right do not switch tabs
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if t0.List.Cursor() != 1 || p.t.Active != 0 {
+		t.Fatalf("down in right pane: cursor=%d active=%d", t0.List.Cursor(), p.t.Active)
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if p.focusSide || p.t.Active != 0 {
+		t.Fatalf("left/right must not switch pane or tab: focusSide=%v active=%d", p.focusSide, p.t.Active)
+	}
+
+	// tab focuses left sidebar; down/up move between tabs; left/right are no-ops
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide {
+		t.Fatal("tab should focus sidebar")
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if !p.focusSide || p.t.Active != 0 {
+		t.Fatalf("left/right in vertical sidebar should not change focus or tab: focusSide=%v active=%d", p.focusSide, p.t.Active)
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !p.focusSide || p.t.Active != 1 || t1.List.focused {
+		t.Fatalf("down in sidebar: focusSide=%v active=%d listFocused=%v", p.focusSide, p.t.Active, t1.List.focused)
+	}
+	// down at bottom clamps rather than wrapping
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if p.t.Active != 2 {
+		t.Fatalf("down should clamp at last tab: active=%d", p.t.Active)
+	}
+	// enter returns focus to the right pane
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if p.focusSide || !t2.List.focused {
+		t.Fatalf("enter in sidebar should focus right pane: focusSide=%v listFocused=%v", p.focusSide, t2.List.focused)
+	}
+
+	// digit jumps directly to a tab and keeps focus in the right pane
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	p.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
+	if p.focusSide || p.t.Active != 0 || !t0.List.focused {
+		t.Fatalf("digit 1: focusSide=%v active=%d listFocused=%v", p.focusSide, p.t.Active, t0.List.focused)
+	}
+
+	// esc in sidebar returns nil cmd so App can pop the page as usual
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if _, cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEscape}); cmd != nil {
+		t.Fatal("esc in sidebar should fall through to App")
+	}
+
+	// narrow terminal: top tab line accepts left/right when focused
+	p.SetSize(60, 20)
+	p.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	if p.t.Active != 1 {
+		t.Fatalf("right in narrow tab bar: active=%d", p.t.Active)
+	}
+
+	// single-tab page: tab does not focus a hidden sidebar
+	single := NewTabPage(&Ctx{St: st}, "only", []*Tab{makeTab("Only", "x")})
+	single.SetSize(100, 20)
+	single.Init()
+	single.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if single.focusSide {
+		t.Fatal("single-tab page must not focus sidebar")
+	}
+}
+
+// TestSearchPaneTabOut: on a multi-tab page, tab leaves the search box back to
+// the sidebar; on a standalone search page, tab stays inside search.
+func TestSearchPaneTabOut(t *testing.T) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	sp := newSearchPane(&Ctx{St: st}, nil, false)
+	other := &Tab{Name: "Repos", List: NewList(st, Column{Title: "NAME", Flex: 1})}
+	p := NewTabPage(&Ctx{St: st}, "Home", []*Tab{other, {Name: "Search", Custom: sp}})
+	p.SetSize(100, 20)
+	p.Init()
+
+	// browsing past Search in the sidebar does not steal focus into the query input
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !p.focusSide || sp.typing {
+		t.Fatalf("selecting Search in sidebar should not start typing: focusSide=%v typing=%v", p.focusSide, sp.typing)
+	}
+	// tab into Search auto-focuses the empty query input
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if p.focusSide || !sp.typing {
+		t.Fatalf("tab into empty Search should focus input: focusSide=%v typing=%v", p.focusSide, sp.typing)
+	}
+	// tab from the query input returns to the sidebar cleanly
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide || sp.typing {
+		t.Fatalf("tab from Search input should return to sidebar: focusSide=%v typing=%v", p.focusSide, sp.typing)
 	}
 }

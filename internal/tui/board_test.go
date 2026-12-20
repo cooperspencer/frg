@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/cooperspencer/frg/internal/forge"
@@ -95,24 +96,40 @@ func TestTabsView(t *testing.T) {
 	}
 }
 
-// TestBoardArrowEdges: ←/→ move between columns, but at the first/last
-// column they fall through to tab switching.
-func TestBoardArrowEdges(t *testing.T) {
-	p := newBoardPane(&Ctx{St: stylesFor(colorprofile.TrueColor)}, nil)
-	if p.OwnsKey("left") || p.OwnsKey("right") {
-		t.Error("an unloaded board must not hold the arrows")
+// TestBoardTabAndArrows: ←/→ stay inside the board columns (never switching
+// tabs even at the edges), while tab switches focus between board and sidebar.
+func TestBoardTabAndArrows(t *testing.T) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	bp := newBoardPane(&Ctx{St: st}, nil)
+	bp.b = testBoard(2)
+	issues := &Tab{Name: "Issues", List: NewList(st, Column{Title: "TITLE", Flex: 1})}
+	prs := &Tab{Name: "PRs", List: NewList(st, Column{Title: "TITLE", Flex: 1})}
+	p := NewTabPage(&Ctx{St: st}, "repo", []*Tab{issues, {Name: "Board", Custom: bp}, prs})
+	p.SetSize(120, 20)
+	p.t.Active = 1
+	p.syncFocus()
+
+	// ← at column 0 stays on the board
+	p.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if p.t.Active != 1 || bp.col != 0 {
+		t.Fatalf("left at col 0: active=%d col=%d", p.t.Active, bp.col)
 	}
-	p.b = testBoard(1)
-	for _, c := range []struct {
-		col         int
-		left, right bool
-	}{{0, false, true}, {1, true, true}, {3, true, false}} {
-		p.col = c.col
-		if p.OwnsKey("left") != c.left || p.OwnsKey("h") != c.left || p.OwnsKey("right") != c.right || p.OwnsKey("l") != c.right {
-			t.Errorf("column %d: left=%v right=%v, want %v %v", c.col, p.OwnsKey("left"), p.OwnsKey("right"), c.left, c.right)
-		}
+	// → moves across all columns and clamps at the last one without switching tabs
+	for range 6 {
+		p.Update(tea.KeyPressMsg{Code: tea.KeyRight})
 	}
-	if p.OwnsKey("up") || p.OwnsKey("tab") {
-		t.Error("only ←→/h/l are claimed")
+	if p.t.Active != 1 || bp.col != 3 {
+		t.Fatalf("right at last col: active=%d col=%d", p.t.Active, bp.col)
+	}
+	// tab switches focus to sidebar and blurs the board
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide || bp.focused {
+		t.Fatalf("tab from board: focusSide=%v boardFocused=%v", p.focusSide, bp.focused)
+	}
+	// ↑ in sidebar switches to Issues
+	p.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if p.t.Active != 0 || !p.focusSide {
+		t.Fatalf("up in sidebar: active=%d focusSide=%v", p.t.Active, p.focusSide)
 	}
 }

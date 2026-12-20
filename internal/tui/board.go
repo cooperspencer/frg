@@ -21,18 +21,19 @@ type boardPane struct {
 	err  error
 	w, h int
 
-	col   int         // selected lane
-	sel   map[int]int // selected card per lane
-	top   map[int]int // first visible card per lane
-	first int         // first visible lane when not all fit
-	want  int64       // issue number to select after the next load
-	wantC int64       // column id to select after the next load
+	col     int         // selected lane
+	sel     map[int]int // selected card per lane
+	top     map[int]int // first visible card per lane
+	first   int         // first visible lane when not all fit
+	want    int64       // issue number to select after the next load
+	wantC   int64       // column id to select after the next load
+	focused bool
 }
 
 const boardMinLane = 26
 
 func newBoardPane(ctx *Ctx, r *store.Repo) *boardPane {
-	return &boardPane{ctx: ctx, repo: r, sel: map[int]int{}, top: map[int]int{}}
+	return &boardPane{ctx: ctx, repo: r, sel: map[int]int{}, top: map[int]int{}, focused: true}
 }
 
 func (p *boardPane) Load() {
@@ -69,24 +70,9 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-func (p *boardPane) SetSize(w, h int) { p.w, p.h = w, h }
-func (p *boardPane) Capturing() bool  { return false }
-
-// OwnsKey keeps ←→/h/l for moving between columns instead of switching tabs,
-// except at the edges: ← on the first column and → on the last one switch to
-// the neighbouring tab as usual, so the board is not a trap.
-func (p *boardPane) OwnsKey(k string) bool {
-	if p.b == nil || len(p.b.Lanes) == 0 {
-		return false
-	}
-	switch k {
-	case "left", "h":
-		return p.col > 0
-	case "right", "l":
-		return p.col < len(p.b.Lanes)-1
-	}
-	return false
-}
+func (p *boardPane) SetSize(w, h int)     { p.w, p.h = w, h }
+func (p *boardPane) Capturing() bool      { return false }
+func (p *boardPane) SetFocus(on bool) tea.Cmd { p.focused = on; return nil }
 
 func (p *boardPane) Keys() []Key {
 	return []Key{{"←→↑↓", "select"}, {"H/L", "move card"}, {"K/J", "reorder"}, {"enter", "open"}, {"n", "new issue"},
@@ -353,7 +339,7 @@ func (p *boardPane) View() string {
 func (p *boardPane) renderLane(li, w int) string {
 	st := p.ctx.St
 	l := p.b.Lanes[li]
-	focus := li == p.col
+	focus := p.focused && li == p.col
 	color := laneColor(st.th, li, len(p.b.Lanes))
 	name := ansi.Truncate(l.Column.Name, w-8, "…")
 	count := len(l.Cards) + l.Hidden

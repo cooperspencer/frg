@@ -118,8 +118,7 @@ func NewHome(ctx *Ctx) Page {
 	}
 	p.global = func(k string) (tea.Cmd, bool) {
 		if k == "S" {
-			p.t.Active = 1
-			p.SetSize(p.w, p.h)
+			p.selectTab(1, false)
 			return search.focusInput(), true
 		}
 		return nil, false

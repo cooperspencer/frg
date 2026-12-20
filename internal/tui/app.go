@@ -491,7 +491,7 @@ func (a *App) helpView(w, h int) string {
 		return b.String()
 	}
 	global := []Key{
-		{"↑/↓ j/k", "move"}, {"enter", "open"}, {"tab/⇧tab", "next/prev tab"}, {"1-9, 0", "jump to tab"},
+		{"↑/↓ j/k", "move"}, {"enter", "open"}, {"tab", "switch pane"}, {"1-9, 0", "jump to tab"},
 		{"/", "filter list"}, {"esc", "back / clear filter"}, {"H", "home"}, {"r", "refresh"},
 		{"ctrl+u/d", "half page up/down"}, {"q", "back / quit"}, {"ctrl+c", "quit"},
 		{"ctrl+g", "mouse on/off (off: select text)"}, {"T", "theme"}, {"ctrl+k", "command palette"},
@@ -504,30 +504,24 @@ func (a *App) helpView(w, h int) string {
 // ---------------------------------------------------------------- tabs helper
 
 type Tabs struct {
-	Names  []string
-	Active int
+	Names   []string
+	Active  int
+	Focused bool
 }
 
-func (t *Tabs) Update(msg tea.KeyPressMsg) bool {
-	switch s := msg.String(); s {
-	case "tab", "right", "l":
-		t.Active = (t.Active + 1) % len(t.Names)
-	case "shift+tab", "left", "h":
-		t.Active = (t.Active + len(t.Names) - 1) % len(t.Names)
-	default:
-		if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
-			i := int(s[0] - '1')
-			if s == "0" {
-				i = 9 // the tenth tab
-			}
-			if i < len(t.Names) {
-				t.Active = i
-				return true
-			}
+// SelectDigit jumps to tab 1–9 or 0 (the tenth tab).
+func (t *Tabs) SelectDigit(s string) bool {
+	if len(s) == 1 && s[0] >= '0' && s[0] <= '9' {
+		i := int(s[0] - '1')
+		if s == "0" {
+			i = 9 // the tenth tab
 		}
-		return false
+		if i < len(t.Names) {
+			t.Active = i
+			return true
+		}
 	}
-	return true
+	return false
 }
 
 // Click switches to the tab under the mouse, reporting whether it hit one.
@@ -550,7 +544,11 @@ func (t *Tabs) View(st *Styles, w int) string {
 				label = fmt.Sprintf("%d %s", (i+1)%10, n)
 			}
 			if i == t.Active {
-				parts = append(parts, st.Zone(fmt.Sprintf("tab:%d", i), st.TabActive.Render(label)))
+				style := st.TabActive
+				if t.Focused {
+					style = st.TabActiveFocus
+				}
+				parts = append(parts, st.Zone(fmt.Sprintf("tab:%d", i), style.Render(label)))
 			} else {
 				parts = append(parts, st.Zone(fmt.Sprintf("tab:%d", i), st.Tab.Render(label)))
 			}

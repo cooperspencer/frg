@@ -92,7 +92,8 @@ ssh -p 23231 localhost runner create builder-1                # prints a token (
 | --- | --- |
 | `↑↓` / `j k` | move · `ctrl+u/d` half page |
 | `enter` | open |
-| `tab` / `shift+tab`, `1`–`9`, `0` | switch tabs |
+| `tab` / `shift+tab` | switch between left and right panes |
+| `1`–`9`, `0` | jump directly to a tab |
 | `/` | filter the current list (space-separated terms) |
 | `esc` | clear filter / go back · `H` home · `q` back/quit |
 | `r` | refresh · `?` help for the current screen |

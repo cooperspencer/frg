@@ -264,7 +264,7 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 		return p, nil
 	case tea.KeyPressMsg:
 		switch msg.String() {
-		case "tab", "enter":
+		case "tab", "shift+tab", "enter":
 			p.focusLog = !p.focusLog
 			p.jobs.Focus(!p.focusLog)
 			return p, nil
@@ -365,7 +365,16 @@ func (p *RunPage) View() string {
 			jobTitle += st.Faint.Render(" on " + SanitizeLine(j.Runner))
 		}
 	}
-	logHead := st.Bold.Render(jobTitle) + "  " + follow
+	jobsTitle := st.Subtle.Render("  Jobs")
+	logPrefix := "  "
+	logTitle := st.Subtle.Render(jobTitle)
+	if !p.focusLog {
+		jobsTitle = st.Label.Render("▍ Jobs")
+	} else {
+		logPrefix = st.Label.Render("▍ ")
+		logTitle = st.Bold.Render(jobTitle)
+	}
+	logHead := logPrefix + logTitle + "  " + follow
 	if r.Status == store.StatusApproval {
 		who := "an outside contributor's fork"
 		if r.Actor != "" {
@@ -378,8 +387,12 @@ func (p *RunPage) View() string {
 	head += "\n" + st.Faint.Render(strings.Repeat("─", p.w))
 	jobsBox, logBox := p.jobs.View(), p.ctx.St.Zone("runlog", p.log.View())
 	if p.side {
-		sep := strings.TrimSuffix(strings.Repeat(" "+st.Faint.Render("│")+" \n", p.log.Height()+1), "\n")
-		jcol := lipgloss.JoinVertical(lipgloss.Left, st.Subtle.Render(" Jobs"), jobsBox)
+		border := st.SideBorder
+		if !p.focusLog {
+			border = st.SideBorderFocus
+		}
+		sep := strings.TrimSuffix(strings.Repeat(" "+border.Render("│")+" \n", p.log.Height()+1), "\n")
+		jcol := lipgloss.JoinVertical(lipgloss.Left, jobsTitle, jobsBox)
 		lcol := lipgloss.JoinVertical(lipgloss.Left, logHead, logBox)
 		return head + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, jcol, sep, lcol)
 	}

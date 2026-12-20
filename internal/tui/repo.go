@@ -555,10 +555,7 @@ func (s *repoState) refKey(k string, ref gitx.Ref) (tea.Cmd, bool) {
 	switch k {
 	case "enter":
 		s.ref, s.path = ref.Full, ""
-		s.page.t.Active = 0
-		s.page.SetSize(s.page.w, s.page.h)
-		s.page.reload()
-		return nil, true
+		return s.page.Switch(0), true
 	case "d":
 		if ref.Name == s.repo.DefaultBranch && !ref.IsTag {
 			return toastErr(fmt.Errorf("cannot delete the default branch")), true
