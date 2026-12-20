@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"github.com/rs/zerolog"
@@ -216,7 +215,7 @@ func sshShell(addr string, keys ...gossh.Signer) (string, error) {
 		return "", err
 	}
 	defer s.Close()
-	var buf bytes.Buffer
+	var buf syncBuf
 	s.Stdout = &buf
 	s.Stderr = &buf
 	if err := s.RequestPty("xterm-256color", 40, 120, gossh.TerminalModes{}); err != nil {
