@@ -81,14 +81,26 @@ func TestRunnerEnv(t *testing.T) {
 	t.Setenv("FRG_RUNNER_SERVER", "https://forge.example")
 	t.Setenv("FRG_RUNNER_CONCURRENCY", "3")
 	t.Setenv("FRG_RUNNER_EXECUTOR", "shell")
+	t.Setenv("FRG_RUNNER_CAP_DROP", "ALL")
+	t.Setenv("FRG_RUNNER_CAP_ADD", "CHOWN,SETUID")
 	t.Setenv("FRG_LOG_FORMAT", "json")
 	c, _, err := parse(t, "runner", "--token", "fgr_x")
-	if err != nil || c.Runner.Server != "https://forge.example" || c.Runner.Concurrency != 3 || c.Runner.Executor != "shell" || c.Runner.LogFormat != "json" {
+	if err != nil || c.Runner.Server != "https://forge.example" || c.Runner.Concurrency != 3 || c.Runner.Executor != "shell" || c.Runner.LogFormat != "json" ||
+		!reflect.DeepEqual(c.Runner.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(c.Runner.CapAdd, []string{"CHOWN", "SETUID"}) {
 		t.Errorf("runner from env: %v %+v", err, c.Runner)
 	}
-	// flags win over the environment
-	if c, _, _ := parse(t, "runner", "--server", "http://flag"); c.Runner.Server != "http://flag" {
-		t.Errorf("flag over env: %q", c.Runner.Server)
+	// empty env vars leave capabilities unset (Docker defaults)
+	t.Setenv("FRG_RUNNER_CAP_DROP", "")
+	t.Setenv("FRG_RUNNER_CAP_ADD", "")
+	c, _, err = parse(t, "runner", "--token", "fgr_x")
+	if err != nil || len(c.Runner.CapDrop) != 0 || len(c.Runner.CapAdd) != 0 {
+		t.Errorf("runner with empty cap env: %v drop=%v add=%v", err, c.Runner.CapDrop, c.Runner.CapAdd)
+	}
+	// flags win over the environment and can be repeated
+	c, _, err = parse(t, "runner", "--server", "http://flag", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "SETUID,SETGID")
+	if err != nil || c.Runner.Server != "http://flag" || !reflect.DeepEqual(c.Runner.CapDrop, []string{"ALL"}) ||
+		!reflect.DeepEqual(c.Runner.CapAdd, []string{"CHOWN", "SETUID", "SETGID"}) {
+		t.Errorf("flag over env: %v %+v", err, c.Runner)
 	}
 	t.Setenv("FRG_RUNNER_CONCURRENCY", "lots")
 	if _, _, err := parse(t, "runner"); err == nil {

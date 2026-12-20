@@ -50,10 +50,12 @@ type Config struct {
 	// Network is the Docker network job containers join (docker executor),
 	// e.g. the compose network so jobs reach the server by service name.
 	Network string
-	// Container resource limits for the docker executor.
-	Memory    string // e.g. "2g", "512m" (--memory)
-	CPUs      string // e.g. "2", "1.5" (--cpus)
-	PidsLimit int    // --pids-limit (0 = default 512, <0 = unlimited)
+	// Container resource limits and Linux capabilities for the docker executor.
+	Memory    string   // e.g. "2g", "512m" (--memory)
+	CPUs      string   // e.g. "2", "1.5" (--cpus)
+	PidsLimit int      // --pids-limit (0 = default 512, <0 = unlimited)
+	CapDrop   []string // --cap-drop (e.g. "ALL" to lock down job containers)
+	CapAdd    []string // --cap-add (e.g. "CHOWN", "SETUID", "SETGID")
 	Version   string
 }
 
@@ -105,6 +107,13 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 		}
 	}
 	cfg.Labels = labels
+	var err error
+	if cfg.CapDrop, err = normalizeCaps(cfg.CapDrop); err != nil {
+		return nil, fmt.Errorf("--cap-drop: %w", err)
+	}
+	if cfg.CapAdd, err = normalizeCaps(cfg.CapAdd); err != nil {
+		return nil, fmt.Errorf("--cap-add: %w", err)
+	}
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		return nil, err
 	}
@@ -495,6 +504,8 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 			memory:    r.cfg.Memory,
 			cpus:      r.cfg.CPUs,
 			pidsLimit: r.cfg.PidsLimit,
+			capDrop:   r.cfg.CapDrop,
+			capAdd:    r.cfg.CapAdd,
 		}
 		if r.cfg.DockerSocket != "" {
 			if p.Spec.Fork {

@@ -60,9 +60,11 @@ const defaultPidsLimit = 512
 type dockerExecutor struct {
 	bin, name, image, ws, network string
 	socket                        string // host Docker socket to mount, if any
-	memory                        string // --memory limit (e.g. "2g"), optional
-	cpus                          string // --cpus limit (e.g. "2"), optional
-	pidsLimit                     int    // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
+	memory                        string   // --memory limit (e.g. "2g"), optional
+	cpus                          string   // --cpus limit (e.g. "2"), optional
+	pidsLimit                     int      // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
+	capDrop                       []string // --cap-drop capabilities, optional
+	capAdd                        []string // --cap-add capabilities, optional
 	env                           map[string]string
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
 	started                       bool
@@ -146,10 +148,58 @@ func exportScript(env map[string]string) string {
 	return b.String()
 }
 
+func validCap(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isLetter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !isDigit && c != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeCaps(caps []string) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, raw := range caps {
+		for _, part := range strings.Split(raw, ",") {
+			c := strings.TrimSpace(part)
+			if c == "" {
+				continue
+			}
+			if !validCap(c) {
+				return nil, fmt.Errorf("invalid Linux capability %q", c)
+			}
+			upper := strings.ToUpper(c)
+			if !seen[upper] {
+				seen[upper] = true
+				out = append(out, upper)
+			}
+		}
+	}
+	return out, nil
+}
+
 func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	single, multi, err := partitionEnv(d.env)
 	if err != nil {
 		return fmt.Errorf("invalid environment: %w", err)
+	}
+	capDrop, err := normalizeCaps(d.capDrop)
+	if err != nil {
+		return fmt.Errorf("invalid cap-drop: %w", err)
+	}
+	capAdd, err := normalizeCaps(d.capAdd)
+	if err != nil {
+		return fmt.Errorf("invalid cap-add: %w", err)
 	}
 	d.multi = multi
 
@@ -163,8 +213,14 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 		}
 	}
 	args := []string{"run", "-d", "--name", d.name, "--label", "frg.job=1",
-		"--security-opt=no-new-privileges:true", "--cap-drop=ALL",
+		"--security-opt=no-new-privileges:true",
 		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}
+	for _, cap := range capDrop {
+		args = append(args, "--cap-drop="+cap)
+	}
+	for _, cap := range capAdd {
+		args = append(args, "--cap-add="+cap)
+	}
 	pids := d.pidsLimit
 	if pids == 0 {
 		pids = defaultPidsLimit

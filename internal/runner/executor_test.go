@@ -133,7 +133,6 @@ esac
 	}
 	for _, want := range []string{
 		"--security-opt=no-new-privileges:true",
-		"--cap-drop=ALL",
 		"--pids-limit\n512",
 		"--memory\n2g",
 		"--cpus\n1.5",
@@ -141,6 +140,9 @@ esac
 		if !strings.Contains(argsStr, want) {
 			t.Errorf("docker run args missing hardening flag %q; got:\n%s", want, argsStr)
 		}
+	}
+	if strings.Contains(argsStr, "--cap-drop") || strings.Contains(argsStr, "--cap-add") {
+		t.Errorf("docker run args should use Docker default capabilities when capDrop/capAdd are unset; got:\n%s", argsStr)
 	}
 
 	// 3. Temp env file must have 0600 perms, contain single-line vars, exclude multi-line vars, and be removed after Start.
@@ -191,6 +193,76 @@ esac
 	execArgs, _ := os.ReadFile(execArgsDump)
 	if strings.Contains(string(execArgs), "BEGIN KEY") {
 		t.Errorf("docker exec argv leaked multi-line secret")
+	}
+}
+
+func TestDockerExecutorCapabilities(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell test harness requires unix sh")
+	}
+
+	dir := t.TempDir()
+	argsDump := filepath.Join(dir, "args.txt")
+	fakeDocker := filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+case "$1" in
+  image|rm|kill) exit 0 ;;
+  run) printf '%s\n' "$@" > "` + argsDump + `"; exit 0 ;;
+esac
+`
+	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	d := &dockerExecutor{
+		bin:     fakeDocker,
+		name:    "frg-cap-test",
+		image:   "alpine:3",
+		ws:      dir,
+		capDrop: []string{"all", "NET_RAW, all"},
+		capAdd:  []string{"chown,setuid", "SETGID", ""},
+	}
+	if err := d.Start(context.Background(), io.Discard); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer d.Stop()
+
+	argsBytes, err := os.ReadFile(argsDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argsStr := string(argsBytes)
+	want := []string{
+		"--cap-drop=ALL",
+		"--cap-drop=NET_RAW",
+		"--cap-add=CHOWN",
+		"--cap-add=SETUID",
+		"--cap-add=SETGID",
+	}
+	lastIdx := -1
+	for _, w := range want {
+		idx := strings.Index(argsStr, w)
+		if idx < 0 {
+			t.Fatalf("docker run args missing %q; got:\n%s", w, argsStr)
+		}
+		if idx < lastIdx {
+			t.Errorf("expected %q after previous capability flag; got:\n%s", w, argsStr)
+		}
+		lastIdx = idx
+	}
+	if strings.Count(argsStr, "--cap-drop=ALL") != 1 {
+		t.Errorf("duplicate --cap-drop=ALL in args:\n%s", argsStr)
+	}
+
+	for _, bad := range [][]string{{"--privileged"}, {"ALL bad"}, {"123CAP"}} {
+		badExec := &dockerExecutor{bin: fakeDocker, name: "frg-bad-cap", image: "alpine:3", ws: dir, capDrop: bad}
+		if err := badExec.Start(context.Background(), io.Discard); err == nil {
+			t.Errorf("expected error for invalid capDrop %v", bad)
+		}
+		badExec = &dockerExecutor{bin: fakeDocker, name: "frg-bad-cap", image: "alpine:3", ws: dir, capAdd: bad}
+		if err := badExec.Start(context.Background(), io.Discard); err == nil {
+			t.Errorf("expected error for invalid capAdd %v", bad)
+		}
 	}
 }
 

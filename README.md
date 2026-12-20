@@ -183,7 +183,10 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   `PATCH /api/v1/runners/{name}`. Server-side labels take effect on the runner's next poll, no
   restart needed. Jobs without `runs-on` go to any runner.
 - **Executors**: `--executor docker` (default) runs each job in a container, using Docker or Podman
-  (detected automatically; force one with `--docker podman`). `--executor shell` runs on the host
+  (detected automatically; force one with `--docker podman`). Job containers use Docker's default
+  Linux capabilities (with `no-new-privileges`) so package managers (`apt-get`, `apk`, `dnf`, …)
+  work out of the box; pass `--cap-drop` / `--cap-add` (e.g. `--cap-drop ALL` to disable package
+  installs) to tighten or customize them. `--executor shell` runs on the host
   with no isolation, for trusted machines only.
 - Run as many runners as you like; each job goes to exactly one. `ssh host runner list` shows which
   are online, `runner disable NAME` stops new jobs going to one.
@@ -643,8 +646,10 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 Invalid values (`FRG_ANONYMOUS_READ=nope`) stop startup with an error instead of being ignored.
 The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER_TOKEN`,
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
-`FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers) and
-`FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host).
+`FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
+`FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host),
+`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_CAP_DROP` and
+`FRG_RUNNER_CAP_ADD`.
 
 **Logging** goes to stderr, either human-readable or as JSON lines (for journald, Docker, Loki, …):
 
