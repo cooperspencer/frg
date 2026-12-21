@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"image/color"
+	"math"
 	"strings"
 	"time"
 
@@ -57,7 +58,93 @@ func (s *Styles) col(c themeColor) color.Color {
 	if col == nil {
 		return nil
 	}
-	return s.profile.Convert(col)
+	return convertColor(s.profile, col)
+}
+
+// Profile is the session's active colour profile.
+func (s *Styles) Profile() colorprofile.Profile { return s.profile }
+
+// SetProfile switches the colour profile (e.g. upgrading from ANSI256 to
+// TrueColor once the terminal reports its capabilities) and rebuilds styles.
+func (s *Styles) SetProfile(p colorprofile.Profile) {
+	if s.profile == p {
+		return
+	}
+	s.profile = p
+	if s.th != nil {
+		s.SetTheme(s.th)
+	}
+}
+
+// convertColor adapts c to p. For ANSI256 it matches against the xterm 256-colour
+// palette in perceptual OKLab space rather than x/ansi's HSLuv conversion, which
+// maps muted dark backgrounds (like Catppuccin Macchiato #24273A or Nord #2E3440)
+// onto vivid blue (#00005F) or teal (#005F5F).
+func convertColor(p colorprofile.Profile, c color.Color) color.Color {
+	if c == nil || p <= colorprofile.ASCII {
+		return nil
+	}
+	if p == colorprofile.ANSI256 {
+		switch c.(type) {
+		case ansi.BasicColor, ansi.IndexedColor:
+			return c
+		default:
+			return nearestANSI256(c)
+		}
+	}
+	return p.Convert(c)
+}
+
+type okLab struct{ l, a, b float64 }
+
+var ansi256Lab = func() [256]okLab {
+	var pal [256]okLab
+	q2c := [6]uint8{0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff}
+	for i := 16; i < 232; i++ {
+		n := i - 16
+		pal[i] = rgbToOKLab(q2c[n/36], q2c[(n/6)%6], q2c[n%6])
+	}
+	for i := 232; i < 256; i++ {
+		v := uint8(8 + 10*(i-232))
+		pal[i] = rgbToOKLab(v, v, v)
+	}
+	return pal
+}()
+
+func srgbToLinear(u float64) float64 {
+	if u <= 0.04045 {
+		return u / 12.92
+	}
+	return math.Pow((u+0.055)/1.055, 2.4)
+}
+
+func rgbToOKLab(r8, g8, b8 uint8) okLab {
+	r := srgbToLinear(float64(r8) / 255.0)
+	g := srgbToLinear(float64(g8) / 255.0)
+	b := srgbToLinear(float64(b8) / 255.0)
+	l := math.Cbrt(0.4122214708*r + 0.5363325363*g + 0.0514459929*b)
+	m := math.Cbrt(0.2119034982*r + 0.6806995451*g + 0.1073969566*b)
+	s := math.Cbrt(0.0883024619*r + 0.2817188376*g + 0.6299787005*b)
+	return okLab{
+		l: 0.2104542553*l + 0.7936177850*m - 0.0040720468*s,
+		a: 1.9779984951*l - 2.4285922050*m + 0.4505937099*s,
+		b: 0.0259040371*l + 0.7827717662*m - 0.8086757660*s,
+	}
+}
+
+func nearestANSI256(c color.Color) ansi.IndexedColor {
+	r, g, b, _ := c.RGBA()
+	lab := rgbToOKLab(uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	best, bestD := 16, math.MaxFloat64
+	for i := 16; i < 256; i++ {
+		dl := lab.l - ansi256Lab[i].l
+		da := lab.a - ansi256Lab[i].a
+		db := lab.b - ansi256Lab[i].b
+		if d := dl*dl + da*da + db*db; d < bestD {
+			best, bestD = i, d
+		}
+	}
+	return ansi.IndexedColor(best)
 }
 
 // Theme is the session's current theme.

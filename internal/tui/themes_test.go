@@ -53,7 +53,19 @@ func TestThemes(t *testing.T) {
 			}
 		}
 	}
-	for _, want := range []string{"catppuccin-mocha", "catppuccin-latte", "nord", "onedark", "monokai", "monokai-pro-spectrum"} {
+	for _, want := range []string{
+		"catppuccin-mocha", "catppuccin-macchiato", "catppuccin-latte",
+		"nord", "nord-light", "onedark", "onelight", "monokai", "monokai-pro-spectrum",
+		"rose-pine", "rose-pine-moon", "rose-pine-dawn",
+		"tokyo-night", "tokyo-night-storm", "tokyo-night-moon", "tokyo-night-day",
+		"kanagawa", "kanagawa-dragon", "kanagawa-lotus",
+		"everforest", "everforest-light", "gruvbox-material",
+		"github-dark", "github-dark-dimmed", "github-light",
+		"ayu-dark", "ayu-mirage", "ayu-light",
+		"flexoki-dark", "flexoki-light", "oxocarbon-dark", "oxocarbon-light",
+		"modus-vivendi", "modus-operandi",
+		"night-owl", "palenight", "vesper", "poimandres", "synthwave84", "cyberdream", "horizon",
+	} {
 		if th, ok := ThemeByName(want); !ok || th.Name != want {
 			t.Errorf("ThemeByName(%q) = %s, %v", want, th.Name, ok)
 		}
@@ -226,5 +238,72 @@ func TestKeepColors(t *testing.T) {
 	on := onSeq(st.Selected)
 	if strings.Count(v, "\x1b[0m"+on)+strings.Count(v, "\x1b[m"+on) < 1 || ansi.StringWidth(strings.Split(v, "\n")[0]) != 30 {
 		t.Errorf("selection background must come back after resets and fill the width: %q", v)
+	}
+}
+
+// TestANSI256Backgrounds: downsampling dark muted theme backgrounds to 256
+// colours must stay in the dark neutral greyscale ramp rather than snapping to
+// vivid blue (17, #00005F) or teal (23, #005F5F).
+func TestANSI256Backgrounds(t *testing.T) {
+	for _, name := range []string{
+		"catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe",
+		"nord", "onedark", "monokai-pro-octagon", "dracula",
+		"tokyo-night", "tokyo-night-storm", "tokyo-night-moon",
+		"rose-pine", "rose-pine-moon",
+		"kanagawa", "everforest", "solarized-dark", "palenight", "ayu-mirage",
+	} {
+		th, ok := ThemeByName(name)
+		if !ok {
+			t.Fatalf("missing theme %q", name)
+		}
+		got, ok := convertColor(colorprofile.ANSI256, th.Bg.resolve(true)).(ansi.IndexedColor)
+		if !ok {
+			t.Fatalf("%s: expected IndexedColor, got %T", name, got)
+		}
+		if got < 232 || got > 238 {
+			t.Errorf("%s: bg mapped to ANSI256 index %d (expected dark grey 232..238)", name, got)
+		}
+	}
+}
+
+// TestColorProfileUpgrade: an ANSI256 session upgrades to TrueColor when a
+// known true-colour terminal answers XTVERSION, rebuilding bgOn with 24-bit RGB.
+func TestColorProfileUpgrade(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	cfg.Theme = "catppuccin-macchiato"
+	f, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	st := stylesFor(colorprofile.ANSI256)
+	ctx := &Ctx{F: f, St: st, Ctx: context.Background()}
+	app := New(ctx, NewThemePage(ctx))
+	defer app.Close()
+	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	if strings.Contains(st.bgOn, "48;2;") {
+		t.Fatalf("expected 256-colour bg before upgrade, got %q", st.bgOn)
+	}
+	if strings.Contains(st.bgOn, "48;5;17") {
+		t.Fatalf("macchiato must not map to vivid blue 17: %q", st.bgOn)
+	}
+
+	_, cmd := app.Update(tea.TerminalVersionMsg{Name: "iTerm2 3.5.10"})
+	if cmd == nil {
+		t.Fatal("expected upgrade command on known true-colour terminal")
+	}
+	msg := cmd()
+	cp, ok := msg.(tea.ColorProfileMsg)
+	if !ok || cp.Profile != colorprofile.TrueColor {
+		t.Fatalf("expected ColorProfileMsg{TrueColor}, got %#v", msg)
+	}
+	app.Update(cp)
+	if st.Profile() != colorprofile.TrueColor {
+		t.Fatalf("profile = %v, want TrueColor", st.Profile())
+	}
+	if !strings.Contains(st.bgOn, "48;2;36;39;58") { // #24273A
+		t.Fatalf("expected exact 24-bit macchiato bg after upgrade, got %q", st.bgOn)
 	}
 }

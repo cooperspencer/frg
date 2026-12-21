@@ -111,9 +111,13 @@ repository you can see; `enter` runs the match (letters can be scattered: `nwis`
 
 Themes: press `T` anywhere to pick one. The whole TUI previews each theme as you move through
 the list; `enter` keeps it for your account, `esc` goes back. Included are `default` (follows your
-terminal's light or dark background), Catppuccin (mocha, macchiato, frappé, latte), Nord, One Dark,
-Monokai, Monokai Pro (and its Machine, Octagon, Ristretto, Spectrum and Light filters), Dracula,
-Gruvbox (dark, light), Tokyo Night, Rosé Pine, Kanagawa, Everforest and Solarized (dark, light).
+terminal's light or dark background), Catppuccin (mocha, macchiato, frappé, latte), Nord (dark,
+light), One Dark / One Light, Monokai, Monokai Pro (and its Machine, Octagon, Ristretto, Spectrum
+and Light filters), Rosé Pine (main, moon, dawn), Tokyo Night (night, storm, moon, day), Dracula,
+Gruvbox (dark, light, material), Kanagawa (wave, dragon, lotus), Everforest (dark, light),
+Solarized (dark, light), GitHub (dark, dark dimmed, light), Ayu (dark, mirage, light), Flexoki
+(dark, light), Oxocarbon (dark, light), Modus (Vivendi, Operandi), Night Owl, Palenight, Vesper,
+Poimandres, Synthwave '84, Cyberdream and Horizon.
 Every theme but `default` paints its own background, so a light theme works in a dark terminal
 too (with 256 or true colours; on 16-colour terminals the terminal's background stays). `ssh host theme` lists them and `ssh host theme nord` picks one; `theme:` in the config
 (`FRG_THEME`) sets the default for users who haven't picked one.

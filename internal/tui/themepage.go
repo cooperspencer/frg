@@ -120,6 +120,9 @@ func (p *ThemePage) SetSize(w, h int) {
 
 func (p *ThemePage) Update(msg tea.Msg) (Page, tea.Cmd) {
 	switch msg := msg.(type) {
+	case refreshMsg:
+		p.list.SetRows(p.rows())
+		return p, nil
 	case tea.MouseMsg:
 		if !isClick(msg) {
 			return p, nil

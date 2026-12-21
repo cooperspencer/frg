@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
@@ -146,7 +147,38 @@ func tick() tea.Cmd {
 
 func (a *App) Init() tea.Cmd {
 	a.refreshUnread()
-	return tea.Batch(a.top().Init(), a.waitBroker(), tick())
+	cmds := []tea.Cmd{a.top().Init(), a.waitBroker(), tick()}
+	// Over SSH, OpenSSH rarely forwards COLORTERM, so modern terminals arrive
+	// as TERM=xterm-256color / tmux-256color (ANSI256). Query XTVERSION
+	// (CSI > 0 q) asynchronously to upgrade true-colour terminals without
+	// blocking or breaking terminals that ignore it (such as Apple Terminal).
+	if a.ctx.St.Profile() == colorprofile.ANSI256 {
+		cmds = append(cmds, tea.RequestTerminalVersion)
+	}
+	return tea.Batch(cmds...)
+}
+
+// isTrueColorTerminal reports whether an XTVERSION response identifies a
+// terminal emulator known to support 24-bit TrueColor.
+func isTrueColorTerminal(version string) bool {
+	v := strings.ToLower(strings.TrimSpace(version))
+	for _, needle := range []string{
+		"iterm2", "ghostty", "kitty", "wezterm", "alacritty", "foot",
+		"konsole", "vte", "windows terminal", "ms-terminal", "xterm.js",
+		"xterm", "mintty", "warp", "tabby", "contour", "zellij", "zutty",
+		"hyper", "waveterm", "blackbox", "putty", "termius", "blink",
+		"mobaxterm", "securecrt",
+	} {
+		if strings.Contains(v, needle) {
+			return true
+		}
+	}
+	for _, prefix := range []string{"rio ", "rio(", "rio-", "st ", "st(", "st-"} {
+		if strings.HasPrefix(v, prefix) {
+			return true
+		}
+	}
+	return v == "rio" || v == "st"
 }
 
 func (a *App) refreshUnread() {
@@ -202,6 +234,22 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		w, h := a.contentSize()
 		for _, p := range a.stack {
 			p.SetSize(w, h)
+		}
+		return a, nil
+	case tea.TerminalVersionMsg:
+		if a.ctx.St.Profile() < colorprofile.TrueColor {
+			if isTrueColorTerminal(msg.Name) {
+				return a, func() tea.Msg { return tea.ColorProfileMsg{Profile: colorprofile.TrueColor} }
+			}
+			// Terminal answered XTVERSION (so it handles modern queries safely);
+			// ask it for RGB/Tc true-colour capabilities (e.g. tmux).
+			return a, tea.Batch(tea.RequestCapability("RGB"), tea.RequestCapability("Tc"))
+		}
+		return a, nil
+	case tea.ColorProfileMsg:
+		if msg.Profile > a.ctx.St.Profile() {
+			a.ctx.St.SetProfile(msg.Profile)
+			return a, a.forward(refreshMsg{"pop"})
 		}
 		return a, nil
 	case batchMsg:

@@ -47,7 +47,7 @@ func newHighlighter(prof colorprofile.Profile, dark bool, t *Theme) *highlighter
 		return h
 	}
 	h.enabled = true
-	col := func(c themeColor) lipgloss.Style { return lipgloss.NewStyle().Foreground(prof.Convert(c.resolve(dark))) }
+	col := func(c themeColor) lipgloss.Style { return lipgloss.NewStyle().Foreground(convertColor(prof, c.resolve(dark))) }
 	set := func(s lipgloss.Style, types ...chroma.TokenType) {
 		for _, t := range types {
 			h.styles[t] = synStyle{on: onSeq(s)}
@@ -71,8 +71,8 @@ func newHighlighter(prof colorprofile.Profile, dark bool, t *Theme) *highlighter
 	// Background tints only where the terminal can show subtle shades;
 	// with 16 colours they would become solid green/red blocks.
 	if prof == colorprofile.TrueColor || prof == colorprofile.ANSI256 {
-		h.addBg = onSeq(lipgloss.NewStyle().Background(prof.Convert(t.DiffAddBg.resolve(dark))))
-		h.delBg = onSeq(lipgloss.NewStyle().Background(prof.Convert(t.DiffDelBg.resolve(dark))))
+		h.addBg = onSeq(lipgloss.NewStyle().Background(convertColor(prof, t.DiffAddBg.resolve(dark))))
+		h.delBg = onSeq(lipgloss.NewStyle().Background(convertColor(prof, t.DiffDelBg.resolve(dark))))
 	}
 	return h
 }

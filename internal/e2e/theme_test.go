@@ -21,7 +21,8 @@ func TestThemeCommand(t *testing.T) {
 		return out.String() + errb.String(), code
 	}
 	out, code := run("theme")
-	if code != 0 || !strings.Contains(out, "* default") || !strings.Contains(out, "catppuccin-mocha") || !strings.Contains(out, "monokai-pro-octagon") {
+	if code != 0 || !strings.Contains(out, "* default") || !strings.Contains(out, "catppuccin-mocha") ||
+		!strings.Contains(out, "monokai-pro-octagon") || !strings.Contains(out, "rose-pine-moon") || !strings.Contains(out, "rose-pine-dawn") {
 		t.Fatalf("list (%d):\n%s", code, out)
 	}
 	if out, code := run("theme", "Nord"); code != 0 || !strings.Contains(out, "theme: nord") {

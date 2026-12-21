@@ -1,6 +1,34 @@
 package sshd
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/charmbracelet/colorprofile"
+)
+
+func TestEnvColorProfile(t *testing.T) {
+	cases := []struct {
+		name string
+		term string
+		env  sshEnviron
+		want colorprofile.Profile
+	}{
+		{"empty term", "", nil, colorprofile.Ascii},
+		{"dumb term", "dumb", sshEnviron{"TERM=dumb"}, colorprofile.Ascii},
+		{"xterm-256color default", "xterm-256color", sshEnviron{"TERM=xterm-256color"}, colorprofile.ANSI256},
+		{"xterm-256color truecolor", "xterm-256color", sshEnviron{"TERM=xterm-256color", "COLORTERM=truecolor"}, colorprofile.TrueColor},
+		{"tmux-256color default", "tmux-256color", sshEnviron{"TERM=tmux-256color"}, colorprofile.ANSI256},
+		{"tmux-256color truecolor", "tmux-256color", sshEnviron{"TERM=tmux-256color", "COLORTERM=truecolor"}, colorprofile.TrueColor},
+		{"screen-256color stays 256", "screen-256color", sshEnviron{"TERM=screen-256color", "COLORTERM=truecolor"}, colorprofile.ANSI256},
+		{"ghostty truecolor", "xterm-ghostty", sshEnviron{"TERM=xterm-ghostty"}, colorprofile.TrueColor},
+		{"no_color disables truecolor", "tmux-256color", sshEnviron{"TERM=tmux-256color", "COLORTERM=truecolor", "NO_COLOR=1"}, colorprofile.ASCII},
+	}
+	for _, tc := range cases {
+		if got := envColorProfile(tc.term, tc.env); got != tc.want {
+			t.Errorf("%s: envColorProfile(%q, %v) = %v, want %v", tc.name, tc.term, tc.env, got, tc.want)
+		}
+	}
+}
 
 func TestShortHelpers(t *testing.T) {
 	if got := short("", 8); got != "" {

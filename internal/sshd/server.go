@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -342,10 +343,26 @@ func sessionProfile(sess ssh.Session) (colorprofile.Profile, bool) {
 	pty, _, _ := sess.Pty()
 	env := sshEnviron(append(sess.Environ(), "TERM="+pty.Term))
 	dark := envDarkBackground(env)
-	if pty.Term == "" || pty.Term == "dumb" {
-		return colorprofile.Ascii, dark
+	return envColorProfile(pty.Term, env), dark
+}
+
+func envColorProfile(term string, env sshEnviron) colorprofile.Profile {
+	if term == "" || term == "dumb" {
+		return colorprofile.Ascii
 	}
-	return colorprofile.Env(env), dark
+	prof := colorprofile.Env(env)
+	// colorprofile.Env ignores COLORTERM when TERM starts with "tmux" because
+	// local sessions can shell out to `tmux info`; over SSH an explicit
+	// COLORTERM=truecolor/24bit is the client's signal that tmux supports RGB.
+	if prof == colorprofile.ANSI256 && !strings.HasPrefix(term, "screen") {
+		if noColor, _ := strconv.ParseBool(env.Getenv("NO_COLOR")); !noColor {
+			switch strings.ToLower(env.Getenv("COLORTERM")) {
+			case "truecolor", "24bit", "yes", "true":
+				return colorprofile.TrueColor
+			}
+		}
+	}
+	return prof
 }
 
 func envDarkBackground(env sshEnviron) bool {
