@@ -127,7 +127,16 @@ func TestBoardTabAndArrows(t *testing.T) {
 	if !p.focusSide || bp.focused {
 		t.Fatalf("tab from board: focusSide=%v boardFocused=%v", p.focusSide, bp.focused)
 	}
-	// ↑ in sidebar switches to Issues
+	if p.OwnsKey("H") {
+		t.Fatal("sidebar focus should let global H go Home")
+	}
+	// return focus to board: H is owned by the board to move cards left
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.OwnsKey("H") {
+		t.Fatal("focused board should own H so App does not jump Home")
+	}
+	// tab back to sidebar and ↑ switches to Issues
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	p.Update(tea.KeyPressMsg{Code: tea.KeyUp})
 	if p.t.Active != 0 || !p.focusSide {
 		t.Fatalf("up in sidebar: active=%d focusSide=%v", p.t.Active, p.focusSide)

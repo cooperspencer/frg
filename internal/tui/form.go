@@ -115,7 +115,7 @@ func (f *FormPage) SetSize(w, h int) {
 }
 
 func (f *FormPage) Keys() []Key {
-	return []Key{{"tab", "next field"}, {"ctrl+s", "submit"}, {"esc", "cancel"}}
+	return []Key{{"↑↓", "field"}, {"tab", "next field"}, {"ctrl+s", "submit"}, {"esc", "cancel"}}
 }
 
 func (f *FormPage) Init() tea.Cmd { return f.focusCmd() }
@@ -183,6 +183,22 @@ func (f *FormPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 				f.focus = (f.focus + len(f.fields) - 1) % len(f.fields)
 			}
 			return f, f.focusCmd()
+		case "up":
+			if !cur.Multiline {
+				if f.focus > 0 {
+					f.focus--
+					return f, f.focusCmd()
+				}
+				return f, nil
+			}
+		case "down":
+			if !cur.Multiline {
+				if f.focus < len(f.fields)-1 {
+					f.focus++
+					return f, f.focusCmd()
+				}
+				return f, nil
+			}
 		case "ctrl+s":
 			cmd, err := f.submit(f.values())
 			if err != nil {

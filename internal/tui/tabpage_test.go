@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -8,6 +9,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/cooperspencer/frg/internal/config"
+	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/store"
+	"github.com/rs/zerolog"
 )
 
 // TestGuardKeys: a tab's listed actions check permission when pressed;
@@ -211,5 +216,185 @@ func TestSearchPaneTabOut(t *testing.T) {
 	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if !p.focusSide || sp.typing {
 		t.Fatalf("tab from Search input should return to sidebar: focusSide=%v typing=%v", p.focusSide, sp.typing)
+	}
+}
+
+// TestViewPaneFocusAndScroll: viewPane (PR Conversation/Files) updates its
+// focus indicator when tab switches between sidebar and content, and supports
+// home/end/ctrl+n/ctrl+p scrolling.
+func TestViewPaneFocusAndScroll(t *testing.T) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	lines := make([]string, 40)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line %02d", i+1)
+	}
+	body := strings.Join(lines, "\n")
+	conv := newViewPane(st, "Conversation", func(int) string { return body })
+	commits := &Tab{Name: "Commits", List: NewList(st, Column{Title: "SHA", Flex: 1})}
+	p := NewTabPage(&Ctx{St: st}, "#1", []*Tab{{Name: "Conversation", Custom: conv}, commits})
+	p.SetSize(100, 12)
+	p.Init()
+
+	if !conv.focused {
+		t.Fatal("viewPane should start focused")
+	}
+	if v := ansi.Strip(p.View()); !strings.Contains(v, "▍ Conversation") {
+		t.Fatalf("focused viewPane should show focus bar:\n%s", v)
+	}
+
+	// ctrl+n / end / home scroll the viewport
+	p.Update(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
+	if conv.vp.YOffset() == 0 {
+		t.Fatal("ctrl+n should scroll viewPane down")
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if !conv.vp.AtBottom() {
+		t.Fatal("end should jump viewPane to bottom")
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	if !conv.vp.AtTop() {
+		t.Fatal("home should jump viewPane to top")
+	}
+
+	// tab moves focus to sidebar and blurs viewPane
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if !p.focusSide || conv.focused {
+		t.Fatalf("tab should blur viewPane: focusSide=%v convFocused=%v", p.focusSide, conv.focused)
+	}
+	if v := ansi.Strip(p.View()); !strings.Contains(v, "▍ Conversation  1") || strings.Contains(v, "│ ▍ Conversation") {
+		t.Fatalf("blurred viewPane should drop its focus bar:\n%s", v)
+	}
+}
+
+// TestRunPageNavigationAndFilter: RunPage respects Jobs filter mode, enters
+// the log pane one-way on enter (tab toggles both ways), and updates follow on
+// home/end.
+func TestRunPageNavigationAndFilter(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	p := NewRunPage(&Ctx{F: f, St: st, Ctx: context.Background()}, &store.Repo{}, &store.Run{Pipeline: "ci", Number: 1})
+	defer p.Close()
+	p.jobs.SetRows([]Row{
+		{Cols: []string{"✓", "build", "2s"}, Filter: "build", Data: &store.Job{ID: 1, Name: "build"}},
+		{Cols: []string{"✓", "check", "1s"}, Filter: "check", Data: &store.Job{ID: 2, Name: "check"}},
+	})
+	p.SetSize(120, 20)
+	var logLines []string
+	for i := range 40 {
+		logLines = append(logLines, fmt.Sprintf("step %d", i))
+	}
+	p.logBuf.WriteString(strings.Join(logLines, "\n"))
+	p.renderLog()
+	p.log.GotoBottom()
+
+	// filtering jobs: typing 'c' and 'enter' stays in Jobs and filters instead of cancelling or switching panes
+	p.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	if !p.jobs.Filtering() {
+		t.Fatal("/ should enter filter mode on Jobs")
+	}
+	p.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+	if p.focusLog || !p.jobs.Filtering() || p.jobs.Len() != 1 {
+		t.Fatalf("typing 'c' while filtering should filter jobs: focusLog=%v filtering=%v len=%d", p.focusLog, p.jobs.Filtering(), p.jobs.Len())
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if p.focusLog || p.jobs.Filtering() {
+		t.Fatalf("enter should exit filter mode without jumping to log: focusLog=%v filtering=%v", p.focusLog, p.jobs.Filtering())
+	}
+
+	// enter in Jobs focuses Log; enter in Log does not bounce back to Jobs
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !p.focusLog || p.jobs.focused {
+		t.Fatalf("enter in Jobs should focus Log: focusLog=%v jobsFocused=%v", p.focusLog, p.jobs.focused)
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !p.focusLog {
+		t.Fatal("enter in Log should not bounce back to Jobs")
+	}
+
+	// reload sample log content for scroll testing (subscribe reset it for job 2)
+	p.logBuf.Reset()
+	p.logBuf.WriteString(strings.Join(logLines, "\n"))
+	p.renderLog()
+	p.log.GotoBottom()
+
+	// home/end update follow state
+	p.Update(tea.KeyPressMsg{Code: tea.KeyHome})
+	if p.follow || !p.log.AtTop() {
+		t.Fatalf("home in Log: follow=%v atTop=%v", p.follow, p.log.AtTop())
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if !p.follow || !p.log.AtBottom() {
+		t.Fatalf("end in Log: follow=%v atBottom=%v", p.follow, p.log.AtBottom())
+	}
+
+	// tab toggles back to Jobs
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if p.focusLog || !p.jobs.focused {
+		t.Fatalf("tab from Log should focus Jobs: focusLog=%v jobsFocused=%v", p.focusLog, p.jobs.focused)
+	}
+}
+
+// TestEscClearsConfirmedFilterWithoutPop: on a sub-page list with a confirmed
+// "/" filter, the first esc clears the filter without popping the page, and
+// the second esc pops as usual.
+func TestEscClearsConfirmedFilterWithoutPop(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st := stylesFor(colorprofile.TrueColor)
+	ctx := &Ctx{F: f, St: st, Ctx: context.Background()}
+
+	home := NewTabPage(ctx, "Home", []*Tab{{Name: "Home", List: NewList(st, Column{Title: "NAME", Flex: 1})}})
+	subTab := &Tab{
+		Name: "Sub",
+		List: NewList(st, Column{Title: "NAME", Flex: 1}),
+		Load: func() []Row { return []Row{{Cols: []string{"alpha"}}, {Cols: []string{"beta"}}} },
+	}
+	sub := NewTabPage(ctx, "Sub", []*Tab{subTab})
+	app := New(ctx, home)
+	defer app.Close()
+	app.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	app.Init()
+	app.Update(pushMsg{sub})
+
+	app.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	app.Update(tea.KeyPressMsg{Code: 'b', Text: "b"})
+	app.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if subTab.List.Filtering() || subTab.List.Len() != 1 {
+		t.Fatalf("confirmed filter: filtering=%v len=%d", subTab.List.Filtering(), subTab.List.Len())
+	}
+
+	// first esc clears filter and keeps sub-page open
+	_, cmd := app.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if cmd != nil {
+		if msg := cmd(); msg != nil {
+			app.Update(msg)
+		}
+	}
+	if len(app.stack) != 2 || subTab.List.Len() != 2 {
+		t.Fatalf("first esc should clear filter without popping: stack=%d len=%d", len(app.stack), subTab.List.Len())
+	}
+
+	// second esc pops back to Home
+	_, cmd = app.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if cmd != nil {
+		if msg := cmd(); msg != nil {
+			app.Update(msg)
+		}
+	}
+	if len(app.stack) != 1 {
+		t.Fatalf("second esc should pop sub-page: stack=%d", len(app.stack))
 	}
 }

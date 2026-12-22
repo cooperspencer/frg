@@ -46,6 +46,47 @@ func TestFormCheckbox(t *testing.T) {
 	}
 }
 
+func TestFormArrowNavigation(t *testing.T) {
+	ctx := &Ctx{St: stylesFor(colorprofile.TrueColor)}
+	defer ctx.St.Close()
+	f := NewForm(ctx, "Open pull request", []*Field{
+		{Label: "From", Options: []string{"feat", "main"}},
+		{Label: "Title", Value: "hello"},
+		{Label: "Body", Value: "line1\nline2", Multiline: true},
+	}, func(map[string]string) (tea.Cmd, error) { return nil, nil })
+	f.SetSize(80, 30)
+	f.Init()
+
+	// up at first field clamps
+	f.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if f.focus != 0 {
+		t.Fatalf("up at first field: focus=%d", f.focus)
+	}
+	// down moves across non-multiline fields
+	f.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if f.focus != 1 {
+		t.Fatalf("down to second field: focus=%d", f.focus)
+	}
+	f.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if f.focus != 0 {
+		t.Fatalf("up back to first field: focus=%d", f.focus)
+	}
+	// move down into multiline field; up/down stay inside textarea while tab leaves it
+	f.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	f.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if f.focus != 2 {
+		t.Fatalf("down into multiline field: focus=%d", f.focus)
+	}
+	f.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if f.focus != 2 {
+		t.Fatalf("up inside multiline field should not leave textarea: focus=%d", f.focus)
+	}
+	f.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	if f.focus != 1 {
+		t.Fatalf("shift+tab from multiline field: focus=%d", f.focus)
+	}
+}
+
 var reverseVideo = regexp.MustCompile(`\x1b\[7[;m]`)
 
 // TestFormCursorVisible: the cursor is drawn with the session's renderer.

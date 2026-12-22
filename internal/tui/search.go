@@ -181,7 +181,7 @@ func (p *searchPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 			switch k {
 			case "/", "i", "tab", "shift+tab":
 				return p.focusInput(), true
-			case "up":
+			case "up", "k", "ctrl+p":
 				if p.list.Cursor() == 0 {
 					return p.focusInput(), true
 				}

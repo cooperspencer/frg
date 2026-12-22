@@ -7,22 +7,33 @@ import (
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
 // viewPane is a scrollable Pane whose content is regenerated on Load.
 type viewPane struct {
-	vp     viewport.Model
-	render func(w int) string
-	keys   []Key
-	handle func(k string) (tea.Cmd, bool)
-	w      int
-	follow bool
+	st      *Styles
+	title   string // non-empty on multi-tab pages to show a focus header
+	vp      viewport.Model
+	render  func(w int) string
+	keys    []Key
+	handle  func(k string) (tea.Cmd, bool)
+	w, h    int
+	follow  bool
+	focused bool
 }
 
-func newViewPane(render func(int) string) *viewPane {
-	return &viewPane{vp: viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)), render: render}
+func newViewPane(st *Styles, title string, render func(int) string) *viewPane {
+	return &viewPane{
+		st:      st,
+		title:   title,
+		vp:      viewport.New(viewport.WithWidth(80), viewport.WithHeight(20)),
+		render:  render,
+		focused: true,
+	}
 }
 
 func (v *viewPane) Load() {
@@ -32,10 +43,42 @@ func (v *viewPane) Load() {
 		v.vp.GotoBottom()
 	}
 }
-func (v *viewPane) SetSize(w, h int) { v.w = w; v.vp.SetWidth(w); v.vp.SetHeight(h); v.Load() }
-func (v *viewPane) Keys() []Key      { return append(append([]Key{}, v.keys...), Key{"↑↓", "scroll"}) }
-func (v *viewPane) Capturing() bool  { return false }
-func (v *viewPane) View() string     { return v.vp.View() }
+func (v *viewPane) SetFocus(on bool) tea.Cmd {
+	if v.focused != on {
+		v.focused = on
+		if v.w > 0 {
+			v.Load()
+		}
+	}
+	return nil
+}
+func (v *viewPane) SetSize(w, h int) {
+	v.w, v.h = w, h
+	vh := h
+	if v.title != "" {
+		vh = max(1, h-1)
+	}
+	v.vp.SetWidth(w)
+	v.vp.SetHeight(vh)
+	v.Load()
+}
+func (v *viewPane) Keys() []Key     { return append(append([]Key{}, v.keys...), Key{"↑↓", "scroll"}) }
+func (v *viewPane) Capturing() bool { return false }
+func (v *viewPane) View() string {
+	if v.title == "" {
+		return v.vp.View()
+	}
+	st := v.st
+	head := "  " + st.Subtle.Render(v.title)
+	if v.focused {
+		head = st.Label.Render("▍ ") + st.Bold.Render(v.title)
+	}
+	if v.vp.TotalLineCount() > v.vp.Height() {
+		pct := st.Faint.Render(fmt.Sprintf("%3.0f%%", v.vp.ScrollPercent()*100))
+		head = lipgloss.JoinHorizontal(lipgloss.Top, head, lipgloss.PlaceHorizontal(max(v.w-lipgloss.Width(head), 1), lipgloss.Right, pct))
+	}
+	return head + "\n" + v.vp.View()
+}
 func (v *viewPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case refreshMsg:
@@ -48,11 +91,17 @@ func (v *viewPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 		switch msg.String() {
-		case "g":
+		case "g", "home":
 			v.vp.GotoTop()
 			return nil, true
-		case "G":
+		case "G", "end":
 			v.vp.GotoBottom()
+			return nil, true
+		case "ctrl+p":
+			v.vp.ScrollUp(1)
+			return nil, true
+		case "ctrl+n":
+			v.vp.ScrollDown(1)
 			return nil, true
 		case "up", "down", "k", "j", "pgup", "pgdown", "ctrl+u", "ctrl+d", " ", "space":
 			var cmd tea.Cmd
@@ -68,23 +117,57 @@ type issueState struct {
 	repo  *store.Repo
 	issue *store.Issue
 	prs   *forge.PRStatus
+	conv  *viewPane
 }
 
 func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	s := &issueState{ctx: ctx, repo: r, issue: i}
-	conv := newViewPane(s.renderConversation)
-	conv.keys = []Key{{"c", "comment"}, {"e", "edit"}, {"x", "close/reopen"}, {"L", "labels"}}
+	convTitle := ""
 	if i.IsPR {
-		conv.keys = append(conv.keys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		convTitle = "Conversation"
 	}
-	conv.handle = s.handle
+	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
+	s.conv = conv
+	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"x", "close/reopen"}, {"L", "labels"}}
+	if i.IsPR {
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
-		commits := newViewPane(s.renderCommits)
-		commits.handle = s.handle
-		files := newViewPane(s.renderFiles)
+		st := ctx.St
+		commits := &Tab{
+			Name: "Commits",
+			List: NewList(st, Column{Title: "SHA", Width: 8}, Column{Title: "", Width: 1}, Column{Title: "MESSAGE", Flex: 3}, Column{Title: "AUTHOR", Width: 16}, Column{Title: "WHEN", Width: 10, Right: true}),
+		}
+		commits.List.Empty = "No commits."
+		commits.Load = func() []Row {
+			s.reload()
+			var rows []Row
+			if s.prs != nil {
+				for _, c := range s.prs.Commits {
+					c := c
+					subj := SanitizeLine(c.Subject)
+					rows = append(rows, Row{
+						Cols:   []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))},
+						Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Author,
+						Data:   &c,
+					})
+				}
+			}
+			return rows
+		}
+		commits.Keys = []Key{{"enter", "view diff"}}
+		commits.Handle = func(k string, row *Row) (tea.Cmd, bool) {
+			if k == "enter" && row != nil {
+				rs := &repoState{ctx: ctx, repo: r, git: ctx.F.Git(r)}
+				return push(rs.commitPage(row.Data.(*gitx.Commit))), true
+			}
+			return nil, false
+		}
+
+		files := newViewPane(ctx.St, "Files", s.renderFiles)
 		files.keys = []Key{{"v", "review comment"}}
-		files.handle = s.handle
+
 		checks := &Tab{Name: "Checks", List: NewList(ctx.St, Column{Title: "", Width: 1}, Column{Title: "PIPELINE", Flex: 1}, Column{Title: "RUN", Width: 6}, Column{Title: "STATUS", Width: 12}, Column{Title: "DURATION", Width: 9, Right: true})}
 		checks.List.Empty = "No pipeline runs for the head commit."
 		checks.Load = func() []Row {
@@ -104,10 +187,12 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 			}
 			return nil, false
 		}
-		tabs = append(tabs, &Tab{Name: "Commits", Custom: commits}, &Tab{Name: "Files", Custom: files}, checks, s.revisionsTab())
+		tabs = append(tabs, commits, &Tab{Name: "Files", Custom: files}, checks, s.revisionsTab())
 	}
 	title := fmt.Sprintf("#%d", i.Number)
 	p := NewTabPage(ctx, title, tabs)
+	p.global = s.handle
+	p.globalKeys = globalKeys
 	p.top = func() string {
 		st := ctx.St
 		is := s.issue
@@ -263,29 +348,11 @@ func (s *issueState) mergeBox(w int) string {
 		}
 		b.WriteString("\n" + st.Faint.Render("press m to merge"))
 	}
-	return st.BoxFocus.Width(w).Render(b.String())
-}
-
-func (s *issueState) renderCommits(w int) string {
-	s.reload()
-	st := s.ctx.St
-	if s.prs == nil {
-		return ""
+	box := st.Box
+	if s.conv == nil || s.conv.focused {
+		box = st.BoxFocus
 	}
-	var b strings.Builder
-	for _, c := range s.prs.Commits {
-		badge := sigBadge(st, c.Verification)
-		if badge != " " {
-			badge += " "
-		} else {
-			badge = ""
-		}
-		b.WriteString(fmt.Sprintf(" %s  %s%s%s  %s  %s\n", st.Accent.Render(c.Short()), badge, changeLabel(st, c.ChangeID), SanitizeLine(c.Subject), st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))))
-	}
-	if len(s.prs.Commits) == 0 {
-		b.WriteString(st.Faint.Render(" No commits."))
-	}
-	return b.String()
+	return box.Width(w).Render(b.String())
 }
 
 func (s *issueState) renderFiles(w int) string {

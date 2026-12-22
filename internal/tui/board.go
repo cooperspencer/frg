@@ -70,9 +70,10 @@ func clamp(v, lo, hi int) int {
 	return v
 }
 
-func (p *boardPane) SetSize(w, h int)     { p.w, p.h = w, h }
-func (p *boardPane) Capturing() bool      { return false }
+func (p *boardPane) SetSize(w, h int)         { p.w, p.h = w, h }
+func (p *boardPane) Capturing() bool          { return false }
 func (p *boardPane) SetFocus(on bool) tea.Cmd { p.focused = on; return nil }
+func (p *boardPane) OwnsKey(k string) bool    { return k == "H" }
 
 func (p *boardPane) Keys() []Key {
 	return []Key{{"←→↑↓", "select"}, {"H/L", "move card"}, {"K/J", "reorder"}, {"enter", "open"}, {"n", "new issue"},

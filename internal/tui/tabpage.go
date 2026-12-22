@@ -144,6 +144,16 @@ func (p *TabPage) Capturing() bool {
 	return t.List != nil && t.List.Filtering()
 }
 
+func (p *TabPage) OwnsKey(k string) bool {
+	if p.focusSide {
+		return false
+	}
+	if o, ok := p.cur().Custom.(interface{ OwnsKey(string) bool }); ok {
+		return o.OwnsKey(k)
+	}
+	return false
+}
+
 func (p *TabPage) Keys() []Key {
 	if p.focusSide {
 		move := "↑↓"
@@ -162,7 +172,11 @@ func (p *TabPage) Keys() []Key {
 		keys = append(keys, Key{"tab", pane})
 	}
 	if t.Custom != nil {
-		return append(keys, t.Custom.Keys()...)
+		keys = append(keys, t.Custom.Keys()...)
+		if !p.Capturing() {
+			keys = append(keys, p.globalKeys...)
+		}
+		return keys
 	}
 	return append(append(append(keys, t.Keys...), p.globalKeys...), Key{"/", "filter"})
 }

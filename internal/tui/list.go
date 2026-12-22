@@ -206,7 +206,7 @@ func (l *List) Update(msg tea.Msg) (bool, tea.Cmd) {
 			l.filter.SetValue("")
 			l.applyFilter()
 			l.clamp()
-			return true, nil
+			return true, noopCmd
 		}
 		return false, nil
 	default:

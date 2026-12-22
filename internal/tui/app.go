@@ -60,6 +60,7 @@ type tickMsg time.Time
 func push(p Page) tea.Cmd    { return func() tea.Msg { return pushMsg{p} } }
 func replace(p Page) tea.Cmd { return func() tea.Msg { return replaceMsg{p} } }
 func pop() tea.Msg           { return popMsg{} }
+func noopCmd() tea.Msg       { return nil }
 func toast(s string) tea.Cmd { return func() tea.Msg { return toastMsg{text: s} } }
 func toastErr(err error) tea.Cmd {
 	return func() tea.Msg {
@@ -347,6 +348,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					return a, push(NewThemePage(a.ctx))
 				}
 			case "H":
+				if o, ok := a.top().(interface{ OwnsKey(string) bool }); ok && o.OwnsKey("H") {
+					break
+				}
 				if len(a.stack) > 1 {
 					for _, p := range a.stack[1:] {
 						closePage(p)

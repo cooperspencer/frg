@@ -49,11 +49,20 @@ func (p *RunPage) Title() string {
 }
 
 func (p *RunPage) Keys() []Key {
-	if p.run.Status == store.StatusApproval {
-		return []Key{{"A", "approve"}, {"c", "cancel"}, {"s", "spec"}, {"tab", "jobs/log"}}
+	pane := "log"
+	if p.focusLog {
+		pane = "jobs"
 	}
-	k := []Key{{"tab", "jobs/log"}, {"f", "follow"}, {"c", "cancel"}, {"R", "rerun"}, {"F", "rerun failed"}, {"a", "artifacts"}, {"s", "spec"}}
-	return k
+	if p.run.Status == store.StatusApproval {
+		return []Key{{"tab", pane}, {"A", "approve"}, {"c", "cancel"}, {"s", "spec"}}
+	}
+	k := []Key{{"tab", pane}}
+	if p.focusLog {
+		k = append(k, Key{"↑↓", "scroll"}, Key{"f", "follow"})
+	} else {
+		k = append(k, Key{"enter", "log"}, Key{"/", "filter"}, Key{"f", "follow"})
+	}
+	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"a", "artifacts"}, Key{"s", "spec"})
 }
 
 func (p *RunPage) Capturing() bool { return p.jobs.Filtering() }
@@ -200,7 +209,7 @@ func (p *RunPage) SetSize(w, h int) {
 		}
 		p.jobs.SetSize(w, jh)
 		p.log.SetWidth(w)
-		p.log.SetHeight(body - jh - 1)
+		p.log.SetHeight(max(2, body-jh-2))
 	}
 	p.renderLog()
 	if p.follow {
@@ -263,10 +272,26 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 		}
 		return p, nil
 	case tea.KeyPressMsg:
+		if !p.focusLog && p.jobs.Filtering() {
+			prev := p.jobID
+			if ok, cmd := p.jobs.Update(msg); ok {
+				if j := p.selectedJob(); j != nil && j.ID != prev {
+					return p, tea.Batch(cmd, p.subscribe())
+				}
+				return p, cmd
+			}
+			return p, nil
+		}
 		switch msg.String() {
-		case "tab", "shift+tab", "enter":
+		case "tab", "shift+tab":
 			p.focusLog = !p.focusLog
 			p.jobs.Focus(!p.focusLog)
+			return p, nil
+		case "enter":
+			if !p.focusLog {
+				p.focusLog = true
+				p.jobs.Focus(false)
+			}
 			return p, nil
 		case "f":
 			p.follow = !p.follow
@@ -289,13 +314,13 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 				return p, push(NewTextPage(p.ctx, "spec", SanitizeText(j.Spec)))
 			}
 			return p, nil
-		case "g":
+		case "g", "home":
 			if p.focusLog {
 				p.follow = false
 				p.log.GotoTop()
 				return p, nil
 			}
-		case "G":
+		case "G", "end":
 			if p.focusLog {
 				p.follow = true
 				p.log.GotoBottom()
@@ -396,7 +421,7 @@ func (p *RunPage) View() string {
 		lcol := lipgloss.JoinVertical(lipgloss.Left, logHead, logBox)
 		return head + "\n" + lipgloss.JoinHorizontal(lipgloss.Top, jcol, sep, lcol)
 	}
-	return head + "\n" + jobsBox + "\n" + logHead + "\n" + logBox
+	return head + "\n" + jobsTitle + "\n" + jobsBox + "\n" + logHead + "\n" + logBox
 }
 
 func (p *RunPage) Close() {
