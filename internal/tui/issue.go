@@ -8,22 +8,26 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
 // viewPane is a scrollable Pane whose content is regenerated on Load.
 type viewPane struct {
-	st      *Styles
-	title   string // non-empty on multi-tab pages to show a focus header
-	vp      viewport.Model
-	render  func(w int) string
-	keys    []Key
-	handle  func(k string) (tea.Cmd, bool)
-	w, h    int
-	follow  bool
-	focused bool
+	st       *Styles
+	title    string // non-empty on multi-tab pages to show a focus header
+	vp       viewport.Model
+	render   func(w int) string
+	onFocus  func(w int) string // optional cheap re-render when focus changes (no I/O)
+	keys     []Key
+	handle   func(k string) (tea.Cmd, bool)
+	w, h     int
+	follow   bool
+	focused  bool
+	loaded   bool
 }
 
 func newViewPane(st *Styles, title string, render func(int) string) *viewPane {
@@ -37,6 +41,7 @@ func newViewPane(st *Styles, title string, render func(int) string) *viewPane {
 }
 
 func (v *viewPane) Load() {
+	v.loaded = true
 	atBottom := v.vp.AtBottom()
 	v.vp.SetContent(v.render(v.w))
 	if v.follow && atBottom {
@@ -46,13 +51,14 @@ func (v *viewPane) Load() {
 func (v *viewPane) SetFocus(on bool) tea.Cmd {
 	if v.focused != on {
 		v.focused = on
-		if v.w > 0 {
-			v.Load()
+		if v.loaded && v.w > 0 && v.onFocus != nil {
+			v.vp.SetContent(v.onFocus(v.w))
 		}
 	}
 	return nil
 }
 func (v *viewPane) SetSize(w, h int) {
+	oldW := v.w
 	v.w, v.h = w, h
 	vh := h
 	if v.title != "" {
@@ -60,7 +66,9 @@ func (v *viewPane) SetSize(w, h int) {
 	}
 	v.vp.SetWidth(w)
 	v.vp.SetHeight(vh)
-	v.Load()
+	if v.loaded && w != oldW {
+		v.Load()
+	}
 }
 func (v *viewPane) Keys() []Key     { return append(append([]Key{}, v.keys...), Key{"↑↓", "scroll"}) }
 func (v *viewPane) Capturing() bool { return false }
@@ -113,11 +121,24 @@ func (v *viewPane) Update(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 type issueState struct {
-	ctx   *Ctx
-	repo  *store.Repo
-	issue *store.Issue
-	prs   *forge.PRStatus
-	conv  *viewPane
+	ctx      *Ctx
+	repo     *store.Repo
+	issue    *store.Issue
+	prs      *forge.PRStatus
+	conv     *viewPane
+	loaded   bool
+	comments []store.Comment
+	revs     []store.PRRevision
+	below    []*store.Issue
+	above    []*store.Issue
+	rule     protect.Rule
+	hasRule  bool
+	blockers []string
+
+	diffCache string
+	diffTheme *Theme
+	diffProf  colorprofile.Profile
+	diffPRS   *forge.PRStatus
 }
 
 func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
@@ -127,6 +148,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 		convTitle = "Conversation"
 	}
 	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
+	conv.onFocus = s.renderConversationCached
 	s.conv = conv
 	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"x", "close/reopen"}, {"L", "labels"}}
 	if i.IsPR {
@@ -141,7 +163,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 		}
 		commits.List.Empty = "No commits."
 		commits.Load = func() []Row {
-			s.reload()
+			s.ensureLoaded()
 			var rows []Row
 			if s.prs != nil {
 				for _, c := range s.prs.Commits {
@@ -171,7 +193,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 		checks := &Tab{Name: "Checks", List: NewList(ctx.St, Column{Title: "", Width: 1}, Column{Title: "PIPELINE", Flex: 1}, Column{Title: "RUN", Width: 6}, Column{Title: "STATUS", Width: 12}, Column{Title: "DURATION", Width: 9, Right: true})}
 		checks.List.Empty = "No pipeline runs for the head commit."
 		checks.Load = func() []Row {
-			s.reload()
+			s.ensureLoaded()
 			var rows []Row
 			if s.prs != nil {
 				for _, run := range s.prs.Checks {
@@ -193,6 +215,18 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	p := NewTabPage(ctx, title, tabs)
 	p.global = s.handle
 	p.globalKeys = globalKeys
+	p.onRefresh = func(msg refreshMsg) bool {
+		switch msg.topic {
+		case "local", "pop", fmt.Sprintf("issue:%d", s.issue.ID), fmt.Sprintf("issues:%d", s.repo.ID), fmt.Sprintf("runs:%d", s.repo.ID), fmt.Sprintf("repo:%d", s.repo.ID):
+			s.invalidate()
+			return true
+		}
+		if strings.HasPrefix(msg.topic, "run:") {
+			s.invalidate()
+			return true
+		}
+		return false
+	}
 	p.top = func() string {
 		st := ctx.St
 		is := s.issue
@@ -210,17 +244,43 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	return p
 }
 
+func (s *issueState) invalidate() {
+	s.loaded = false
+	s.diffCache = ""
+	s.diffPRS = nil
+}
+
+func (s *issueState) ensureLoaded() {
+	if !s.loaded {
+		s.reload()
+	}
+}
+
 func (s *issueState) reload() {
 	if i, err := s.ctx.F.Store.IssueByNumber(s.ctx.Ctx, s.repo.ID, s.issue.Number); err == nil {
 		s.issue = i
 	}
+	s.comments, _ = s.ctx.F.Store.Comments(s.ctx.Ctx, s.issue.ID)
 	if s.issue.IsPR {
 		s.prs, _ = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
+		s.revs, _ = s.ctx.F.Store.PRRevisions(s.ctx.Ctx, s.issue.ID)
+		s.below, s.above = s.ctx.F.PRStack(s.ctx.Ctx, s.repo, s.issue)
+		s.rule, s.hasRule = s.ctx.F.BranchRule(s.ctx.Ctx, s.repo, s.issue.PR.BaseBranch)
+		if s.hasRule && s.issue.State == "open" && s.prs != nil {
+			s.blockers = s.ctx.F.MergeBlockers(s.ctx.Ctx, s.ctx.User, s.repo, s.issue, s.prs)
+		} else {
+			s.blockers = nil
+		}
 	}
+	s.loaded = true
 }
 
 func (s *issueState) renderConversation(w int) string {
-	s.reload()
+	s.ensureLoaded()
+	return s.renderConversationCached(w)
+}
+
+func (s *issueState) renderConversationCached(w int) string {
 	st := s.ctx.St
 	i := s.issue
 	cw := w - 4
@@ -236,8 +296,7 @@ func (s *issueState) renderConversation(w int) string {
 	if i.IsPR && s.prs != nil {
 		b.WriteString(s.mergeBox(cw) + "\n")
 	}
-	comments, _ := s.ctx.F.Store.Comments(s.ctx.Ctx, i.ID)
-	for _, c := range comments {
+	for _, c := range s.comments {
 		badge := ""
 		switch c.Review {
 		case "approve":
@@ -257,7 +316,7 @@ func (s *issueState) renderConversation(w int) string {
 		}
 		b.WriteString(commentBox(st, c.Author, c.CreatedAt.Format("2006-01-02 15:04"), badge, text, cw) + "\n")
 	}
-	if len(comments) == 0 {
+	if len(s.comments) == 0 {
 		b.WriteString(st.Faint.Render("  No comments yet — press c to add one.") + "\n")
 	}
 	return b.String()
@@ -306,21 +365,21 @@ func (s *issueState) mergeBox(w int) string {
 		}
 	}
 	b.WriteString(fmt.Sprintf("\n%s %d commit(s), %d file(s) changed", st.Subtle.Render("•"), len(p.Commits), len(p.Files)))
-	if revs, _ := s.ctx.F.Store.PRRevisions(s.ctx.Ctx, i.ID); len(revs) > 1 {
-		b.WriteString(st.Subtle.Render(fmt.Sprintf(" · %d revisions", len(revs))) + st.Faint.Render(" (Revisions tab: what changed between pushes)"))
+	if len(s.revs) > 1 {
+		b.WriteString(st.Subtle.Render(fmt.Sprintf(" · %d revisions", len(s.revs))) + st.Faint.Render(" (Revisions tab: what changed between pushes)"))
 	}
-	if below, above := s.ctx.F.PRStack(s.ctx.Ctx, s.repo, i); len(below)+len(above) > 0 {
+	if len(s.below)+len(s.above) > 0 {
 		var parts []string
-		for _, x := range below {
+		for _, x := range s.below {
 			parts = append(parts, fmt.Sprintf("#%d", x.Number))
 		}
 		parts = append(parts, st.Bold.Render(fmt.Sprintf("#%d", i.Number)))
-		for _, x := range above {
+		for _, x := range s.above {
 			parts = append(parts, fmt.Sprintf("#%d", x.Number))
 		}
 		b.WriteString("\n" + st.Subtle.Render("• stack ") + strings.Join(parts, st.Faint.Render(" ← ")))
-		if len(below) > 0 {
-			b.WriteString(st.Faint.Render(fmt.Sprintf("  (merge #%d first; this PR then targets %s)", below[0].Number, below[0].PR.BaseBranch)))
+		if len(s.below) > 0 {
+			b.WriteString(st.Faint.Render(fmt.Sprintf("  (merge #%d first; this PR then targets %s)", s.below[0].Number, s.below[0].PR.BaseBranch)))
 		}
 	}
 	if len(p.Checks) == 0 {
@@ -336,10 +395,10 @@ func (s *issueState) mergeBox(w int) string {
 		b.WriteString("\n" + st.StatusFail.Render("✗ changes requested by "+strings.Join(p.Changes, ", ")))
 	}
 	if i.State == "open" {
-		if rule, ok := s.ctx.F.BranchRule(s.ctx.Ctx, s.repo, i.PR.BaseBranch); ok {
-			b.WriteString("\n" + st.StatusRun.Render("🔒 "+i.PR.BaseBranch+" is protected") + st.Faint.Render(" · "+rule.Summary()))
-			if blockers := s.ctx.F.MergeBlockers(s.ctx.Ctx, s.ctx.User, s.repo, i, p); len(blockers) > 0 {
-				for _, bl := range blockers {
+		if s.hasRule {
+			b.WriteString("\n" + st.StatusRun.Render("🔒 "+i.PR.BaseBranch+" is protected") + st.Faint.Render(" · "+s.rule.Summary()))
+			if len(s.blockers) > 0 {
+				for _, bl := range s.blockers {
 					b.WriteString("\n" + st.StatusFail.Render("  ✗ "+bl))
 				}
 			} else {
@@ -356,13 +415,19 @@ func (s *issueState) mergeBox(w int) string {
 }
 
 func (s *issueState) renderFiles(w int) string {
-	if s.prs == nil {
-		s.reload()
-	}
+	s.ensureLoaded()
 	if s.prs == nil {
 		return ""
 	}
-	return renderDiffs(s.ctx.St, s.prs.Files)
+	st := s.ctx.St
+	if s.diffPRS == s.prs && s.diffTheme == st.Theme() && s.diffProf == st.Profile() {
+		return s.diffCache
+	}
+	s.diffCache = renderDiffs(st, s.prs.Files)
+	s.diffPRS = s.prs
+	s.diffTheme = st.Theme()
+	s.diffProf = st.Profile()
+	return s.diffCache
 }
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {

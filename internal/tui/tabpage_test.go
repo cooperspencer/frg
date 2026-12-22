@@ -398,3 +398,71 @@ func TestEscClearsConfirmedFilterWithoutPop(t *testing.T) {
 		t.Fatalf("second esc should pop sub-page: stack=%d", len(app.stack))
 	}
 }
+
+// TestTabPageLazyLoadAndCaching: inactive viewPanes are not loaded on open or
+// tab switch, revisiting a tab reuses cached content, tab focus changes do not
+// reload, and explicit refresh (r) invalidates the cache.
+func TestTabPageLazyLoadAndCaching(t *testing.T) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	convLoads, filesLoads, focusRenders := 0, 0, 0
+	conv := newViewPane(st, "Conversation", func(int) string { convLoads++; return "conv" })
+	conv.onFocus = func(int) string { focusRenders++; return "conv-focus" }
+	files := newViewPane(st, "Files", func(int) string { filesLoads++; return "files" })
+
+	p := NewTabPage(&Ctx{St: st}, "#1", []*Tab{
+		{Name: "Conversation", Custom: conv},
+		{Name: "Files", Custom: files},
+	})
+	p.onRefresh = func(msg refreshMsg) bool {
+		return msg.topic == "local" || msg.topic == "issue:1"
+	}
+	p.SetSize(100, 20)
+	p.Init()
+
+	if convLoads != 1 || filesLoads != 0 {
+		t.Fatalf("initial open: convLoads=%d filesLoads=%d, want 1 and 0", convLoads, filesLoads)
+	}
+
+	// pressing tab focuses sidebar without reloading data
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if convLoads != 1 || filesLoads != 0 || focusRenders != 1 {
+		t.Fatalf("tab on Conversation: convLoads=%d filesLoads=%d focusRenders=%d", convLoads, filesLoads, focusRenders)
+	}
+
+	// switching to Files loads Files once (not twice)
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if convLoads != 1 || filesLoads != 1 {
+		t.Fatalf("first visit to Files: convLoads=%d filesLoads=%d, want 1 and 1", convLoads, filesLoads)
+	}
+
+	// tab into Files and back does not re-highlight Files
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if filesLoads != 1 {
+		t.Fatalf("tab on Files should not reload: filesLoads=%d", filesLoads)
+	}
+
+	// switching back to Conversation and back to Files reuses cached tabs
+	p.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	p.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	if convLoads != 1 || filesLoads != 1 {
+		t.Fatalf("revisiting cached tabs should not reload: convLoads=%d filesLoads=%d", convLoads, filesLoads)
+	}
+
+	// unrelated broker refresh is ignored
+	p.Update(refreshMsg{topic: "repo:999"})
+	if filesLoads != 1 {
+		t.Fatalf("unrelated refreshMsg should be ignored: filesLoads=%d", filesLoads)
+	}
+
+	// pressing r refreshes active tab and invalidates other tabs
+	p.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	if filesLoads != 2 {
+		t.Fatalf("r should reload active tab: filesLoads=%d", filesLoads)
+	}
+	p.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	if convLoads != 2 {
+		t.Fatalf("other tab should reload on next visit after refresh: convLoads=%d", convLoads)
+	}
+}

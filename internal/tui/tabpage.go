@@ -70,6 +70,9 @@ type TabPage struct {
 	// global handles keys not consumed by the active tab.
 	global     func(key string) (tea.Cmd, bool)
 	globalKeys []Key
+	// onRefresh, if set, decides whether a refreshMsg invalidates cached tabs
+	// (returning false ignores unrelated broker events).
+	onRefresh func(refreshMsg) bool
 }
 
 func NewTabPage(ctx *Ctx, title string, tabs []*Tab) *TabPage {
@@ -114,9 +117,33 @@ func (p *TabPage) selectTab(i int, keepSide bool) tea.Cmd {
 		return nil
 	}
 	p.t.Active = i
-	p.SetSize(p.w, p.h)
-	p.reload()
+	if p.w > 0 {
+		p.sizeTab(i)
+	}
+	if !p.loaded[i] {
+		p.reload()
+	}
 	return p.setFocusSide(keepSide)
+}
+
+func (p *TabPage) invalidate() {
+	clear(p.loaded)
+}
+
+func (p *TabPage) refresh(msg refreshMsg) tea.Cmd {
+	if p.onRefresh != nil && !p.onRefresh(msg) {
+		return nil
+	}
+	p.invalidate()
+	t := p.cur()
+	if t.Custom != nil {
+		if cmd, ok := t.Custom.Update(msg); ok {
+			p.loaded[p.t.Active] = true
+			return cmd
+		}
+	}
+	p.reload()
+	return nil
 }
 
 func (p *TabPage) moveTab(delta int) tea.Cmd {
@@ -268,58 +295,59 @@ func (p *TabPage) topH() int {
 
 func (p *TabPage) SetSize(w, h int) {
 	p.w, p.h = w, h
+	for i := range p.tabs {
+		p.sizeTab(i)
+	}
+}
+
+func (p *TabPage) sizeTab(i int) {
 	cw := p.contentW()
-	for i, t := range p.tabs {
-		bh := h - p.topH()
-		if p.tabLine() {
-			bh -= 2
-		}
-		if t.Header != nil && i == p.t.Active {
-			bh -= lipgloss.Height(t.Header())
-		}
-		if bh < 2 {
-			bh = 2
-		}
-		t.belowH = 0
-		if t.List != nil && t.Below != nil && i == p.t.Active {
-			if below := t.Below(cw); below != "" {
-				rows := t.List.Len()
-				if t.List.Filtering() || t.List.filter.Value() != "" {
-					rows++
-				}
-				if !t.List.NoHeader {
-					rows++
-				}
-				listH := min(max(rows, 1), max(bh/2, 3))
-				if bh-listH-1 >= 3 {
-					t.belowH = bh - listH - 1 // one line separates list and README
-					bh = listH
-				}
+	t := p.tabs[i]
+	bh := p.h - p.topH()
+	if p.tabLine() {
+		bh -= 2
+	}
+	if t.Header != nil && i == p.t.Active {
+		bh -= lipgloss.Height(t.Header())
+	}
+	if bh < 2 {
+		bh = 2
+	}
+	t.belowH = 0
+	if t.List != nil && t.Below != nil && i == p.t.Active {
+		if below := t.Below(cw); below != "" {
+			rows := t.List.Len()
+			if t.List.Filtering() || t.List.filter.Value() != "" {
+				rows++
+			}
+			if !t.List.NoHeader {
+				rows++
+			}
+			listH := min(max(rows, 1), max(bh/2, 3))
+			if bh-listH-1 >= 3 {
+				t.belowH = bh - listH - 1 // one line separates list and README
+				bh = listH
 			}
 		}
-		if t.List != nil {
-			t.List.SetSize(cw, bh)
-		}
-		if t.Custom != nil {
-			t.Custom.SetSize(cw, bh)
-		}
+	}
+	if t.List != nil {
+		t.List.SetSize(cw, bh)
+	}
+	if t.Custom != nil {
+		t.Custom.SetSize(cw, bh)
 	}
 }
 
 func (p *TabPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 	t := p.cur()
 	switch msg := msg.(type) {
-	case refreshMsg, tickMsg:
-		if _, ok := msg.(tickMsg); ok && t.Custom == nil {
-			return p, nil
-		}
+	case refreshMsg:
+		return p, p.refresh(msg)
+	case tickMsg:
 		if t.Custom != nil {
 			if cmd, ok := t.Custom.Update(msg); ok {
 				return p, cmd
 			}
-		}
-		if _, ok := msg.(refreshMsg); ok {
-			p.reload()
 		}
 		return p, nil
 	case tea.MouseMsg:
@@ -375,8 +403,7 @@ func (p *TabPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			case "end", "G":
 				return p, p.selectTab(len(p.tabs)-1, true)
 			case "r":
-				p.reload()
-				return p, toast("refreshed")
+				return p, tea.Batch(p.refresh(refreshMsg{"local"}), toast("refreshed"))
 			}
 			if p.t.SelectDigit(k) {
 				return p, p.selectTab(p.t.Active, false)
@@ -405,8 +432,7 @@ func (p *TabPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 				return p, p.selectTab(p.t.Active, false)
 			}
 			if k == "r" {
-				p.reload()
-				return p, toast("refreshed")
+				return p, tea.Batch(p.refresh(refreshMsg{"local"}), toast("refreshed"))
 			}
 		}
 		if t.Custom != nil {

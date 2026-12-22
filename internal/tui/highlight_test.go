@@ -87,3 +87,25 @@ func TestHighlightDiff(t *testing.T) {
 		t.Errorf("16-colour diff differs from colorDiff:\n%q\n%q", got, want)
 	}
 }
+
+func BenchmarkHighlightDiffLarge(b *testing.B) {
+	st := stylesFor(colorprofile.TrueColor)
+	defer st.Close()
+	// simulate a 2500-line Rust diff like buddy/nib src/app.rs
+	var sb strings.Builder
+	sb.WriteString("@@ -1,2500 +1,2500 @@\n")
+	for i := range 2500 {
+		if i%3 == 0 {
+			sb.WriteString("+pub fn handle_event(&mut self, ev: Event) -> Result<bool, io::Error> {\n")
+		} else if i%3 == 1 {
+			sb.WriteString("-    let state = self.buffers.get_mut(self.active).ok_or(\"missing\")?;\n")
+		} else {
+			sb.WriteString("     // keep cursor clamped within line bounds\n")
+		}
+	}
+	big := sb.String()
+	b.ResetTimer()
+	for range b.N {
+		_ = st.HighlightDiff("src/app.rs", big)
+	}
+}

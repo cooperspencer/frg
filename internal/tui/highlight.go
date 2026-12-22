@@ -167,21 +167,69 @@ func (h *highlighter) write(b *strings.Builder, tok chroma.Token, bg string) {
 	}
 }
 
-// highlightLine colours one line of code (no newline) on background bg.
-func (h *highlighter) highlightLine(lx chroma.Lexer, line, bg string) string {
-	var b strings.Builder
-	if lx != nil {
-		if it, err := lx.Tokenise(nil, line); err == nil {
-			for tok := it(); tok != chroma.EOF; tok = it() {
-				h.write(&b, chroma.Token{Type: tok.Type, Value: strings.TrimSuffix(tok.Value, "\n")}, bg)
+// highlightLines colours lines of code in a single Chroma Tokenise call,
+// applying bgs[i] as the background tint for line i.
+func (h *highlighter) highlightLines(lx chroma.Lexer, lines, bgs []string) []string {
+	out := make([]string, len(lines))
+	if len(lines) == 0 {
+		return out
+	}
+	if lx == nil {
+		for i, l := range lines {
+			if bgs[i] == "" || l == "" {
+				out[i] = l
+			} else {
+				out[i] = bgs[i] + l + sgrReset
 			}
-			return b.String()
+		}
+		return out
+	}
+	it, err := lx.Tokenise(nil, strings.Join(lines, "\n"))
+	if err != nil {
+		for i, l := range lines {
+			if bgs[i] == "" || l == "" {
+				out[i] = l
+			} else {
+				out[i] = bgs[i] + l + sgrReset
+			}
+		}
+		return out
+	}
+	var b strings.Builder
+	li := 0
+	for tok := it(); tok != chroma.EOF && li < len(lines); tok = it() {
+		st, ok := h.style(tok.Type)
+		val := tok.Value
+		for len(val) > 0 && li < len(lines) {
+			nl := strings.IndexByte(val, '\n')
+			part := val
+			if nl >= 0 {
+				part = val[:nl]
+			}
+			if part != "" {
+				bg := bgs[li]
+				if !ok && bg == "" {
+					b.WriteString(part)
+				} else {
+					b.WriteString(bg)
+					b.WriteString(st.on)
+					b.WriteString(part)
+					b.WriteString(sgrReset)
+				}
+			}
+			if nl < 0 {
+				break
+			}
+			out[li] = b.String()
+			b.Reset()
+			li++
+			val = val[nl+1:]
 		}
 	}
-	if bg == "" {
-		return line
+	if li < len(lines) {
+		out[li] = b.String()
 	}
-	return bg + line + sgrReset
+	return out
 }
 
 // HighlightDiff renders a unified diff of file name: hunk headers in blue,
@@ -194,20 +242,54 @@ func (s *Styles) HighlightDiff(name, patch string) string {
 		return s.colorDiff(patch, 0)
 	}
 	lx := lexerFor(name, "")
-	var b strings.Builder
-	for _, l := range strings.Split(strings.TrimRight(patch, "\n"), "\n") {
+	rawLines := strings.Split(strings.TrimRight(patch, "\n"), "\n")
+
+	// Batch context + added lines (new file) and deleted lines (old file) so
+	// Chroma runs at most twice per file instead of once per line.
+	var newLines, newBgs []string
+	var oldLines, oldBgs []string
+	expanded := make([]string, len(rawLines))
+	for i, l := range rawLines {
 		l = expandTabs(l)
+		expanded[i] = l
+		switch {
+		case strings.HasPrefix(l, "+"):
+			newLines = append(newLines, l[1:])
+			newBgs = append(newBgs, h.addBg)
+		case strings.HasPrefix(l, " "):
+			newLines = append(newLines, l[1:])
+			newBgs = append(newBgs, "")
+		case strings.HasPrefix(l, "-"):
+			oldLines = append(oldLines, l[1:])
+			oldBgs = append(oldBgs, h.delBg)
+		}
+	}
+	newOut := h.highlightLines(lx, newLines, newBgs)
+	oldOut := h.highlightLines(lx, oldLines, oldBgs)
+
+	addSign := h.addBg + s.Add.Render("+")
+	delSign := h.delBg + s.Del.Render("-")
+	var b strings.Builder
+	b.Grow(len(patch) * 3)
+	ni, oi := 0, 0
+	for _, l := range expanded {
 		switch {
 		case strings.HasPrefix(l, "@@"):
 			b.WriteString(s.Hunk.Render(l))
 		case strings.HasPrefix(l, `\`): // "\ No newline at end of file"
 			b.WriteString(s.Faint.Render(l))
 		case strings.HasPrefix(l, "+"):
-			b.WriteString(h.addBg + s.Add.Render("+") + h.highlightLine(lx, l[1:], h.addBg))
+			b.WriteString(addSign)
+			b.WriteString(newOut[ni])
+			ni++
 		case strings.HasPrefix(l, "-"):
-			b.WriteString(h.delBg + s.Del.Render("-") + h.highlightLine(lx, l[1:], h.delBg))
+			b.WriteString(delSign)
+			b.WriteString(oldOut[oi])
+			oi++
 		case strings.HasPrefix(l, " "):
-			b.WriteString(" " + h.highlightLine(lx, l[1:], ""))
+			b.WriteByte(' ')
+			b.WriteString(newOut[ni])
+			ni++
 		default:
 			b.WriteString(l)
 		}

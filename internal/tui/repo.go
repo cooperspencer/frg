@@ -431,6 +431,7 @@ func renderDiffs(st *Styles, diffs []gitx.FileDiff) string {
 	for _, d := range diffs {
 		b.WriteString(fmt.Sprintf("  %s %s %s\n", st.Faint.Render(d.Status), d.NewPath, st.Add.Render(fmt.Sprintf("+%d", d.Additions))+st.Del.Render(fmt.Sprintf(" -%d", d.Deletions))))
 	}
+	budget := maxHighlight
 	for _, d := range diffs {
 		name := d.NewPath
 		if d.Status == "R" {
@@ -441,7 +442,12 @@ func renderDiffs(st *Styles, diffs []gitx.FileDiff) string {
 			b.WriteString(st.Faint.Render("binary file") + "\n")
 			continue
 		}
-		b.WriteString(st.HighlightDiff(d.NewPath, d.Patch))
+		if len(d.Patch) <= budget {
+			b.WriteString(st.HighlightDiff(d.NewPath, d.Patch))
+			budget -= len(d.Patch)
+		} else {
+			b.WriteString(st.colorDiff(d.Patch, 0))
+		}
 	}
 	return b.String()
 }
@@ -555,6 +561,7 @@ func (s *repoState) refKey(k string, ref gitx.Ref) (tea.Cmd, bool) {
 	switch k {
 	case "enter":
 		s.ref, s.path = ref.Full, ""
+		s.page.invalidate()
 		return s.page.Switch(0), true
 	case "d":
 		if ref.Name == s.repo.DefaultBranch && !ref.IsTag {
