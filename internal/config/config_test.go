@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -55,5 +57,35 @@ func TestSSHAddrIPv6(t *testing.T) {
 		if got := c.SSHCommand(); got != tc.sshCmd {
 			t.Errorf("SSHCommand(%q) = %q, want %q", tc.addr, got, tc.sshCmd)
 		}
+	}
+}
+
+func TestConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	load := func(content string) (*Config, error) {
+		p := filepath.Join(dir, "frg.yaml")
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+	if _, err := Load(filepath.Join(dir, "missing.yaml")); err == nil || !strings.Contains(err.Error(), "missing.yaml") {
+		t.Errorf("missing file: %v", err)
+	}
+	for _, bad := range []string{"anonymous_reed: false\n", "ssh:\n  listne: ':1'\n"} {
+		if _, err := load(bad); err == nil || !strings.Contains(err.Error(), "not found") {
+			t.Errorf("unknown key in %q: %v", bad, err)
+		}
+	}
+	for _, empty := range []string{"", "# only a comment\n"} {
+		if _, err := load(empty); err != nil {
+			t.Errorf("empty file %q: %v", empty, err)
+		}
+	}
+	if c, err := load("anonymous_read: false\n"); err != nil || c.AnonymousRead {
+		t.Errorf("valid file: %+v, %v", c, err)
+	}
+	if _, err := load(Example); err != nil {
+		t.Errorf("the example of `frg config`: %v", err)
 	}
 }

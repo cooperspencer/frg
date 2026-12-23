@@ -526,6 +526,41 @@ func (s *Store) Jobs(ctx context.Context, runID int64) ([]*Job, error) {
 	return out, rows.Err()
 }
 
+// RepoJobIDs lists all jobs of a repository.
+func (s *Store) RepoJobIDs(ctx context.Context, repoID int64) ([]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT j.id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE r.repo_id=?`, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ReserveJobIDs makes sure that new jobs get ids above id.
+func (s *Store) ReserveJobIDs(ctx context.Context, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// SQLite has a row here once the table has had one
+	if _, err := tx.ExecContext(ctx, `INSERT INTO sqlite_sequence(name, seq) SELECT 'jobs', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='jobs')`); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE sqlite_sequence SET seq=MAX(seq, ?) WHERE name='jobs'`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) JobByID(ctx context.Context, id int64) (*Job, error) {
 	return scanJob(s.db.QueryRowContext(ctx, jobSelect+` WHERE j.id=?`, id))
 }
@@ -647,6 +682,10 @@ func (s *Store) ResetJobsForRetry(ctx context.Context, runID int64, failedOnly b
 	cond := `status NOT IN ('running')`
 	if failedOnly {
 		cond = `status IN ('failure','cancelled','error','skipped')`
+	}
+	// the new attempt uploads its own artifacts, under the same names
+	if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id IN (SELECT id FROM jobs WHERE run_id=? AND `+cond+`)`, runID); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
 		runner_id=NULL, exit_code=0, started_at=0, finished_at=0 WHERE run_id=? AND `+cond, runID); err != nil {

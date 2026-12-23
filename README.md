@@ -215,6 +215,7 @@ on:                    # omit `on` to run on every push, PR and manual trigger
     paths: ["src/**", "go.mod"]   # optional
   pull_request:
     branches: [main]              # matches the PR's target branch
+    paths: ["src/**"]             # optional; compares the whole PR with its target branch
   manual: true                    # allow `t` in the TUI / `ci trigger`
   schedule:                       # on the default branch, at cron times
     - cron: "0 18 * * *"          # minute hour day month weekday; @daily, @hourly … work too
@@ -325,7 +326,7 @@ name or a pattern (`release/*`) and decides:
 |---|---|---|
 | Direct pushes | everyone with write access | or *admins only*, or *nobody* (changes only through pull requests) |
 | Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count |
-| Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all) |
+| Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all). One skipped by its `paths` filter counts as not passed |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
 | Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |
 | Force pushes | not allowed | rewriting the branch's history |
@@ -675,7 +676,8 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_MIRROR_ALLOW_LOOPBACK` | `mirror.allow_loopback` |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
-Invalid values (`FRG_ANONYMOUS_READ=nope`) stop startup with an error instead of being ignored.
+Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
+stop startup with an error instead of being ignored.
 The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER_TOKEN`,
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
 `FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),

@@ -530,6 +530,25 @@ func (r *Repo) Diff(ctx context.Context, from, to string) ([]FileDiff, error) {
 	return ParsePatch(string(out)), nil
 }
 
+// ChangedFiles lists the paths that differ between two revisions; a renamed
+// file counts with both its old and its new path.
+func (r *Repo) ChangedFiles(ctx context.Context, from, to string) ([]string, error) {
+	if err := safe(from, to); err != nil {
+		return nil, err
+	}
+	out, err := r.run(ctx, nil, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
 // ParsePatch splits unified diff output into files.
 func ParsePatch(p string) []FileDiff {
 	var files []FileDiff

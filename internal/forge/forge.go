@@ -85,8 +85,11 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, err
 	}
 	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
-	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Log: log,
+	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, ArtifactDir: f.ArtifactDir, Log: log,
 		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second}
+	if err := f.reserveJobIDs(context.Background()); err != nil {
+		return nil, fmt.Errorf("reserving job ids: %w", err)
+	}
 	if err := f.bootstrap(context.Background()); err != nil {
 		return nil, err
 	}
@@ -99,6 +102,25 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		f.hooksOK = true
 	}
 	return f, nil
+}
+
+// reserveJobIDs keeps new jobs from getting the id, and so the log and
+// artifacts, of jobs that are gone from the database but have files left:
+// older versions didn't delete those along with a repository.
+func (f *Forge) reserveJobIDs(ctx context.Context) error {
+	var last int64
+	for _, dir := range []string{"logs", "artifacts"} {
+		es, err := os.ReadDir(f.Cfg.Path(dir))
+		if err != nil {
+			return err
+		}
+		for _, e := range es {
+			if id, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".log"), 10, 64); err == nil {
+				last = max(last, id)
+			}
+		}
+	}
+	return f.Store.ReserveJobIDs(ctx, last)
 }
 
 func (f *Forge) Close() error { return f.Store.Close() }
@@ -282,13 +304,22 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 		return err
 	}
 	var paths []string
+	var jobs []int64
 	for _, r := range repos {
 		if r.OwnerID == target.ID {
 			paths = append(paths, f.RepoPath(r), f.WikiPath(r))
+			ids, err := f.Store.RepoJobIDs(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			jobs = append(jobs, ids...)
 		}
 	}
 	if err := f.Store.DeleteUser(ctx, target.ID); err != nil {
 		return err
+	}
+	for _, id := range jobs {
+		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
 	for _, p := range paths {
@@ -534,8 +565,15 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 		return ErrForbidden
 	}
 	path, wiki := f.RepoPath(r), f.WikiPath(r)
+	jobs, err := f.Store.RepoJobIDs(ctx, r.ID)
+	if err != nil {
+		return err
+	}
 	if err := f.Store.DeleteRepo(ctx, r.ID); err != nil {
 		return err
+	}
+	for _, id := range jobs {
+		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
 	os.RemoveAll(wiki)
@@ -686,11 +724,7 @@ func (f *Forge) postReceive(ctx context.Context, actor *store.User, r *store.Rep
 
 		var changed []string
 		if u.Old != gitx.ZeroSHA {
-			if diffs, err := g.Diff(ctx, u.Old, u.New); err == nil {
-				for _, d := range diffs {
-					changed = append(changed, d.NewPath)
-				}
-			}
+			changed, _ = g.ChangedFiles(ctx, u.Old, u.New)
 		}
 		kind := "push"
 		if isTag {
@@ -748,9 +782,14 @@ func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, h
 	if pr.PR.HeadSHA != "" && pr.PR.HeadSHA != sha {
 		f.Store.RecordEvent(ctx, base.ID, actorID, "pr", fmt.Sprintf("PR #%d updated to %s", pr.Number, sha[:8]))
 	}
+	// for `paths` filters: everything the pull request changes, not just this push
+	var changed []string
+	if mb, err := bg.MergeBase(ctx, "refs/heads/"+pr.PR.BaseBranch, sha); err == nil {
+		changed, _ = bg.ChangedFiles(ctx, mb, sha)
+	}
 	fromFork := base.ID != head.ID
 	f.CI.Dispatch(ctx, base, ci.Trigger{Kind: "pull_request", Ref: ref, SHA: sha, PRNumber: pr.Number, BaseBranch: pr.PR.BaseBranch,
-		FromFork: fromFork, Hold: fromFork && !f.trusted(ctx, actorID, base), ActorID: actorID})
+		ChangedFiles: changed, FromFork: fromFork, Hold: fromFork && !f.trusted(ctx, actorID, base), ActorID: actorID})
 }
 
 // ------------------------------------------------------------------ issues & PRs

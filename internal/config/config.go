@@ -3,7 +3,10 @@
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -112,18 +115,20 @@ func Default() *Config {
 	return c
 }
 
-// Load reads path (if it exists) on top of defaults, then applies env overrides.
+// Load reads path (if not empty) on top of defaults, then applies env
+// overrides. A missing file and unknown keys are errors: falling back to the
+// defaults could open up an instance that was meant to be private.
 func Load(path string) (*Config, error) {
 	c := Default()
 	if path != "" {
 		b, err := os.ReadFile(path)
-		if err != nil && !os.IsNotExist(err) {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("config file: %w", err)
 		}
-		if err == nil {
-			if err := yaml.Unmarshal(b, c); err != nil {
-				return nil, fmt.Errorf("%s: %w", path, err)
-			}
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		dec.KnownFields(true)
+		if err := dec.Decode(c); err != nil && !errors.Is(err, io.EOF) { // EOF: an empty file
+			return nil, fmt.Errorf("%s: %w", path, err)
 		}
 	}
 	env := func(k string, dst *string) {

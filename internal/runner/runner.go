@@ -198,6 +198,35 @@ func (r *Runner) postJSON(ctx context.Context, path string, in, out any) (int, e
 	return r.do(ctx, "POST", path, bytes.NewReader(b), "application/json", out)
 }
 
+// reportTimeout is how long a finished job's log and result are retried while
+// the server can't be reached, e.g. because it is restarting.
+const reportTimeout = 5 * time.Minute
+
+// temporary reports whether a request that failed with this status (0: no
+// response) may work later.
+func temporary(code int) bool {
+	return code == 0 || code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout
+}
+
+// retry calls fn until it succeeds, fails for good or ctx ends.
+func retry(ctx context.Context, fn func() (int, error)) error {
+	wait := 500 * time.Millisecond
+	for {
+		code, err := fn()
+		if err == nil || !temporary(code) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		// stay well below the server's 15s between checks for stale jobs, so
+		// that after a restart it hears from us first
+		wait = min(wait*2, 8*time.Second)
+	}
+}
+
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 	var p ci.JobPayload
 	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true}, &p)
@@ -224,7 +253,18 @@ type logShipper struct {
 	mask    []string
 	done    chan struct{}
 	wg      sync.WaitGroup
+
+	// masked output the server hasn't accepted yet (guarded by flushMu)
+	unsent  string
+	lost    bool          // unsent was cut to maxUnsent
+	wait    time.Duration // before the next attempt
+	retryAt time.Time
+	last    context.Context // limits the final attempts; set by Close
 }
+
+// maxUnsent bounds the output kept while the server is unreachable (the server
+// accepts at most 4 MB per request).
+const maxUnsent = 2 << 20
 
 func buildMaskPatterns(secrets map[string]string) []string {
 	seen := map[string]bool{}
@@ -303,7 +343,7 @@ func (l *logShipper) flush(final bool) {
 	l.flushMu.Lock()
 	defer l.flushMu.Unlock()
 	l.mu.Lock()
-	if l.buf.Len() == 0 && (!final || len(l.tail) == 0) {
+	if l.buf.Len() == 0 && l.unsent == "" && (!final || len(l.tail) == 0) {
 		l.mu.Unlock()
 		return
 	}
@@ -314,14 +354,50 @@ func (l *logShipper) flush(final bool) {
 
 	emit, keep := maskStreaming(data, l.mask, final)
 	l.tail = keep
-	if emit == "" {
+	l.unsent += emit
+	if over := len(l.unsent) - maxUnsent; over > 0 {
+		l.unsent, l.lost = l.unsent[over:], true
+	}
+	if l.unsent == "" {
 		return
+	}
+	if final {
+		if err := retry(l.last, l.send); err != nil {
+			l.r.log.Error().Err(err).Int64("job", l.jobID).Msg("the end of the log could not be uploaded")
+		}
+		return
+	}
+	if time.Now().Before(l.retryAt) {
+		return
+	}
+	code, err := l.send()
+	if err == nil {
+		l.wait = 0
+		return
+	}
+	l.r.log.Warn().Err(err).Int64("job", l.jobID).Msg("log upload failed")
+	if !temporary(code) {
+		l.unsent, l.lost = "", false
+		return
+	}
+	// keep it for later; the job goes on meanwhile
+	l.wait = min(max(2*l.wait, 500*time.Millisecond), 8*time.Second)
+	l.retryAt = time.Now().Add(l.wait)
+}
+
+// send uploads the pending output.
+func (l *logShipper) send() (int, error) {
+	body := l.unsent
+	if l.lost {
+		body = cYellow + "[frg] some output was lost while the server was unreachable" + cReset + "\n" + body
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log", l.jobID), strings.NewReader(emit), "text/plain", nil); err != nil {
-		l.r.log.Warn().Err(err).Int64("job", l.jobID).Msg("log upload failed")
+	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log", l.jobID), strings.NewReader(body), "text/plain", nil)
+	if err == nil {
+		l.unsent, l.lost = "", false
 	}
+	return code, err
 }
 
 func (l *logShipper) loop() {
@@ -339,7 +415,12 @@ func (l *logShipper) loop() {
 	}
 }
 
-func (l *logShipper) Close() { close(l.done); l.wg.Wait() }
+// Close uploads what is left, trying until ctx ends.
+func (l *logShipper) Close(ctx context.Context) {
+	l.last = ctx
+	close(l.done)
+	l.wg.Wait()
+}
 
 // ---------------------------------------------------------------- execution
 
@@ -375,6 +456,7 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	var cancelled, lost bool
 	var flagMu sync.Mutex
 	hbDone := make(chan struct{})
+	defer close(hbDone) // only once the result is reported, or the server may give up on the job
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -410,7 +492,6 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	}()
 
 	status, exit := r.runJob(ctx, p, out)
-	close(hbDone)
 	flagMu.Lock()
 	switch {
 	case cancelled:
@@ -431,11 +512,15 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 		color = cRed
 	}
 	out.Printf("\n%s%s[frg] job finished: %s%s\n", cBold, color, status, cReset)
-	out.Close()
 
-	fctx, fc := context.WithTimeout(context.Background(), 30*time.Second)
+	fctx, fc := context.WithTimeout(context.Background(), reportTimeout)
 	defer fc()
-	if _, err := r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish", p.JobID), map[string]any{"status": status, "exit_code": exit}, nil); err != nil {
+	// a runner that is shutting down doesn't wait that long
+	defer context.AfterFunc(parent, func() { time.AfterFunc(30*time.Second, fc) })()
+	out.Close(fctx)
+	if err := retry(fctx, func() (int, error) {
+		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish", p.JobID), map[string]any{"status": status, "exit_code": exit}, nil)
+	}); err != nil {
 		log.Error().Err(err).Msg("report finish")
 	}
 	log.Info().Str("status", status).Int("exit", exit).Msg("job finished")
