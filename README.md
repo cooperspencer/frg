@@ -269,6 +269,10 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
 
+Logs and artifacts are kept until their repository is deleted, unless you set `ci.keep_log_days` /
+`ci.keep_artifact_days`. The runs themselves stay in the list, and rerunning one brings both back.
+To keep a build for good, publish it as a [package](#packages).
+
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
@@ -672,6 +676,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
 | `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
 | `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
+| `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `0`: never) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors use remotes on this machine / on private networks |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |

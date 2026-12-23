@@ -544,6 +544,20 @@ func (s *Store) RepoJobIDs(ctx context.Context, repoID int64) ([]int64, error) {
 	return out, rows.Err()
 }
 
+// JobRunFinished returns when the run of a job finished (the zero time while
+// it hasn't), or ErrNotFound if the job is gone.
+func (s *Store) JobRunFinished(ctx context.Context, jobID int64) (time.Time, error) {
+	var fin int64
+	err := s.db.QueryRowContext(ctx, `SELECT r.finished_at FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?`, jobID).Scan(&fin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, ErrNotFound
+	}
+	if err != nil || fin == 0 {
+		return time.Time{}, err
+	}
+	return time.Unix(fin, 0), nil
+}
+
 // ReserveJobIDs makes sure that new jobs get ids above id.
 func (s *Store) ReserveJobIDs(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -751,6 +765,12 @@ func (s *Store) AddArtifact(ctx context.Context, a *Artifact) error {
 	}
 	a.ID, _ = res.LastInsertId()
 	return nil
+}
+
+// DeleteJobArtifacts forgets a job's artifacts; the caller removes the files.
+func (s *Store) DeleteJobArtifacts(ctx context.Context, jobID int64) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id=?`, jobID)
+	return err
 }
 
 func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, error) {

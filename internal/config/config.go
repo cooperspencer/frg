@@ -82,6 +82,10 @@ type Config struct {
 		MaxArtifactMB int `yaml:"max_artifact_mb"`
 		// MaxLogMB caps a single job's total log size (0 = no limit).
 		MaxLogMB int `yaml:"max_log_mb"`
+		// KeepLogDays and KeepArtifactDays: logs and artifacts are deleted this
+		// many days after their run finished (0 = kept as long as the repository).
+		KeepLogDays      int `yaml:"keep_log_days"`
+		KeepArtifactDays int `yaml:"keep_artifact_days"`
 	} `yaml:"ci"`
 
 	Mirror struct {
@@ -177,6 +181,8 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_CI_STALE_SECONDS", &c.CI.StaleSeconds)
 	envInt("FRG_CI_MAX_ARTIFACT_MB", &c.CI.MaxArtifactMB)
 	envInt("FRG_CI_MAX_LOG_MB", &c.CI.MaxLogMB)
+	envInt("FRG_CI_KEEP_LOG_DAYS", &c.CI.KeepLogDays)
+	envInt("FRG_CI_KEEP_ARTIFACT_DAYS", &c.CI.KeepArtifactDays)
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
@@ -196,6 +202,9 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	c.DataDir = abs
+	if c.CI.KeepLogDays < 0 || c.CI.KeepArtifactDays < 0 {
+		return nil, fmt.Errorf("config: ci.keep_log_days and ci.keep_artifact_days can't be negative")
+	}
 	if err := (logging.Options{Format: c.Log.Format, Level: c.Log.Level}).Validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -273,6 +282,8 @@ ci:
   stale_seconds: 90
   max_artifact_mb: 256
   max_log_mb: 16         # maximum total log size per job (0 = no limit)
+  keep_log_days: 0       # delete logs this many days after the run finished (0 = never)
+  keep_artifact_days: 0  # the same for artifacts
 mirror:
   allow_loopback: false  # let mirrors use remotes on this machine (localhost)
   allow_private: false   # let mirrors use remotes on private networks (RFC 1918, ULA, CGNAT)

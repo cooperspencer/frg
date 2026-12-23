@@ -112,6 +112,9 @@ func (x *ciLogsCmd) Run(c *CLI) error {
 		}
 		snap, ch, cancel := c.F.Logs.Subscribe(j.ID)
 		c.Out.Write(snap)
+		if note := c.F.ExpiredNote(run, "log"); note != "" && len(snap) == 0 && j.StartedAt.Unix() > 0 {
+			fmt.Fprintln(c.Err, note)
+		}
 		if !x.Follow {
 			cancel()
 			continue

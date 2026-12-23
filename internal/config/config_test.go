@@ -85,6 +85,9 @@ func TestConfigFile(t *testing.T) {
 	if c, err := load("anonymous_read: false\n"); err != nil || c.AnonymousRead {
 		t.Errorf("valid file: %+v, %v", c, err)
 	}
+	if _, err := load("ci:\n  keep_log_days: -1\n"); err == nil {
+		t.Error("negative number of days accepted")
+	}
 	if _, err := load(Example); err != nil {
 		t.Errorf("the example of `frg config`: %v", err)
 	}

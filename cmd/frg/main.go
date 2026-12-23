@@ -254,6 +254,9 @@ func (cmd *serveCmd) Run() error {
 	go f.CI.Loop(ctx)
 	go f.ScheduleLoop(ctx)
 	go f.MirrorLoop(ctx)
+	if ci := f.Cfg.CI; ci.KeepLogDays > 0 || ci.KeepArtifactDays > 0 {
+		go f.ExpireLoop(ctx)
+	}
 	if cfg := f.Cfg; cfg.Packages.Enabled {
 		go f.PackageGCLoop(ctx)
 	}

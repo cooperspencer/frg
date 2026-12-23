@@ -31,6 +31,9 @@ services:
       FRG_ANONYMOUS_READ: ${FRG_ANONYMOUS_READ:-false}
       FRG_ALLOW_REGISTRATION: ${FRG_ALLOW_REGISTRATION:-false}
       FRG_PACKAGES_ENABLED: ${FRG_PACKAGES_ENABLED:-true}
+      # Delete CI logs / artifacts this many days after the run (0 = never).
+      FRG_CI_KEEP_LOG_DAYS: ${FRG_CI_KEEP_LOG_DAYS:-0}
+      FRG_CI_KEEP_ARTIFACT_DAYS: ${FRG_CI_KEEP_ARTIFACT_DAYS:-0}
       FRG_LOG_FORMAT: ${FRG_LOG_FORMAT:-json}
       FRG_LOG_LEVEL: ${FRG_LOG_LEVEL:-info}
       # Keep the secrets key out of the data volume (and its backups):

@@ -53,6 +53,7 @@ type Forge struct {
 	mirrors      mirrorRunner           // mirror sync scheduling
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     sync.Mutex             // pushes update pull request heads in order
+	expireMu     sync.Mutex             // reruns vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
 }
@@ -102,25 +103,6 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		f.hooksOK = true
 	}
 	return f, nil
-}
-
-// reserveJobIDs keeps new jobs from getting the id, and so the log and
-// artifacts, of jobs that are gone from the database but have files left:
-// older versions didn't delete those along with a repository.
-func (f *Forge) reserveJobIDs(ctx context.Context) error {
-	var last int64
-	for _, dir := range []string{"logs", "artifacts"} {
-		es, err := os.ReadDir(f.Cfg.Path(dir))
-		if err != nil {
-			return err
-		}
-		for _, e := range es {
-			if id, err := strconv.ParseInt(strings.TrimSuffix(e.Name(), ".log"), 10, 64); err == nil {
-				last = max(last, id)
-			}
-		}
-	}
-	return f.Store.ReserveJobIDs(ctx, last)
 }
 
 func (f *Forge) Close() error { return f.Store.Close() }
@@ -1191,6 +1173,8 @@ func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, 
 	if f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
+	f.expireMu.Lock() // or old files could be expired while the new attempt writes its own
+	defer f.expireMu.Unlock()
 	return f.CI.Rerun(ctx, run.ID, failedOnly)
 }
 
