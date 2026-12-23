@@ -200,16 +200,39 @@ const (
 	EnvDB     = "FRG_PROTECT_DB"   // SQLite DB path for verifying signed commits
 )
 
+// EnvUpdates names the file the post-receive hook writes a push's ref
+// updates to, for the server to read.
+const EnvUpdates = "FRG_PUSH_UPDATES"
+
 // HookEnv is the environment that makes the pre-receive hook enforce rules.
 func HookEnv(rules []Rule, access, hint string) []string {
 	b, _ := json.Marshal(rules)
 	return []string{EnvRules + "=" + string(b), EnvAccess + "=" + access, EnvHint + "=" + hint}
 }
 
-// HookScript is the pre-receive hook: it runs the frg binary at exe.
+// HookScript is the pre-receive hook: it runs the frg binary at exe for
+// protected repositories. Others keep a pre-receive hook of their own.
 func HookScript(exe string) string {
-	return "#!/bin/sh\n# installed by frg: enforces branch protection\nexec '" + strings.ReplaceAll(exe, "'", `'\''`) + "' hook pre-receive\n"
+	return `#!/bin/sh
+# installed by frg: enforces branch protection
+if [ -z "${` + EnvRules + `+x}" ]; then
+	own="${GIT_DIR:-.}/hooks/pre-receive"
+	[ -x "$own" ] && exec "$own"
+	exit 0
+fi
+exec '` + strings.ReplaceAll(exe, "'", `'\''`) + `' hook pre-receive
+`
 }
+
+// PostReceiveScript is the post-receive hook: it passes the ref updates git
+// lists on stdin to the server, then to the repository's own hook, if any.
+const PostReceiveScript = `#!/bin/sh
+# installed by frg: tells the server which refs a push changed
+cat > "$` + EnvUpdates + `" || exit 1
+own="${GIT_DIR:-.}/hooks/post-receive"
+[ -x "$own" ] && exec "$own" < "$` + EnvUpdates + `"
+exit 0
+`
 
 // RunHook is `frg hook pre-receive`: it reads "<old> <new> <ref>" lines and
 // rejects the whole push if any change breaks a rule. Git runs it inside the

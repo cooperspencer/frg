@@ -341,8 +341,7 @@ remote: frg:   push to another branch and open a pull request: ssh host pr creat
 ```
 
 Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
-still missing. Protected branches have a 🔒 in the Branches tab. Repositories without rules are pushed
-to without any hook. If several rules match a branch, the strictest setting of each wins.
+still missing. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
 
 ### Commit signature verification (GPG & SSH)
 
@@ -644,8 +643,9 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
   pull-based agents: they claim a job, clone with a short-lived job-scoped token, run the steps,
   stream logs, heartbeat (which is also how cancellation reaches them), upload artifacts, report.
 - **Git** is handled by the real `git` binary (`upload-pack`, `receive-pack`, `http-backend`,
-  `merge-tree`), so repositories are byte-for-byte standard. Refs are diffed around each push to
-  record activity, update PRs and trigger pipelines — no hook scripts to install.
+  `merge-tree`), so repositories are byte-for-byte standard. A post-receive
+  hook that frg sets up itself (in `data/hooks`) reports which refs a push changed, to record
+  activity, update PRs and trigger pipelines.
   PR heads are mirrored to `refs/pull/N/head`, which clients cannot push to.
 - **Permissions**: site admin › owner / org owner › collaborator role (read, write, admin) ›
   org member (write) › public read. Private repositories are invisible to people without access.

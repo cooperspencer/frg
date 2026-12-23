@@ -51,6 +51,8 @@ type Forge struct {
 	renameMu    sync.Mutex             // user renames move repository directories
 	lfsMu       sync.Mutex             // LFS uploads vs. LFS garbage collection
 	mirrors     mirrorRunner           // mirror sync scheduling
+	hooksOK     bool                   // git can run the hooks in <data>/hooks
+	prSyncMu    sync.Mutex             // pushes update pull request heads in order
 	searchOnce  sync.Once
 	searchSem   chan struct{} // global concurrency cap for git grep
 }
@@ -92,7 +94,9 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, fmt.Errorf("migrating secrets: %w", err)
 	}
 	if err := f.installHooks(); err != nil {
-		log.Warn().Err(err).Msg("installing the branch protection hook")
+		log.Error().Err(err).Str("dir", cfg.Path("hooks")).Msg("git hooks don't work: pushes to protected branches may not be checked, and simultaneous pushes can start pipelines twice; is the data directory mounted noexec?")
+	} else {
+		f.hooksOK = true
 	}
 	return f, nil
 }
@@ -610,8 +614,12 @@ func DiffRefs(before, after map[string]string) []RefUpdate {
 			ups = append(ups, RefUpdate{ref, o, gitx.ZeroSHA})
 		}
 	}
-	sort.Slice(ups, func(i, j int) bool { return ups[i].Ref < ups[j].Ref })
+	sortUpdates(ups)
 	return ups
+}
+
+func sortUpdates(ups []RefUpdate) {
+	sort.Slice(ups, func(i, j int) bool { return ups[i].Ref < ups[j].Ref })
 }
 
 // PostReceive records events, updates PRs and triggers pipelines after a push.
@@ -696,18 +704,30 @@ func (f *Forge) postReceive(ctx context.Context, actor *store.User, r *store.Rep
 
 		// Update open PRs whose head is this branch.
 		if !isTag {
-			prs, _ := f.Store.OpenPRsForHead(ctx, r.ID, name)
-			for _, pr := range prs {
-				base, err := f.Store.RepoByID(ctx, pr.RepoID)
-				if err != nil {
-					continue
-				}
-				f.syncPR(ctx, base, pr, r, u.New, actorID)
-			}
+			f.syncPRs(ctx, r, u, actorID)
 		}
 	}
 	f.queuePushMirrors(ctx, r)
 	f.Broker.Publish(fmt.Sprintf("repo:%d", r.ID))
+}
+
+// syncPRs updates the open pull requests whose head is the branch u changed.
+// If a later push has moved the branch on, that push updates them instead, so
+// that one finishing late can't set a pull request back to an older commit.
+func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, u RefUpdate, actorID int64) {
+	f.prSyncMu.Lock()
+	defer f.prSyncMu.Unlock()
+	if tip, err := f.Git(r).ResolveRef(ctx, u.Ref); err != nil || tip != u.New {
+		return
+	}
+	prs, _ := f.Store.OpenPRsForHead(ctx, r.ID, strings.TrimPrefix(u.Ref, "refs/heads/"))
+	for _, pr := range prs {
+		base, err := f.Store.RepoByID(ctx, pr.RepoID)
+		if err != nil {
+			continue
+		}
+		f.syncPR(ctx, base, pr, r, u.New, actorID)
+	}
 }
 
 // syncPR mirrors the head commit into the base repo and runs PR pipelines.
@@ -860,6 +880,7 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 
 // PRStatus summarises mergeability for display.
 type PRStatus struct {
+	HeadSHA    string // the commit everything below is about
 	Commits    []gitx.Commit
 	Files      []gitx.FileDiff
 	Conflicts  []string
@@ -878,20 +899,23 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 	if i.State == "merged" && i.PR.MergeSHA != "" {
 		head = i.PR.HeadSHA
 	}
-	baseRef := "refs/heads/" + i.PR.BaseBranch
-	mb, err := g.MergeBase(ctx, baseRef, head)
+	// Resolve the head once: a push meanwhile must not mix the commits of one
+	// version with the checks of another, and i may be older than the last push.
+	headSHA, err := g.ResolveRef(ctx, head)
 	if err != nil {
 		return st, err
 	}
-	st.Commits, _ = g.CommitsBetween(ctx, mb, head)
+	st.HeadSHA = headSHA
+	baseRef := "refs/heads/" + i.PR.BaseBranch
+	mb, err := g.MergeBase(ctx, baseRef, headSHA)
+	if err != nil {
+		return st, err
+	}
+	st.Commits, _ = g.CommitsBetween(ctx, mb, headSHA)
 	f.VerifyCommits(ctx, st.Commits)
-	st.Files, _ = g.Diff(ctx, mb, head)
-	headSHA := i.PR.HeadSHA
+	st.Files, _ = g.Diff(ctx, mb, headSHA)
 	if i.State == "open" {
 		baseSHA, _ := g.ResolveRef(ctx, baseRef)
-		if s, err := g.ResolveRef(ctx, head); err == nil && s != "" {
-			headSHA = s
-		}
 		st.Conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
 		st.Mergeable = err == nil
 	}
@@ -918,7 +942,7 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 			seenAuthor[c.Author] = true
 			order = append(order, c.Author)
 		}
-		if c.Review == "approve" && c.CommitSHA != "" && headSHA != "" && c.CommitSHA != headSHA {
+		if c.Review == "approve" && c.CommitSHA != "" && c.CommitSHA != headSHA {
 			// Approval was for an earlier commit; pushing new commits invalidates it.
 			delete(latest, c.Author)
 			continue
@@ -933,7 +957,7 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 			st.Changes = append(st.Changes, u)
 		}
 	}
-	st.Checks, _ = f.Store.RunsForSHA(ctx, r.ID, i.PR.HeadSHA)
+	st.Checks, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
 	// keep only the latest run per pipeline
 	seen := map[string]bool{}
 	var latestRuns []*store.Run
@@ -978,9 +1002,8 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 		method = "merge"
 	}
 	g := f.Git(r)
-	head := fmt.Sprintf("refs/pull/%d/head", i.Number)
-	headSHA, err := g.ResolveRef(ctx, head)
-	if err != nil {
+	headSHA := st.HeadSHA // merge exactly what was checked above
+	if headSHA == "" {
 		return "", err
 	}
 	msg := fmt.Sprintf("Merge pull request #%d from %s:%s\n\n%s", i.Number, i.PR.HeadRepo, i.PR.HeadBranch, i.Title)
@@ -995,8 +1018,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	if name == "" {
 		name = actor.Name
 	}
-	before, _ := g.RefMap(ctx)
-	sha, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, gitx.Signature{Name: name, Email: email})
+	sha, oldBase, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, gitx.Signature{Name: name, Email: email})
 	if err != nil {
 		if errors.Is(err, gitx.ErrConflict) {
 			return "", fmt.Errorf("merge conflict — resolve locally and push")
@@ -1006,11 +1028,10 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	if err := f.Store.MarkMerged(ctx, i.ID, actor.ID, sha); err != nil {
 		return "", err
 	}
-	f.linkMergedLFS(ctx, r, i.PR.HeadRepoID, sha, before, i.PR.BaseBranch)
+	f.linkMergedLFS(ctx, r, i.PR.HeadRepoID, sha, oldBase)
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pr", fmt.Sprintf("%s merged PR #%d into %s", actor.Name, i.Number, i.PR.BaseBranch))
 	f.retargetStack(ctx, actor, r, i)
-	after, _ := g.RefMap(ctx)
-	f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+	f.RefChanged(ctx, actor, r, "refs/heads/"+i.PR.BaseBranch, oldBase, sha)
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return sha, nil
 }
@@ -1029,7 +1050,6 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 		if target == "" {
 			target = "refs/heads/" + r.DefaultBranch
 		}
-		before, _ := g.RefMap(ctx)
 		msg := title
 		if msg == "" {
 			msg = tag
@@ -1037,8 +1057,7 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 		if err := g.CreateTag(ctx, tag, target, msg, actor.Name); err != nil {
 			return nil, err
 		}
-		after, _ := g.RefMap(ctx)
-		defer f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+		defer f.tagCreated(ctx, actor, r, tag)
 	}
 	rel, err := f.Store.CreateRelease(ctx, r.ID, actor.ID, tag, title, notes)
 	if err != nil {

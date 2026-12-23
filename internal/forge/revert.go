@@ -174,7 +174,6 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	rules, _ := f.Store.Protections(ctx, r.ID)
 	access := f.protectAccess(ctx, actor, r)
 	res := &RevertResult{SHA: sha, Branch: branch}
-	before, _ := g.RefMap(ctx)
 
 	if opt.PullRequest {
 		name := ch.prefix + c.Short()
@@ -190,8 +189,7 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 		if err := g.UpdateRef(ctx, "refs/heads/"+name, sha, gitx.ZeroSHA); err != nil {
 			return nil, err
 		}
-		after, _ := g.RefMap(ctx)
-		f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+		f.RefChanged(ctx, actor, r, "refs/heads/"+name, gitx.ZeroSHA, sha)
 		pr, err := f.OpenPR(ctx, actor, r, branch, r, name, ch.title, ch.body)
 		if err != nil {
 			return nil, err
@@ -210,7 +208,6 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	if err := g.UpdateRef(ctx, ref, sha, head); err != nil {
 		return nil, fmt.Errorf("%s moved meanwhile; try again", branch)
 	}
-	after, _ := g.RefMap(ctx)
-	f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+	f.RefChanged(ctx, actor, r, ref, head, sha)
 	return res, nil
 }

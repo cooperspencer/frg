@@ -1,0 +1,146 @@
+package forge
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/cooperspencer/frg/internal/config"
+	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/protect"
+	"github.com/cooperspencer/frg/internal/store"
+	"github.com/rs/zerolog"
+)
+
+func pushForge(t *testing.T) (*Forge, *store.User, *store.Repo) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	u, _ := f.Store.CreateUser(context.Background(), "admin", true, false)
+	r, err := f.CreateRepo(context.Background(), u, "admin", "app", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, u, r
+}
+
+// TestMergeChecksCurrentHead: a merge requested from a page opened before the
+// last push is judged by the checks of the commit it would merge.
+func TestMergeChecksCurrentHead(t *testing.T) {
+	f, admin, r := pushForge(t)
+	ctx := context.Background()
+	g, sig := f.Git(r), gitx.Signature{Name: "a", Email: "a@x"}
+	commit := func(branch, content, expect string) string {
+		t.Helper()
+		sha, err := g.WriteFiles(ctx, branch, map[string][]byte{"a.txt": []byte(content)}, content, sig, expect)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha
+	}
+	check := func(sha, status string) {
+		t.Helper()
+		if _, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "ci", Trigger: "push", Ref: "refs/heads/feat", SHA: sha, Status: status}, admin.ID, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := commit("main", "v1", "")
+	if err := g.UpdateRef(ctx, "refs/heads/feat", base, gitx.ZeroSHA); err != nil {
+		t.Fatal(err)
+	}
+	good := commit("feat", "good", base)
+	check(good, store.StatusSuccess)
+	if err := f.SetProtection(ctx, admin, r, protect.Rule{Pattern: "main", Push: protect.PushNone, Checks: []string{"ci"}}); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bad := commit("feat", "bad", good)
+	f.RefChanged(ctx, admin, r, "refs/heads/feat", good, bad)
+	if _, err := f.MergePR(ctx, admin, r, stale, "merge"); err == nil || !strings.Contains(err.Error(), "hasn't run for the latest commit") {
+		t.Errorf("merged before the new commit was checked: %v", err)
+	}
+	check(bad, store.StatusFailure)
+	if _, err := f.MergePR(ctx, admin, r, stale, "merge"); err == nil || !strings.Contains(err.Error(), `"ci" is failure`) {
+		t.Errorf("merged a commit with a failed check: %v", err)
+	}
+	if tip, _ := g.ResolveRef(ctx, "refs/heads/main"); tip != base {
+		t.Fatalf("main moved to %s", tip)
+	}
+
+	fixed := commit("feat", "fixed", bad)
+	f.RefChanged(ctx, admin, r, "refs/heads/feat", bad, fixed)
+	check(fixed, store.StatusSuccess)
+	sha, err := f.MergePR(ctx, admin, r, stale, "merge")
+	if err != nil {
+		t.Fatalf("merge with passing checks: %v", err)
+	}
+	if c, err := g.Commit(ctx, sha); err != nil || len(c.Parents) != 2 || c.Parents[1] != fixed {
+		t.Errorf("merge commit %+v, %v; want second parent %s", c, err, fixed)
+	}
+}
+
+// TestLatePushKeepsPRHead: an older push that is handled after a newer one
+// doesn't set the pull request back.
+func TestLatePushKeepsPRHead(t *testing.T) {
+	f, admin, r := pushForge(t)
+	ctx := context.Background()
+	g, sig := f.Git(r), gitx.Signature{Name: "a", Email: "a@x"}
+	a, _ := g.WriteFiles(ctx, "main", map[string][]byte{"a": []byte("1")}, "1", sig, "")
+	g.UpdateRef(ctx, "refs/heads/feat", a, gitx.ZeroSHA)
+	b, _ := g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte("2")}, "2", sig, a)
+	pr, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "x", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte("3")}, "3", sig, b)
+	d, _ := g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte("4")}, "4", sig, c)
+	f.RefChanged(ctx, admin, r, "refs/heads/feat", c, d)
+	f.RefChanged(ctx, admin, r, "refs/heads/feat", b, c)
+	pr, _ = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
+	if ref, _ := g.ResolveRef(ctx, "refs/pull/1/head"); pr.PR.HeadSHA != d || ref != d {
+		t.Errorf("PR head %s, ref %s; want %s", pr.PR.HeadSHA, ref, d)
+	}
+}
+
+func TestParseUpdates(t *testing.T) {
+	ups := parseUpdates("1 2 refs/tags/v1\n1 2 refs/heads/b\n0 1 refs/notes/x\n3 3 refs/heads/same\nbroken\n\n")
+	if len(ups) != 2 || ups[0] != (RefUpdate{"refs/heads/b", "1", "2"}) || ups[1].Ref != "refs/tags/v1" {
+		t.Errorf("%+v", ups)
+	}
+}
+
+// TestPushWithoutHooks: where git can't run hooks, refs are compared instead.
+func TestPushWithoutHooks(t *testing.T) {
+	f, admin, r := pushForge(t)
+	if !f.hooksOK {
+		t.Fatal("hooks don't work here")
+	}
+	broken := filepath.Join(t.TempDir(), "post-receive")
+	os.WriteFile(broken, []byte(protect.PostReceiveScript), 0o644) // not executable, like on a noexec mount
+	if err := tryHook(broken); err == nil {
+		t.Error("tryHook accepted a hook that can't run")
+	}
+	f.hooksOK = false
+	ctx := context.Background()
+	g := f.Git(r)
+	p, err := f.BeginPush(ctx, admin, r, g, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, _ := g.WriteFiles(ctx, "main", map[string][]byte{"a": []byte("1")}, "1", gitx.Signature{Name: "a", Email: "a@x"}, "")
+	ups, err := p.Updates()
+	if err != nil || len(ups) != 1 || ups[0] != (RefUpdate{"refs/heads/main", gitx.ZeroSHA, sha}) {
+		t.Errorf("%+v, %v", ups, err)
+	}
+}

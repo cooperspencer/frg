@@ -240,10 +240,14 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 		receivePack = "true"
 	}
 	gitCfg := []string{"receive.hideRefs=refs/pull", "http.receivepack=" + receivePack}
-	if push && !isWiki && pr.user != nil {
-		cfg, env := s.F.PushHook(ctx, pr.user, repo) // branch protection
-		gitCfg = append(gitCfg, cfg...)
-		h.Env = append(h.Env, env...)
+	var pu *forge.Push
+	if rest == "/git-receive-pack" {
+		if pu, err = s.F.BeginPush(ctx, pr.user, repo, g, isWiki); err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		gitCfg = append(gitCfg, pu.Config...)
+		h.Env = append(h.Env, pu.Env...)
 	}
 	h.Env = append(h.Env, fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(gitCfg)))
 	for i, kv := range gitCfg {
@@ -256,11 +260,13 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	if p := r.Header.Get("Git-Protocol"); p != "" {
 		h.Env = append(h.Env, "GIT_PROTOCOL="+p)
 	}
-	if rest == "/git-receive-pack" {
-		before, _ := g.RefMap(ctx)
+	if pu != nil {
 		h.ServeHTTP(w, r)
-		after, _ := g.RefMap(context.Background())
-		if ups := forge.DiffRefs(before, after); len(ups) > 0 && isWiki {
+		ups, err := pu.Updates()
+		if err != nil {
+			glog.Error().Err(err).Msg("reading what a push changed")
+		}
+		if len(ups) > 0 && isWiki {
 			s.F.WikiPostPush(context.Background(), pr.user, repo)
 		} else if len(ups) > 0 {
 			s.F.PostReceive(context.Background(), pr.user, repo, ups)

@@ -3,36 +3,19 @@ package forge
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
 // Branch protection. Rules are enforced in three places:
 //   - pushes (SSH and HTTP): git runs a pre-receive hook, the forge binary
-//     itself (`frg hook pre-receive`), with the rules in its environment;
+//     itself (`frg hook pre-receive`), with the rules in its environment
+//     (see BeginPush);
 //   - pull request merges (MergePR);
 //   - deleting a branch from the TUI (DeleteBranch).
-// Repositories without rules are pushed to without any hook.
-
-// installHooks writes the pre-receive hook that runs this binary.
-func (f *Forge) installHooks() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if p, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = p
-	}
-	dir := f.Cfg.Path("hooks")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(dir, "pre-receive"), []byte(protect.HookScript(exe)), 0o755)
-}
 
 // Protections lists a repository's rules (readers may see them).
 func (f *Forge) Protections(ctx context.Context, actor *store.User, r *store.Repo) ([]protect.Rule, error) {
@@ -123,12 +106,10 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: protect.ZeroSHA, Ref: ref}, nil); err != nil {
 		return err
 	}
-	before, _ := g.RefMap(ctx)
 	if err := g.DeleteRef(ctx, ref); err != nil {
 		return err
 	}
-	after, _ := g.RefMap(ctx)
-	f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+	f.RefChanged(ctx, actor, r, ref, old, gitx.ZeroSHA)
 	return nil
 }
 

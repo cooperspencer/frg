@@ -148,15 +148,11 @@ func (f *Forge) gcLFS(ctx context.Context) {
 
 // linkMergedLFS makes the LFS objects that a merge brings into r servable by
 // r, taking them from the pull request's head repository.
-func (f *Forge) linkMergedLFS(ctx context.Context, r *store.Repo, headRepoID int64, mergeSHA string, before map[string]string, baseBranch string) {
+func (f *Forge) linkMergedLFS(ctx context.Context, r *store.Repo, headRepoID int64, mergeSHA, oldBase string) {
 	if headRepoID == 0 || headRepoID == r.ID {
 		return
 	}
-	var not []string
-	if old, ok := before["refs/heads/"+baseBranch]; ok {
-		not = append(not, old)
-	}
-	ptrs, err := f.Git(r).LFSPointers(ctx, mergeSHA, not...)
+	ptrs, err := f.Git(r).LFSPointers(ctx, mergeSHA, oldBase)
 	if err != nil || len(ptrs) == 0 {
 		return
 	}
