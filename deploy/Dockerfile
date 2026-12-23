@@ -16,14 +16,14 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 # Runner: git for checkouts, the docker CLI to start job containers through
 # the host's Docker socket. Runs as root because it needs that socket anyway.
-FROM alpine:3.20 AS runner
+FROM alpine:3.25 AS runner
 RUN apk add --no-cache git git-lfs docker-cli docker-cli-buildx ca-certificates
 COPY --from=build /frg /usr/local/bin/frg
 ENV FRG_RUNNER_EXECUTOR=docker FRG_LOG_FORMAT=json
 ENTRYPOINT ["frg", "runner"]
 
 # Server.
-FROM alpine:3.20 AS server
+FROM alpine:3.25 AS server
 RUN apk add --no-cache git git-daemon openssh-client ca-certificates && adduser -D -h /data frg && chmod 700 /data
 COPY --from=build /frg /usr/local/bin/frg
 USER frg

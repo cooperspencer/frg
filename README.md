@@ -265,7 +265,7 @@ Each job runs in one container (state carries over between steps) with the repos
 at `/workspace`. Steps run with `sh -e`. Artifacts are stored under their base name, so names must be
 unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
-`FRG_JOB`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
+`FRG_JOB`, `FRG_JOB_ID`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
 
@@ -293,6 +293,8 @@ A broken pipeline file shows up as an errored run with the parse error.
   variables, masked as `***` in logs. Values can be written and deleted, never read back.
   A listed secret that isn't defined anywhere produces a warning in the job log.
 - **Fork PRs** run the pipeline **without secrets**, and their job token can't push packages.
+- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
+  See [Security notes](#security-notes) for where the key lives.
 
 ### Mirrors
 
@@ -371,9 +373,6 @@ ci approve owner/name N`, or `POST …/runs/N/approve`. Review the change first:
 code on your runners (still without secrets). Every new push to the PR needs a new approval; it
 replaces the run still waiting. Collaborators with write access are trusted and run right away,
 as do pushes to a fork's own pipelines in the fork.
-
-- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
-  See [Security notes](#security-notes) for where the key lives.
 
 ## Jujutsu (jj)
 
@@ -671,10 +670,10 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_ALLOW_REGISTRATION`, `FRG_ANONYMOUS_READ` | `allow_registration`, `anonymous_read` |
 | `FRG_INITIAL_ADMIN_KEYS`, `FRG_INITIAL_ADMIN_NAME` | `initial_admin_keys` (one key per line), `initial_admin_name` |
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
-| `FRG_PACKAGES_ENABLED` | `packages.enabled` |
-| `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB` | `ci.stale_seconds`, `ci.max_artifact_mb` |
+| `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
+| `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
-| `FRG_MIRROR_ALLOW_LOOPBACK` | `mirror.allow_loopback` |
+| `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors use remotes on this machine / on private networks |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
 Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
@@ -791,5 +790,6 @@ service containers for jobs, caches between runs, LFS file locking, LFS in mirro
 make build    # bin/frg for this machine (server and runner are the same binary)
 make dist     # cross-compile into dist/: linux, macOS (amd64/arm64), windows/amd64
 make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executor runner)
+make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```
