@@ -460,30 +460,28 @@ func verifyGPG(sigBlock string, payload []byte, committerEmail string, kr *Keyri
 
 func extractPGPIssuerKeyID(rawSig []byte) (string, error) {
 	pr := packet.NewReader(bytes.NewReader(rawSig))
-	for {
-		p, err := pr.Next()
-		if err != nil {
-			return "", err
-		}
-		sig, ok := p.(*packet.Signature)
-		if !ok {
-			return "", fmt.Errorf("non-signature packet")
-		}
-		if sig.IssuerKeyId != nil {
-			return fmt.Sprintf("%016X", *sig.IssuerKeyId), nil
-		}
-		if len(sig.IssuerFingerprint) >= 8 {
-			// v4 fingerprints end with the 64-bit key ID; v6 begin with it.
-			var b []byte
-			if sig.Version == 6 {
-				b = sig.IssuerFingerprint[:8]
-			} else {
-				b = sig.IssuerFingerprint[len(sig.IssuerFingerprint)-8:]
-			}
-			return strings.ToUpper(hex.EncodeToString(b)), nil
-		}
-		return "", fmt.Errorf("signature missing issuer key ID")
+	p, err := pr.Next()
+	if err != nil {
+		return "", err
 	}
+	sig, ok := p.(*packet.Signature)
+	if !ok {
+		return "", fmt.Errorf("non-signature packet")
+	}
+	if sig.IssuerKeyId != nil {
+		return fmt.Sprintf("%016X", *sig.IssuerKeyId), nil
+	}
+	if len(sig.IssuerFingerprint) >= 8 {
+		// v4 fingerprints end with the 64-bit key ID; v6 begin with it.
+		var b []byte
+		if sig.Version == 6 {
+			b = sig.IssuerFingerprint[:8]
+		} else {
+			b = sig.IssuerFingerprint[len(sig.IssuerFingerprint)-8:]
+		}
+		return strings.ToUpper(hex.EncodeToString(b)), nil
+	}
+	return "", fmt.Errorf("signature missing issuer key ID")
 }
 
 func classifyPGPError(err error) string {

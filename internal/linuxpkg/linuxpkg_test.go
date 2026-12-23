@@ -84,8 +84,8 @@ func BuildTestRPM(t *testing.T, name, ver, rel, arch string) []byte {
 	// 96-byte Lead
 	var lead [96]byte
 	copy(lead[0:4], rpmLeadMagic[:])
-	lead[4] = 3 // major
-	lead[5] = 0 // minor
+	lead[4] = 3                              // major
+	lead[5] = 0                              // minor
 	binary.BigEndian.PutUint16(lead[6:8], 0) // binary rpm
 	copy(lead[10:], name+"-"+ver+"-"+rel)
 	out.Write(lead[:])

@@ -41,20 +41,20 @@ type Forge struct {
 	Broker *ci.Broker
 	Log    zerolog.Logger
 
-	secret      []byte                 // HMAC key for job-scoped clone tokens
-	box         *secretbox.Box         // encrypts CI secrets at rest
+	secret       []byte                 // HMAC key for job-scoped clone tokens
+	box          *secretbox.Box         // encrypts CI secrets at rest
 	pkgMu        sync.RWMutex           // package GC (exclusive) vs. content being added (shared)
 	signingKeyMu sync.Mutex             // serializes per-owner signing key creation/rotation
 	uploadMu     sync.Mutex             // guards uploadLocks
-	uploadLocks map[string]*uploadLock // per-upload UUID serialization
-	sched       scheduleCache          // scheduled pipelines
-	renameMu    sync.Mutex             // user renames move repository directories
-	lfsMu       sync.Mutex             // LFS uploads vs. LFS garbage collection
-	mirrors     mirrorRunner           // mirror sync scheduling
-	hooksOK     bool                   // git can run the hooks in <data>/hooks
-	prSyncMu    sync.Mutex             // pushes update pull request heads in order
-	searchOnce  sync.Once
-	searchSem   chan struct{} // global concurrency cap for git grep
+	uploadLocks  map[string]*uploadLock // per-upload UUID serialization
+	sched        scheduleCache          // scheduled pipelines
+	renameMu     sync.Mutex             // user renames move repository directories
+	lfsMu        sync.Mutex             // LFS uploads vs. LFS garbage collection
+	mirrors      mirrorRunner           // mirror sync scheduling
+	hooksOK      bool                   // git can run the hooks in <data>/hooks
+	prSyncMu     sync.Mutex             // pushes update pull request heads in order
+	searchOnce   sync.Once
+	searchSem    chan struct{} // global concurrency cap for git grep
 }
 
 func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {

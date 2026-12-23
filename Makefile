@@ -1,7 +1,8 @@
-.PHONY: build dist test run vet clean
+.PHONY: build dist test run vet lint clean
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
+STATICCHECK := v0.8.2
 PLATFORMS ?= linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
 # One binary is both the server (`frg serve`) and the runner (`frg runner`).
@@ -23,6 +24,11 @@ test:
 
 vet:
 	go vet ./...
+
+# Formatting, vet and staticcheck; CI runs this too.
+lint: vet
+	@out=$$(gofmt -l cmd internal); [ -z "$$out" ] || { echo "not formatted (run gofmt -w):"; echo "$$out"; exit 1; }
+	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK) ./...
 
 run: build
 	./bin/frg serve

@@ -423,10 +423,12 @@ type SSHKey struct {
 	CreatedAt   time.Time
 }
 
-func (k *SSHKey) AllowsTUI() bool      { return k.Access == "" || k.Access == KeyAccessFull }
-func (k *SSHKey) AllowsCLI() bool      { return k.Access == "" || k.Access == KeyAccessFull }
-func (k *SSHKey) AllowsGitRead() bool  { return true }
-func (k *SSHKey) AllowsGitWrite() bool { return k.Access == "" || k.Access == KeyAccessFull || k.Access == KeyAccessGit }
+func (k *SSHKey) AllowsTUI() bool     { return k.Access == "" || k.Access == KeyAccessFull }
+func (k *SSHKey) AllowsCLI() bool     { return k.Access == "" || k.Access == KeyAccessFull }
+func (k *SSHKey) AllowsGitRead() bool { return true }
+func (k *SSHKey) AllowsGitWrite() bool {
+	return k.Access == "" || k.Access == KeyAccessFull || k.Access == KeyAccessGit
+}
 
 func (s *Store) AddSSHKey(ctx context.Context, userID int64, title, fingerprint, pub string) error {
 	return s.AddSSHKeyWithAccess(ctx, userID, title, fingerprint, pub, KeyAccessFull)

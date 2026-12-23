@@ -47,7 +47,9 @@ func newHighlighter(prof colorprofile.Profile, dark bool, t *Theme) *highlighter
 		return h
 	}
 	h.enabled = true
-	col := func(c themeColor) lipgloss.Style { return lipgloss.NewStyle().Foreground(convertColor(prof, c.resolve(dark))) }
+	col := func(c themeColor) lipgloss.Style {
+		return lipgloss.NewStyle().Foreground(convertColor(prof, c.resolve(dark)))
+	}
 	set := func(s lipgloss.Style, types ...chroma.TokenType) {
 		for _, t := range types {
 			h.styles[t] = synStyle{on: onSeq(s)}

@@ -61,24 +61,24 @@ func (serveCmd) Help() string {
 }
 
 type runnerCmd struct {
-	Server       string `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
-	Token        string `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…)."`
-	Labels       string `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
-	Concurrency  int    `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
-	Workdir      string `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
-	Executor     string `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
-	Docker       string `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
-	Registry     string `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket string `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket (e.g. /var/run/docker.sock) into jobs so they can build images; gives jobs root on this host."`
-	Network      string `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
+	Server       string   `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
+	Token        string   `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…)."`
+	Labels       string   `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
+	Concurrency  int      `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
+	Workdir      string   `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
+	Executor     string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
+	Docker       string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
+	Registry     string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
+	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket (e.g. /var/run/docker.sock) into jobs so they can build images; gives jobs root on this host."`
+	Network      string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
 	Memory       string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
 	CPUs         string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
 	PidsLimit    int      `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
 	CapDrop      []string `env:"FRG_RUNNER_CAP_DROP" placeholder:"CAP" help:"Linux capabilities to drop from job containers (e.g. ALL to disable package installs)."`
 	CapAdd       []string `env:"FRG_RUNNER_CAP_ADD" placeholder:"CAP" help:"Linux capabilities to add to job containers (e.g. CHOWN,SETUID,SETGID)."`
-	Debug        bool   `help:"Debug logging (same as --log-level debug)."`
-	LogFormat    string `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
-	LogLevel     string `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
+	Debug        bool     `help:"Debug logging (same as --log-level debug)."`
+	LogFormat    string   `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
+	LogLevel     string   `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
 }
 
 func (r *runnerCmd) Validate() error {

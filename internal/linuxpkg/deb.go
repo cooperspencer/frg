@@ -228,7 +228,7 @@ func extractDebControl(memberName string, r io.Reader) ([]byte, error) {
 			return nil, fmt.Errorf("read %s: %w", memberName, err)
 		}
 		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
-		if clean == "control" && (hdr.Typeflag == tar.TypeReg || hdr.Typeflag == tar.TypeRegA) {
+		if clean == "control" && hdr.Typeflag == tar.TypeReg {
 			b, err := io.ReadAll(io.LimitReader(tr, maxControlSize+1))
 			if err != nil {
 				return nil, fmt.Errorf("read control: %w", err)

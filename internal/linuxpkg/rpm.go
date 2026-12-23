@@ -538,13 +538,13 @@ type RPMIndexEntry struct {
 
 // RPMRepodata holds the generated YUM/DNF metadata files.
 type RPMRepodata struct {
-	RepomdXML      []byte
-	PrimaryName    string
-	PrimaryGZ      []byte
-	FilelistsName  string
-	FilelistsGZ    []byte
-	OtherName      string
-	OtherGZ        []byte
+	RepomdXML     []byte
+	PrimaryName   string
+	PrimaryGZ     []byte
+	FilelistsName string
+	FilelistsGZ   []byte
+	OtherName     string
+	OtherGZ       []byte
 }
 
 // BuildRPMMetadata generates primary.xml.gz, filelists.xml.gz, other.xml.gz,
@@ -897,7 +897,7 @@ func marshalOtherXML(entries []RPMIndexEntry) ([]byte, error) {
 		m := e.Meta
 		cls := make([]xmlChangelogItem, len(m.Changelogs))
 		for i, c := range m.Changelogs {
-			cls[i] = xmlChangelogItem{Author: c.Author, Date: c.Date, Text: c.Text}
+			cls[i] = xmlChangelogItem(c)
 		}
 		doc.Items = append(doc.Items, xmlOtherEntry{
 			PkgID:      m.SHA256,

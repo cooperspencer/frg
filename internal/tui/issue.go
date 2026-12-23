@@ -17,17 +17,17 @@ import (
 
 // viewPane is a scrollable Pane whose content is regenerated on Load.
 type viewPane struct {
-	st       *Styles
-	title    string // non-empty on multi-tab pages to show a focus header
-	vp       viewport.Model
-	render   func(w int) string
-	onFocus  func(w int) string // optional cheap re-render when focus changes (no I/O)
-	keys     []Key
-	handle   func(k string) (tea.Cmd, bool)
-	w, h     int
-	follow   bool
-	focused  bool
-	loaded   bool
+	st      *Styles
+	title   string // non-empty on multi-tab pages to show a focus header
+	vp      viewport.Model
+	render  func(w int) string
+	onFocus func(w int) string // optional cheap re-render when focus changes (no I/O)
+	keys    []Key
+	handle  func(k string) (tea.Cmd, bool)
+	w, h    int
+	follow  bool
+	focused bool
+	loaded  bool
 }
 
 func newViewPane(st *Styles, title string, render func(int) string) *viewPane {

@@ -59,7 +59,7 @@ const defaultPidsLimit = 512
 // across steps) and runs each step with `docker exec`.
 type dockerExecutor struct {
 	bin, name, image, ws, network string
-	socket                        string // host Docker socket to mount, if any
+	socket                        string   // host Docker socket to mount, if any
 	memory                        string   // --memory limit (e.g. "2g"), optional
 	cpus                          string   // --cpus limit (e.g. "2"), optional
 	pidsLimit                     int      // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
