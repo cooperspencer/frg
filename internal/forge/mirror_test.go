@@ -2,10 +2,12 @@ package forge
 
 import (
 	"context"
+	"database/sql"
 	"net"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/store"
@@ -275,5 +277,31 @@ func TestDialMirrorBlocksDNSRebindingAndWrongTarget(t *testing.T) {
 	}
 	if _, err := f.dialMirror(ctx, rem.Host, "443", "tcp", "rebind.example:8443"); err == nil || !strings.Contains(err.Error(), "unexpected port") {
 		t.Errorf("dialMirror did not block unexpected port: %v", err)
+	}
+}
+
+// TestCreateMirrorSaveFails: a mirror whose settings can't be saved is an
+// error and leaves no repository behind.
+func TestCreateMirrorSaveFails(t *testing.T) {
+	f := newTestMirrorForge(t)
+	f.Cfg.Mirror.AllowLoopback = true
+	ctx := context.Background()
+	u, err := f.Store.CreateUser(ctx, "admin", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath(f.Cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TRIGGER broken BEFORE UPDATE ON mirrors BEGIN SELECT RAISE(ABORT, 'disk full'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreatePullMirror(ctx, u, "admin", "copy", "", true, MirrorOptions{URL: "http://127.0.0.1:1/a/b.git", Interval: time.Hour}); err == nil {
+		t.Error("no error although the mirror's settings weren't saved")
+	}
+	if _, err := f.Store.RepoByName(ctx, "admin", "copy"); err == nil {
+		t.Error("the repository was kept")
 	}
 }

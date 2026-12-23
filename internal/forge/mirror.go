@@ -353,9 +353,11 @@ func (f *Forge) CreatePullMirror(ctx context.Context, actor *store.User, owner, 
 		f.DeleteRepo(ctx, actor, r)
 		return nil, err
 	}
-	if err := f.fillMirror(ctx, m, o); err == nil {
+	err = f.fillMirror(ctx, m, o)
+	if err == nil {
 		err = f.Store.UpdateMirror(ctx, m)
-	} else {
+	}
+	if err != nil {
 		f.DeleteRepo(ctx, actor, r)
 		return nil, err
 	}
