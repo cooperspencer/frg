@@ -26,7 +26,7 @@ func pickForm(ctx *Ctx, r *store.Repo, title, branch string, run func(forge.Reve
 
 func changeForm(ctx *Ctx, r *store.Repo, title, branch, hint, placeholder string, run func(forge.RevertOptions) (*forge.RevertResult, error), done string) Page {
 	how := applyDirect
-	if rule, ok := ctx.F.BranchRule(ctx.Ctx, r, branch); ok && rule.Push == protect.PushNone {
+	if rule, ok, _ := ctx.F.BranchRule(ctx.Ctx, r, branch); ok && rule.Push == protect.PushNone {
 		how = applyPR // changes to this branch must go through pull requests
 	}
 	return NewForm(ctx, title, []*Field{

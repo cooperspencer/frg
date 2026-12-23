@@ -169,6 +169,18 @@ func (r *Runner) Run(ctx context.Context) error {
 // ---------------------------------------------------------------- protocol
 
 func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, contentType string, out any) (int, error) {
+	return r.doWith(r.http, ctx, method, path, body, contentType, out)
+}
+
+// uploadArtifact sends one artifact. Uploads may be large: the job's own
+// timeout limits them, not the short one for other requests.
+func (r *Runner) uploadArtifact(ctx context.Context, jobID int64, name string, body io.Reader) error {
+	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", jobID, urlQueryEscape(name))
+	_, err := r.doWith(&http.Client{Transport: r.http.Transport}, ctx, "POST", path, body, "application/octet-stream", nil)
+	return err
+}
+
+func (r *Runner) doWith(client *http.Client, ctx context.Context, method, path string, body io.Reader, contentType string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, r.cfg.Server+path, body)
 	if err != nil {
 		return 0, err
@@ -177,7 +189,7 @@ func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, co
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := r.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -668,7 +680,12 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		if !fixed {
 			ex.Fix(ctx) // make container-created files readable
 		}
-		r.uploadArtifacts(ctx, p, ws, out)
+		if !r.uploadArtifacts(ctx, p, ws, out) && ctx.Err() == nil {
+			out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
+			if status == "success" {
+				status, exit = "failure", 1
+			}
+		}
 	}
 	return status, exit
 }
@@ -764,12 +781,14 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 // uploadArtifacts globs patterns relative to the workspace. Directories are
 // streamed as .tar.gz archives. All filesystem access is confined to ws via
 // os.Root so symlinks created inside the job container can never read host
-// files or traverse directories outside the workspace.
-func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws string, out io.Writer) {
+// files or traverse directories outside the workspace. It reports whether
+// everything that was found arrived; patterns without a match are fine.
+func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws string, out io.Writer) (ok bool) {
+	ok = true
 	root, err := os.OpenRoot(ws)
 	if err != nil {
 		fmt.Fprintf(out, "%scannot open workspace: %v%s\n", cRed, err, cReset)
-		return
+		return false
 	}
 	defer root.Close()
 	fsys := root.FS()
@@ -794,16 +813,21 @@ func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws strin
 				continue
 			}
 			seen[rel] = true
-			r.uploadOneArtifact(ctx, p, root, rel, out)
+			if !r.uploadOneArtifact(ctx, p, root, rel, out) {
+				ok = false
+			}
 		}
 	}
+	return ok
 }
 
-func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *os.Root, rel string, out io.Writer) {
+// uploadOneArtifact reports false if the upload failed, true also for files
+// that are skipped on purpose.
+func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *os.Root, rel string, out io.Writer) bool {
 	fi, err := root.Stat(rel)
 	if err != nil {
 		fmt.Fprintf(out, "%sskipping %s: %v%s\n", cYellow, rel, err, cReset)
-		return
+		return true
 	}
 	name := stdpath.Base(rel)
 	if name == "" || name == "." || name == "/" {
@@ -811,7 +835,6 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 	}
 	if fi.IsDir() {
 		name += ".tar.gz"
-		reqPath := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", p.JobID, urlQueryEscape(name))
 		pr, pw := io.Pipe()
 		var wg sync.WaitGroup
 		wg.Add(1)
@@ -819,36 +842,36 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 			defer wg.Done()
 			pw.CloseWithError(tarDir(pw, root, rel))
 		}()
-		_, err := r.do(ctx, "POST", reqPath, pr, "application/octet-stream", nil)
+		err := r.uploadArtifact(ctx, p.JobID, name, pr)
 		pr.Close()
 		wg.Wait()
 		if err != nil {
 			fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
-			return
+			return false
 		}
 		fmt.Fprintf(out, "uploaded %s\n", name)
-		return
+		return true
 	}
 	if !fi.Mode().IsRegular() {
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
-		return
+		return true
 	}
 	f, err := root.Open(rel)
 	if err != nil {
 		fmt.Fprintf(out, "%scannot read %s: %v%s\n", cRed, name, err, cReset)
-		return
+		return false
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
-		return
+		return true
 	}
-	reqPath := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", p.JobID, urlQueryEscape(name))
-	if _, err := r.do(ctx, "POST", reqPath, f, "application/octet-stream", nil); err != nil {
+	if err := r.uploadArtifact(ctx, p.JobID, name, f); err != nil {
 		fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
-		return
+		return false
 	}
 	fmt.Fprintf(out, "uploaded %s\n", name)
+	return true
 }
 
 func tarEntryName(base, p string) string {

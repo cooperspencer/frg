@@ -262,7 +262,8 @@ jobs:
 ```
 
 Each job runs in one container (state carries over between steps) with the repository checked out
-at `/workspace`. Steps run with `sh -e`. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
+at `/workspace`. Steps run with `sh -e`. Artifacts are stored under their base name, so names must be
+unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
 `FRG_JOB`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix

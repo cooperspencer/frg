@@ -171,7 +171,10 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	if err != nil {
 		return nil, err
 	}
-	rules, _ := f.Store.Protections(ctx, r.ID)
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return nil, err
+	}
 	access := f.protectAccess(ctx, actor, r)
 	res := &RevertResult{SHA: sha, Branch: branch}
 

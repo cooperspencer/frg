@@ -54,7 +54,10 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err != nil {
 		return err
 	}
-	rules, _ := f.Store.Protections(ctx, r.ID)
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return err
+	}
 	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: protect.ZeroSHA, New: sha, Ref: full}, nil); err != nil {
 		return err
 	}

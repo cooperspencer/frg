@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -51,13 +52,25 @@ func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *stor
 	return nil
 }
 
-// BranchRule is the effective protection of a branch, if any.
-func (f *Forge) BranchRule(ctx context.Context, r *store.Repo, branch string) (protect.Rule, bool) {
+// rules are r's protection rules, for enforcing them: whatever they protect
+// must be refused if they can't be read.
+func (f *Forge) rules(ctx context.Context, r *store.Repo) ([]protect.Rule, error) {
 	rules, err := f.Store.Protections(ctx, r.ID)
 	if err != nil {
-		return protect.Rule{}, false
+		f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("reading branch protection rules")
+		return nil, errors.New("the branch protection rules can't be read; try again later")
 	}
-	return protect.Effective(rules, branch)
+	return rules, nil
+}
+
+// BranchRule is the effective protection of a branch, if any.
+func (f *Forge) BranchRule(ctx context.Context, r *store.Repo, branch string) (rule protect.Rule, ok bool, err error) {
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return rule, false, err
+	}
+	rule, ok = protect.Effective(rules, branch)
+	return rule, ok, nil
 }
 
 func (f *Forge) protectAccess(ctx context.Context, actor *store.User, r *store.Repo) string {
@@ -69,10 +82,10 @@ func (f *Forge) protectAccess(ctx context.Context, actor *store.User, r *store.R
 
 // PushHook returns the git config and environment that make a push to r
 // enforce its rules; both are empty for repositories without rules.
-func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) (config, env []string) {
-	rules, err := f.Store.Protections(ctx, r.ID)
+func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) (config, env []string, err error) {
+	rules, err := f.rules(ctx, r)
 	if err != nil || len(rules) == 0 {
-		return nil, nil
+		return nil, nil, err
 	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
 	env = protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
@@ -82,7 +95,7 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 			break
 		}
 	}
-	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env
+	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env, nil
 }
 
 // DeleteBranch deletes a branch unless it is the default or protected.
@@ -96,7 +109,10 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if r.Mirror {
 		return f.ReadOnlyError(ctx, r)
 	}
-	rules, _ := f.Store.Protections(ctx, r.ID)
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return err
+	}
 	ref := "refs/heads/" + name
 	g := f.Git(r)
 	old, err := g.ResolveRef(ctx, ref)
@@ -120,7 +136,10 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 	if i.PR == nil {
 		return nil
 	}
-	rule, ok := f.BranchRule(ctx, r, i.PR.BaseBranch)
+	rule, ok, err := f.BranchRule(ctx, r, i.PR.BaseBranch)
+	if err != nil {
+		return []string{err.Error()}
+	}
 	if !ok {
 		return nil
 	}

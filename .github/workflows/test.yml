@@ -2,7 +2,12 @@ name: test
 
 on:
   push:
+    branches: ["**"] # tags are tested by the workflows that publish them
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   test:

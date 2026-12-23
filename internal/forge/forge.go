@@ -125,11 +125,18 @@ func (f *Forge) reserveJobIDs(ctx context.Context) error {
 
 func (f *Forge) Close() error { return f.Store.Close() }
 
+// loadSecret reads the server's key, creating it on the first start only: a
+// new key in place of an unreadable one would make all CI secrets, mirror
+// credentials and signing keys encrypted with it unusable.
 func loadSecret(path string) ([]byte, error) {
-	if b, err := os.ReadFile(path); err == nil && len(b) >= 32 {
-		return b, nil
+	b, err := os.ReadFile(path)
+	if err == nil && len(b) < 32 {
+		return nil, fmt.Errorf("%s is damaged: it has %d bytes instead of at least 32. Restore it from a backup; deleting it creates a new key, but values encrypted with the old one are lost", path, len(b))
 	}
-	b := make([]byte, 32)
+	if !errors.Is(err, os.ErrNotExist) {
+		return b, err
+	}
+	b = make([]byte, 32)
 	rand.Read(b)
 	return b, os.WriteFile(path, b, 0o600)
 }
@@ -950,7 +957,10 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 	if err != nil {
 		return st, err
 	}
-	st.Commits, _ = g.CommitsBetween(ctx, mb, headSHA)
+	// errors here must not look like "all signed" or "no changes requested"
+	if st.Commits, err = g.CommitsBetween(ctx, mb, headSHA); err != nil {
+		return st, err
+	}
 	f.VerifyCommits(ctx, st.Commits)
 	st.Files, _ = g.Diff(ctx, mb, headSHA)
 	if i.State == "open" {
@@ -958,7 +968,10 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		st.Conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
 		st.Mergeable = err == nil
 	}
-	comments, _ := f.Store.Comments(ctx, i.ID)
+	comments, err := f.Store.Comments(ctx, i.ID)
+	if err != nil {
+		return st, err
+	}
 	latest := map[string]string{}
 	seenAuthor := map[string]bool{}
 	var order []string
@@ -1031,7 +1044,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	}
 	st, err := f.PRStatus(ctx, r, i)
 	if err != nil {
-		if _, protected := f.BranchRule(ctx, r, i.PR.BaseBranch); protected {
+		if _, protected, rerr := f.BranchRule(ctx, r, i.PR.BaseBranch); protected || rerr != nil {
 			return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, err)
 		}
 	} else if b := f.MergeBlockers(ctx, actor, r, i, st); len(b) > 0 {

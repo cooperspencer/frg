@@ -267,3 +267,18 @@ func TestPullRequestPaths(t *testing.T) {
 		t.Errorf("moving a file out of src/ started %d runs", n)
 	}
 }
+
+// TestArtifactFailureFailsJob: a job whose artifacts didn't all arrive isn't
+// shown as successful (here: two files of the same name).
+func TestArtifactFailureFailsJob(t *testing.T) {
+	e := setup(t)
+	defer e.startRunner(t, "shell")()
+	r, work, url := pushRepo(t, e)
+	pushFiles(t, work, url, "x", map[string]string{".frg.yml": "on: {push: {branches: [x]}}\njobs: {t: {image: a, steps: ['mkdir a b; echo 1 > a/f; echo 2 > b/f'], artifacts: ['*/f']}}\n"})
+	run := lastRun(t, e, r, "refs/heads/x")
+	e.waitRun("admin/app", run.Number, store.StatusFailure)
+	jobs, _ := e.f.Store.Jobs(context.Background(), run.ID)
+	if b, _ := e.f.Logs.Read(jobs[0].ID); !strings.Contains(string(b), "already exists") {
+		t.Errorf("the log doesn't say why:\n%s", b)
+	}
+}

@@ -32,11 +32,13 @@ type Push struct {
 // wiki. The caller runs git with Config and Env, then calls Updates.
 func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, g *gitx.Repo, wiki bool) (*Push, error) {
 	p := &Push{g: g, Config: []string{"core.hooksPath=" + f.Cfg.Path("hooks")}}
+	var err error
 	if !wiki {
-		_, p.Env = f.PushHook(ctx, actor, r) // branch protection
+		if _, p.Env, err = f.PushHook(ctx, actor, r); err != nil { // branch protection
+			return nil, err
+		}
 	}
 	if !f.hooksOK {
-		var err error
 		if p.before, err = g.RefMap(ctx); err != nil {
 			return nil, err
 		}
