@@ -526,4 +526,32 @@ CREATE INDEX pkg_linux_files_pkg ON pkg_linux_files(package_id);
 	`
 ALTER TABLE ssh_keys ADD COLUMN access TEXT NOT NULL DEFAULT 'full';
 `,
+
+	// 18: job ids are never used twice: job tokens, logs and artifacts are bound
+	// to them, and must not pass to a new job when a repository is deleted.
+	`
+CREATE TABLE jobs_new (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	run_id      INTEGER NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+	key         TEXT NOT NULL,
+	name        TEXT NOT NULL,
+	spec        TEXT NOT NULL,
+	needs       TEXT NOT NULL DEFAULT '',
+	labels      TEXT NOT NULL DEFAULT '',
+	status      TEXT NOT NULL,
+	runner_id   INTEGER REFERENCES runners(id) ON DELETE SET NULL,
+	exit_code   INTEGER NOT NULL DEFAULT 0,
+	cancel_req  INTEGER NOT NULL DEFAULT 0,
+	attempt     INTEGER NOT NULL DEFAULT 1,
+	heartbeat   INTEGER NOT NULL DEFAULT 0,
+	started_at  INTEGER NOT NULL DEFAULT 0,
+	finished_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO jobs_new(id, run_id, key, name, spec, needs, labels, status, runner_id, exit_code, cancel_req, attempt, heartbeat, started_at, finished_at)
+	SELECT id, run_id, key, name, spec, needs, labels, status, runner_id, exit_code, cancel_req, attempt, heartbeat, started_at, finished_at FROM jobs;
+DROP TABLE jobs;
+ALTER TABLE jobs_new RENAME TO jobs;
+CREATE INDEX jobs_run ON jobs(run_id);
+CREATE INDEX jobs_status ON jobs(status);
+`,
 }

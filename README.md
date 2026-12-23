@@ -215,6 +215,7 @@ on:                    # omit `on` to run on every push, PR and manual trigger
     paths: ["src/**", "go.mod"]   # optional
   pull_request:
     branches: [main]              # matches the PR's target branch
+    paths: ["src/**"]             # optional; compares the whole PR with its target branch
   manual: true                    # allow `t` in the TUI / `ci trigger`
   schedule:                       # on the default branch, at cron times
     - cron: "0 18 * * *"          # minute hour day month weekday; @daily, @hourly … work too
@@ -261,11 +262,16 @@ jobs:
 ```
 
 Each job runs in one container (state carries over between steps) with the repository checked out
-at `/workspace`. Steps run with `sh -e`. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
+at `/workspace`. Steps run with `sh -e`. Artifacts are stored under their base name, so names must be
+unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
-`FRG_JOB`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
+`FRG_JOB`, `FRG_JOB_ID`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
+
+Logs and artifacts are kept until their repository is deleted, unless you set `ci.keep_log_days` /
+`ci.keep_artifact_days`. The runs themselves stay in the list, and rerunning one brings both back.
+To keep a build for good, publish it as a [package](#packages).
 
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
@@ -291,6 +297,8 @@ A broken pipeline file shows up as an errored run with the parse error.
   variables, masked as `***` in logs. Values can be written and deleted, never read back.
   A listed secret that isn't defined anywhere produces a warning in the job log.
 - **Fork PRs** run the pipeline **without secrets**, and their job token can't push packages.
+- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
+  See [Security notes](#security-notes) for where the key lives.
 
 ### Mirrors
 
@@ -325,7 +333,7 @@ name or a pattern (`release/*`) and decides:
 |---|---|---|
 | Direct pushes | everyone with write access | or *admins only*, or *nobody* (changes only through pull requests) |
 | Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count |
-| Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all) |
+| Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all). One skipped by its `paths` filter counts as not passed |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
 | Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |
 | Force pushes | not allowed | rewriting the branch's history |
@@ -341,8 +349,7 @@ remote: frg:   push to another branch and open a pull request: ssh host pr creat
 ```
 
 Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
-still missing. Protected branches have a 🔒 in the Branches tab. Repositories without rules are pushed
-to without any hook. If several rules match a branch, the strictest setting of each wins.
+still missing. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
 
 ### Commit signature verification (GPG & SSH)
 
@@ -370,9 +377,6 @@ ci approve owner/name N`, or `POST …/runs/N/approve`. Review the change first:
 code on your runners (still without secrets). Every new push to the PR needs a new approval; it
 replaces the run still waiting. Collaborators with write access are trusted and run right away,
 as do pushes to a fork's own pipelines in the fork.
-
-- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
-  See [Security notes](#security-notes) for where the key lives.
 
 ## Jujutsu (jj)
 
@@ -644,8 +648,9 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
   pull-based agents: they claim a job, clone with a short-lived job-scoped token, run the steps,
   stream logs, heartbeat (which is also how cancellation reaches them), upload artifacts, report.
 - **Git** is handled by the real `git` binary (`upload-pack`, `receive-pack`, `http-backend`,
-  `merge-tree`), so repositories are byte-for-byte standard. Refs are diffed around each push to
-  record activity, update PRs and trigger pipelines — no hook scripts to install.
+  `merge-tree`), so repositories are byte-for-byte standard. A post-receive
+  hook that frg sets up itself (in `data/hooks`) reports which refs a push changed, to record
+  activity, update PRs and trigger pipelines.
   PR heads are mirrored to `refs/pull/N/head`, which clients cannot push to.
 - **Permissions**: site admin › owner / org owner › collaborator role (read, write, admin) ›
   org member (write) › public read. Private repositories are invisible to people without access.
@@ -669,13 +674,15 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_ALLOW_REGISTRATION`, `FRG_ANONYMOUS_READ` | `allow_registration`, `anonymous_read` |
 | `FRG_INITIAL_ADMIN_KEYS`, `FRG_INITIAL_ADMIN_NAME` | `initial_admin_keys` (one key per line), `initial_admin_name` |
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
-| `FRG_PACKAGES_ENABLED` | `packages.enabled` |
-| `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB` | `ci.stale_seconds`, `ci.max_artifact_mb` |
+| `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
+| `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
+| `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `0`: never) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
-| `FRG_MIRROR_ALLOW_LOOPBACK` | `mirror.allow_loopback` |
+| `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors use remotes on this machine / on private networks |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
-Invalid values (`FRG_ANONYMOUS_READ=nope`) stop startup with an error instead of being ignored.
+Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
+stop startup with an error instead of being ignored.
 The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER_TOKEN`,
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
 `FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
@@ -788,5 +795,6 @@ service containers for jobs, caches between runs, LFS file locking, LFS in mirro
 make build    # bin/frg for this machine (server and runner are the same binary)
 make dist     # cross-compile into dist/: linux, macOS (amd64/arm64), windows/amd64
 make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executor runner)
+make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```

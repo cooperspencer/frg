@@ -264,25 +264,27 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		}
 		g = gitx.Open(path)
 	}
-	var before map[string]string
-	if service == "git-receive-pack" {
-		before, _ = g.RefMap(ctx)
-	}
 	args := []string{}
 	var hookEnv []string
+	var pu *forge.Push
+	gitCtx := context.Context(ctx)
 	if service == "git-receive-pack" {
+		if pu, err = s.F.BeginPush(ctx, u, r, g, isWiki); err != nil {
+			return fail("%v", err)
+		}
 		// refs/pull/* are managed by forge; refuse client updates to them.
 		args = append(args, "-c", "receive.hideRefs=refs/pull")
-		if !isWiki {
-			cfg, env := s.F.PushHook(ctx, u, r) // branch protection
-			for _, kv := range cfg {
-				args = append(args, "-c", kv)
-			}
-			hookEnv = env
+		for _, kv := range pu.Config {
+			args = append(args, "-c", kv)
 		}
+		hookEnv = pu.Env
+		// Some clients hang up as soon as they have the result, which is
+		// before the post-receive hook runs: don't kill git then. It ends by
+		// itself when a client disconnects halfway through a push.
+		gitCtx = context.WithoutCancel(ctx)
 	}
 	args = append(args, strings.TrimPrefix(service, "git-"), path)
-	c := exec.CommandContext(ctx, "git", args...)
+	c := exec.CommandContext(gitCtx, "git", args...)
 	c.Stdin, c.Stdout, c.Stderr = sess, sess, stderr
 	c.Env = append(append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0"), hookEnv...)
 	for _, e := range sess.Environ() {
@@ -291,9 +293,11 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		}
 	}
 	err = c.Run()
-	if service == "git-receive-pack" {
-		after, _ := g.RefMap(context.Background())
-		ups := forge.DiffRefs(before, after)
+	if pu != nil {
+		ups, uerr := pu.Updates()
+		if uerr != nil {
+			s.F.Log.Error().Err(uerr).Str("repo", r.FullName()).Msg("reading what a push changed")
+		}
 		if len(ups) > 0 && isWiki {
 			s.F.WikiPostPush(context.Background(), u, r)
 		} else if len(ups) > 0 {

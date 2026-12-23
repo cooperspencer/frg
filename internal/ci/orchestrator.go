@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -19,7 +20,9 @@ type Orchestrator struct {
 	Logs     *LogStore
 	Broker   *Broker
 	RepoPath func(*store.Repo) string
-	Log      zerolog.Logger
+	// ArtifactDir is where a job's artifacts are stored.
+	ArtifactDir func(jobID int64) string
+	Log         zerolog.Logger
 
 	// StaleAfter is how long a running job may go without a heartbeat before
 	// it is failed (runner crashed or lost connectivity).
@@ -314,6 +317,14 @@ func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 	return o.Advance(ctx, runID)
 }
 
+// RemoveJobFiles deletes a job's log and artifacts from disk.
+func (o *Orchestrator) RemoveJobFiles(jobID int64) {
+	o.Logs.Reset(jobID)
+	if err := os.RemoveAll(o.ArtifactDir(jobID)); err != nil {
+		o.Log.Error().Err(err).Int64("job", jobID).Msg("removing artifacts")
+	}
+}
+
 // Rerun re-queues jobs of a finished run. failedOnly re-runs only failed jobs
 // and their (skipped) dependents.
 func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) error {
@@ -330,7 +341,7 @@ func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) 
 	}
 	for _, j := range jobs {
 		if !failedOnly || (j.Status != store.StatusSuccess) {
-			o.Logs.Reset(j.ID)
+			o.RemoveJobFiles(j.ID)
 		}
 	}
 	if err := o.Store.ResetJobsForRetry(ctx, runID, failedOnly); err != nil {

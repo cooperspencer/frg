@@ -530,6 +530,25 @@ func (r *Repo) Diff(ctx context.Context, from, to string) ([]FileDiff, error) {
 	return ParsePatch(string(out)), nil
 }
 
+// ChangedFiles lists the paths that differ between two revisions; a renamed
+// file counts with both its old and its new path.
+func (r *Repo) ChangedFiles(ctx context.Context, from, to string) ([]string, error) {
+	if err := safe(from, to); err != nil {
+		return nil, err
+	}
+	out, err := r.run(ctx, nil, "diff", "--name-only", "--no-renames", "--no-ext-diff", "-z", "--end-of-options", from, to, "--")
+	if err != nil {
+		return nil, err
+	}
+	var files []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files = append(files, f)
+		}
+	}
+	return files, nil
+}
+
 // ParsePatch splits unified diff output into files.
 func ParsePatch(p string) []FileDiff {
 	var files []FileDiff
@@ -627,24 +646,25 @@ type Signature struct{ Name, Email string }
 
 // Merge creates a merge commit of head into baseBranch and advances the branch.
 // method: "merge" (always a merge commit), "squash", or "ff" (fast-forward only).
-func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message string, sig Signature) (string, error) {
+// It returns the branch's new commit and the one it replaced.
+func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message string, sig Signature) (sha, base string, err error) {
 	if err := safe(baseBranch, head); err != nil {
-		return "", err
+		return "", "", err
 	}
 	ref := "refs/heads/" + baseBranch
-	base, err := r.ResolveRef(ctx, ref)
+	base, err = r.ResolveRef(ctx, ref)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if method == "ff" {
 		if !r.IsAncestor(ctx, base, head) {
-			return "", fmt.Errorf("cannot fast-forward: %s has diverged", baseBranch)
+			return "", "", fmt.Errorf("cannot fast-forward: %s has diverged", baseBranch)
 		}
-		return head, r.UpdateRef(ctx, ref, head, base)
+		return head, base, r.UpdateRef(ctx, ref, head, base)
 	}
 	tree, _, err := r.mergeTree(ctx, base, head)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	args := []string{"commit-tree", tree, "-p", base}
 	if method != "squash" {
@@ -657,10 +677,10 @@ func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message stri
 		"GIT_COMMITTER_NAME="+sig.Name, "GIT_COMMITTER_EMAIL="+sig.Email)
 	out, err := c.Output()
 	if err != nil {
-		return "", fmt.Errorf("git commit-tree: %w", err)
+		return "", "", fmt.Errorf("git commit-tree: %w", err)
 	}
-	sha := strings.TrimSpace(string(out))
-	return sha, r.UpdateRef(ctx, ref, sha, base)
+	sha = strings.TrimSpace(string(out))
+	return sha, base, r.UpdateRef(ctx, ref, sha, base)
 }
 
 // CheckRefName validates a full ref name ("refs/heads/x") with git's rules.

@@ -168,13 +168,11 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 				return toastErr(fmt.Errorf("you need write access to delete")), true
 			}
 			it := row.Data.(pkgItem)
-			file, what := it.file, it.version
+			file, what := it.file, it.version+"/"+it.file
 			if p.Type == store.PkgContainer {
 				file, what = "", "tag "+it.version
 			} else if k == "D" {
 				file, what = "", "version "+it.version+" (all files)"
-			} else {
-				what = it.version + "/" + it.file
 			}
 			return push(NewConfirm(ctx, "Delete "+what+" of "+p.FullName()+"?", func() tea.Cmd {
 				return do(func() error { return f.DeletePackageVersion(c, ctx.pkgActor(), owner, p, it.version, file) }, "deleted", refreshCmd)

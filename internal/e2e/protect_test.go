@@ -194,8 +194,8 @@ func TestBranchProtection(t *testing.T) {
 	// --- removing the rules makes the repository hook-free again
 	f.RemoveProtection(ctx, e.admin, r, "main")
 	f.RemoveProtection(ctx, e.admin, r, "release/*")
-	if cfg, env := f.PushHook(ctx, e.admin, r); cfg != nil || env != nil {
-		t.Errorf("hook without rules: %v %v", cfg, env)
+	if cfg, env, err := f.PushHook(ctx, e.admin, r); cfg != nil || env != nil || err != nil {
+		t.Errorf("hook without rules: %v %v %v", cfg, env, err)
 	}
 	if out, err := push(writer, ":release/1"); err != nil {
 		t.Errorf("delete after unprotecting: %v\n%s", err, out)

@@ -159,7 +159,11 @@ func (p *RunPage) renderLog() {
 		case j.Status == store.StatusSkipped:
 			raw = p.ctx.St.Faint.Render("Skipped because a dependency did not succeed.")
 		default:
-			raw = p.ctx.St.Faint.Render("No output.")
+			raw = "No output."
+			if note := p.ctx.F.ExpiredNote(p.run, "log"); note != "" {
+				raw = note
+			}
+			raw = p.ctx.St.Faint.Render(raw)
 		}
 	}
 	p.log.SetContent(renderTerminal(raw, p.log.Width(), p.ctx.St))
@@ -349,7 +353,10 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 func (p *RunPage) artifactsPage() Page {
 	st := p.ctx.St
 	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "URL", Flex: 2})}
-	t.List.Empty = "This run produced no artifacts."
+	t.List.Empty = "This run has no artifacts."
+	if note := p.ctx.F.ExpiredNote(p.run, "artifact"); note != "" {
+		t.List.Empty += " If it had any: " + note
+	}
 	t.Load = func() []Row {
 		as, _ := p.ctx.F.Store.RunArtifacts(p.ctx.Ctx, p.run.ID)
 		var rows []Row

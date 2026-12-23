@@ -17,17 +17,17 @@ import (
 
 // viewPane is a scrollable Pane whose content is regenerated on Load.
 type viewPane struct {
-	st       *Styles
-	title    string // non-empty on multi-tab pages to show a focus header
-	vp       viewport.Model
-	render   func(w int) string
-	onFocus  func(w int) string // optional cheap re-render when focus changes (no I/O)
-	keys     []Key
-	handle   func(k string) (tea.Cmd, bool)
-	w, h     int
-	follow   bool
-	focused  bool
-	loaded   bool
+	st      *Styles
+	title   string // non-empty on multi-tab pages to show a focus header
+	vp      viewport.Model
+	render  func(w int) string
+	onFocus func(w int) string // optional cheap re-render when focus changes (no I/O)
+	keys    []Key
+	handle  func(k string) (tea.Cmd, bool)
+	w, h    int
+	follow  bool
+	focused bool
+	loaded  bool
 }
 
 func newViewPane(st *Styles, title string, render func(int) string) *viewPane {
@@ -265,7 +265,7 @@ func (s *issueState) reload() {
 		s.prs, _ = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
 		s.revs, _ = s.ctx.F.Store.PRRevisions(s.ctx.Ctx, s.issue.ID)
 		s.below, s.above = s.ctx.F.PRStack(s.ctx.Ctx, s.repo, s.issue)
-		s.rule, s.hasRule = s.ctx.F.BranchRule(s.ctx.Ctx, s.repo, s.issue.PR.BaseBranch)
+		s.rule, s.hasRule, _ = s.ctx.F.BranchRule(s.ctx.Ctx, s.repo, s.issue.PR.BaseBranch)
 		if s.hasRule && s.issue.State == "open" && s.prs != nil {
 			s.blockers = s.ctx.F.MergeBlockers(s.ctx.Ctx, s.ctx.User, s.repo, s.issue, s.prs)
 		} else {

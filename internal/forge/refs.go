@@ -54,17 +54,18 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err != nil {
 		return err
 	}
-	rules, _ := f.Store.Protections(ctx, r.ID)
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return err
+	}
 	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: protect.ZeroSHA, New: sha, Ref: full}, nil); err != nil {
 		return err
 	}
 	g := f.Git(r)
-	before, _ := g.RefMap(ctx)
 	if err := g.UpdateRef(ctx, full, sha, gitx.ZeroSHA); err != nil {
 		return errors.New(name + " already exists")
 	}
-	after, _ := g.RefMap(ctx)
-	f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+	f.RefChanged(ctx, actor, r, full, gitx.ZeroSHA, sha)
 	return nil
 }
 
@@ -79,12 +80,9 @@ func (f *Forge) CreateTag(ctx context.Context, actor *store.User, r *store.Repo,
 	if err != nil {
 		return err
 	}
-	g := f.Git(r)
-	before, _ := g.RefMap(ctx)
-	if err := g.CreateTag(ctx, name, sha, strings.TrimSpace(message), actor.Name); err != nil {
+	if err := f.Git(r).CreateTag(ctx, name, sha, strings.TrimSpace(message), actor.Name); err != nil {
 		return err
 	}
-	after, _ := g.RefMap(ctx)
-	f.PostReceive(ctx, actor, r, DiffRefs(before, after))
+	f.tagCreated(ctx, actor, r, name)
 	return nil
 }

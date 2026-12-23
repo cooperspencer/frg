@@ -484,7 +484,6 @@ func (p *TabPage) View() string {
 	if sw == 0 {
 		if p.tabLine() {
 			b.WriteString(p.t.View(st, p.w) + "\n" + st.Faint.Render(strings.Repeat("─", p.w)) + "\n")
-			h -= 2
 		}
 		b.WriteString(p.content(cw))
 		return b.String()

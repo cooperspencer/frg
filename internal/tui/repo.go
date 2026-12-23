@@ -578,12 +578,10 @@ func (s *repoState) refKey(k string, ref gitx.Ref) (tea.Cmd, bool) {
 				if !ref.IsTag {
 					return f.DeleteBranch(c, s.ctx.User, s.repo, ref.Name) // checks protection
 				}
-				before, _ := s.git.RefMap(c)
 				if err := s.git.DeleteRef(c, ref.Full); err != nil {
 					return err
 				}
-				after, _ := s.git.RefMap(c)
-				f.PostReceive(c, s.ctx.User, s.repo, diffRefs(before, after))
+				f.RefChanged(c, s.ctx.User, s.repo, ref.Full, ref.SHA, gitx.ZeroSHA)
 				return nil
 			}, "deleted "+ref.Name, refreshCmd)
 		})), true

@@ -525,8 +525,8 @@ func (f *Forge) DebianDistMetadata(ctx context.Context, actor PkgActor, owner *s
 
 // RPMGroupData holds generated repodata and its detached PGP signature.
 type RPMGroupData struct {
-	Repodata    *linuxpkg.RPMRepodata
-	RepomdASC   []byte
+	Repodata  *linuxpkg.RPMRepodata
+	RepomdASC []byte
 }
 
 // RPMGroupMetadata builds YUM/DNF repodata for owner's RPM group, filtered to

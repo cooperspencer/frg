@@ -22,9 +22,9 @@ func TestPublishPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := map[string]string{
-		"nib_0.1.0_amd64.deb":          "deb-bytes",
-		"nib-0.1.0-1.x86_64.rpm":       "rpm-bytes",
-		"nib-0.1.0-r0.apk":             "apk-bytes",
+		"nib_0.1.0_amd64.deb":           "deb-bytes",
+		"nib-0.1.0-1.x86_64.rpm":        "rpm-bytes",
+		"nib-0.1.0-r0.apk":              "apk-bytes",
 		"nib-0.1.0-linux-x86_64.tar.gz": "tar-bytes",
 	}
 	for name, content := range files {

@@ -13,8 +13,6 @@ import (
 
 var forgeForbidden = forge.ErrForbidden
 
-func diffRefs(a, b map[string]string) []forge.RefUpdate { return forge.DiffRefs(a, b) }
-
 type settingItem struct {
 	kind string // collab | secret
 	name string

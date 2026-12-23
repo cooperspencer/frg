@@ -169,6 +169,18 @@ func (r *Runner) Run(ctx context.Context) error {
 // ---------------------------------------------------------------- protocol
 
 func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, contentType string, out any) (int, error) {
+	return r.doWith(r.http, ctx, method, path, body, contentType, out)
+}
+
+// uploadArtifact sends one artifact. Uploads may be large: the job's own
+// timeout limits them, not the short one for other requests.
+func (r *Runner) uploadArtifact(ctx context.Context, jobID int64, name string, body io.Reader) error {
+	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", jobID, urlQueryEscape(name))
+	_, err := r.doWith(&http.Client{Transport: r.http.Transport}, ctx, "POST", path, body, "application/octet-stream", nil)
+	return err
+}
+
+func (r *Runner) doWith(client *http.Client, ctx context.Context, method, path string, body io.Reader, contentType string, out any) (int, error) {
 	req, err := http.NewRequestWithContext(ctx, method, r.cfg.Server+path, body)
 	if err != nil {
 		return 0, err
@@ -177,7 +189,7 @@ func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, co
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	resp, err := r.http.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, err
 	}
@@ -196,6 +208,35 @@ func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, co
 func (r *Runner) postJSON(ctx context.Context, path string, in, out any) (int, error) {
 	b, _ := json.Marshal(in)
 	return r.do(ctx, "POST", path, bytes.NewReader(b), "application/json", out)
+}
+
+// reportTimeout is how long a finished job's log and result are retried while
+// the server can't be reached, e.g. because it is restarting.
+const reportTimeout = 5 * time.Minute
+
+// temporary reports whether a request that failed with this status (0: no
+// response) may work later.
+func temporary(code int) bool {
+	return code == 0 || code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout
+}
+
+// retry calls fn until it succeeds, fails for good or ctx ends.
+func retry(ctx context.Context, fn func() (int, error)) error {
+	wait := 500 * time.Millisecond
+	for {
+		code, err := fn()
+		if err == nil || !temporary(code) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		// stay well below the server's 15s between checks for stale jobs, so
+		// that after a restart it hears from us first
+		wait = min(wait*2, 8*time.Second)
+	}
 }
 
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
@@ -224,7 +265,18 @@ type logShipper struct {
 	mask    []string
 	done    chan struct{}
 	wg      sync.WaitGroup
+
+	// masked output the server hasn't accepted yet (guarded by flushMu)
+	unsent  string
+	lost    bool          // unsent was cut to maxUnsent
+	wait    time.Duration // before the next attempt
+	retryAt time.Time
+	last    context.Context // limits the final attempts; set by Close
 }
+
+// maxUnsent bounds the output kept while the server is unreachable (the server
+// accepts at most 4 MB per request).
+const maxUnsent = 2 << 20
 
 func buildMaskPatterns(secrets map[string]string) []string {
 	seen := map[string]bool{}
@@ -303,7 +355,7 @@ func (l *logShipper) flush(final bool) {
 	l.flushMu.Lock()
 	defer l.flushMu.Unlock()
 	l.mu.Lock()
-	if l.buf.Len() == 0 && (!final || len(l.tail) == 0) {
+	if l.buf.Len() == 0 && l.unsent == "" && (!final || len(l.tail) == 0) {
 		l.mu.Unlock()
 		return
 	}
@@ -314,14 +366,50 @@ func (l *logShipper) flush(final bool) {
 
 	emit, keep := maskStreaming(data, l.mask, final)
 	l.tail = keep
-	if emit == "" {
+	l.unsent += emit
+	if over := len(l.unsent) - maxUnsent; over > 0 {
+		l.unsent, l.lost = l.unsent[over:], true
+	}
+	if l.unsent == "" {
 		return
+	}
+	if final {
+		if err := retry(l.last, l.send); err != nil {
+			l.r.log.Error().Err(err).Int64("job", l.jobID).Msg("the end of the log could not be uploaded")
+		}
+		return
+	}
+	if time.Now().Before(l.retryAt) {
+		return
+	}
+	code, err := l.send()
+	if err == nil {
+		l.wait = 0
+		return
+	}
+	l.r.log.Warn().Err(err).Int64("job", l.jobID).Msg("log upload failed")
+	if !temporary(code) {
+		l.unsent, l.lost = "", false
+		return
+	}
+	// keep it for later; the job goes on meanwhile
+	l.wait = min(max(2*l.wait, 500*time.Millisecond), 8*time.Second)
+	l.retryAt = time.Now().Add(l.wait)
+}
+
+// send uploads the pending output.
+func (l *logShipper) send() (int, error) {
+	body := l.unsent
+	if l.lost {
+		body = cYellow + "[frg] some output was lost while the server was unreachable" + cReset + "\n" + body
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log", l.jobID), strings.NewReader(emit), "text/plain", nil); err != nil {
-		l.r.log.Warn().Err(err).Int64("job", l.jobID).Msg("log upload failed")
+	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log", l.jobID), strings.NewReader(body), "text/plain", nil)
+	if err == nil {
+		l.unsent, l.lost = "", false
 	}
+	return code, err
 }
 
 func (l *logShipper) loop() {
@@ -339,7 +427,12 @@ func (l *logShipper) loop() {
 	}
 }
 
-func (l *logShipper) Close() { close(l.done); l.wg.Wait() }
+// Close uploads what is left, trying until ctx ends.
+func (l *logShipper) Close(ctx context.Context) {
+	l.last = ctx
+	close(l.done)
+	l.wg.Wait()
+}
 
 // ---------------------------------------------------------------- execution
 
@@ -375,6 +468,7 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	var cancelled, lost bool
 	var flagMu sync.Mutex
 	hbDone := make(chan struct{})
+	defer close(hbDone) // only once the result is reported, or the server may give up on the job
 	go func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -410,7 +504,6 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	}()
 
 	status, exit := r.runJob(ctx, p, out)
-	close(hbDone)
 	flagMu.Lock()
 	switch {
 	case cancelled:
@@ -431,11 +524,15 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 		color = cRed
 	}
 	out.Printf("\n%s%s[frg] job finished: %s%s\n", cBold, color, status, cReset)
-	out.Close()
 
-	fctx, fc := context.WithTimeout(context.Background(), 30*time.Second)
+	fctx, fc := context.WithTimeout(context.Background(), reportTimeout)
 	defer fc()
-	if _, err := r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish", p.JobID), map[string]any{"status": status, "exit_code": exit}, nil); err != nil {
+	// a runner that is shutting down doesn't wait that long
+	defer context.AfterFunc(parent, func() { time.AfterFunc(30*time.Second, fc) })()
+	out.Close(fctx)
+	if err := retry(fctx, func() (int, error) {
+		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish", p.JobID), map[string]any{"status": status, "exit_code": exit}, nil)
+	}); err != nil {
 		log.Error().Err(err).Msg("report finish")
 	}
 	log.Info().Str("status", status).Int("exit", exit).Msg("job finished")
@@ -583,7 +680,12 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		if !fixed {
 			ex.Fix(ctx) // make container-created files readable
 		}
-		r.uploadArtifacts(ctx, p, ws, out)
+		if !r.uploadArtifacts(ctx, p, ws, out) && ctx.Err() == nil {
+			out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
+			if status == "success" {
+				status, exit = "failure", 1
+			}
+		}
 	}
 	return status, exit
 }
@@ -679,12 +781,14 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 // uploadArtifacts globs patterns relative to the workspace. Directories are
 // streamed as .tar.gz archives. All filesystem access is confined to ws via
 // os.Root so symlinks created inside the job container can never read host
-// files or traverse directories outside the workspace.
-func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws string, out io.Writer) {
+// files or traverse directories outside the workspace. It reports whether
+// everything that was found arrived; patterns without a match are fine.
+func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws string, out io.Writer) (ok bool) {
+	ok = true
 	root, err := os.OpenRoot(ws)
 	if err != nil {
 		fmt.Fprintf(out, "%scannot open workspace: %v%s\n", cRed, err, cReset)
-		return
+		return false
 	}
 	defer root.Close()
 	fsys := root.FS()
@@ -709,16 +813,21 @@ func (r *Runner) uploadArtifacts(ctx context.Context, p *ci.JobPayload, ws strin
 				continue
 			}
 			seen[rel] = true
-			r.uploadOneArtifact(ctx, p, root, rel, out)
+			if !r.uploadOneArtifact(ctx, p, root, rel, out) {
+				ok = false
+			}
 		}
 	}
+	return ok
 }
 
-func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *os.Root, rel string, out io.Writer) {
+// uploadOneArtifact reports false if the upload failed, true also for files
+// that are skipped on purpose.
+func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *os.Root, rel string, out io.Writer) bool {
 	fi, err := root.Stat(rel)
 	if err != nil {
 		fmt.Fprintf(out, "%sskipping %s: %v%s\n", cYellow, rel, err, cReset)
-		return
+		return true
 	}
 	name := stdpath.Base(rel)
 	if name == "" || name == "." || name == "/" {
@@ -726,7 +835,6 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 	}
 	if fi.IsDir() {
 		name += ".tar.gz"
-		reqPath := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", p.JobID, urlQueryEscape(name))
 		pr, pw := io.Pipe()
 		var wg sync.WaitGroup
 		wg.Add(1)
@@ -734,36 +842,36 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 			defer wg.Done()
 			pw.CloseWithError(tarDir(pw, root, rel))
 		}()
-		_, err := r.do(ctx, "POST", reqPath, pr, "application/octet-stream", nil)
+		err := r.uploadArtifact(ctx, p.JobID, name, pr)
 		pr.Close()
 		wg.Wait()
 		if err != nil {
 			fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
-			return
+			return false
 		}
 		fmt.Fprintf(out, "uploaded %s\n", name)
-		return
+		return true
 	}
 	if !fi.Mode().IsRegular() {
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
-		return
+		return true
 	}
 	f, err := root.Open(rel)
 	if err != nil {
 		fmt.Fprintf(out, "%scannot read %s: %v%s\n", cRed, name, err, cReset)
-		return
+		return false
 	}
 	defer f.Close()
 	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
-		return
+		return true
 	}
-	reqPath := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", p.JobID, urlQueryEscape(name))
-	if _, err := r.do(ctx, "POST", reqPath, f, "application/octet-stream", nil); err != nil {
+	if err := r.uploadArtifact(ctx, p.JobID, name, f); err != nil {
 		fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
-		return
+		return false
 	}
 	fmt.Fprintf(out, "uploaded %s\n", name)
+	return true
 }
 
 func tarEntryName(base, p string) string {
