@@ -28,6 +28,7 @@ and secrets — without a browser.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
 - **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits.
 - **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
+- **Web UI, if you want one** — repositories, issues, pull requests with review and merge, pipelines and your inbox in the browser, in the same themes. Off by default; the TUI can be switched off too.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
 
 ## Screenshots
@@ -131,10 +132,41 @@ Screens and their main actions:
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
 
+## Web UI
+
+Off by default. Turn it on with `web.enabled: true` (`FRG_WEB_ENABLED=true`) and open the HTTP address
+in a browser: `https://git.example.com/acme/api` shows a repository, and a pasted clone URL works too.
+
+- Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
+  requests (conversation, commits, files with review comments, checks), the board, pipelines with
+  live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+- The same themes as the TUI, picked at the bottom of the page and remembered in a cookie. `default` follows
+  the browser's light or dark mode; `theme:` in the config sets the default.
+- **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within
+  5 minutes. Without signing in, visitors see what anonymous clients may read; with
+  `anonymous_read: false` that is only the sign-in page.
+- Signed in, you can create and fork repositories; open, edit, label, comment on and close issues;
+  move cards on the board; open, review (also line by line), approve and merge pull requests; run,
+  approve, cancel and rerun pipelines; and read your inbox. The rules are those of the TUI and the
+  API, branch protection included.
+- *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
+  session also ends when its SSH key is removed or loses `full` access, after two weeks without use,
+  and after 60 days at the latest.
+- Repository settings, collaborators, secrets, keys, tokens, releases, wiki edits and packages are
+  still for the TUI, SSH commands or the API.
+- Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
+- Part of the binary, and works without JavaScript, except for previews, line comments and dragging cards. Images in READMEs that point to other sites are
+  loaded from there by the visitor's browser.
+
+To run without the TUI, set `tui.enabled: false` (`FRG_TUI_ENABLED=false`). `ssh host` then prints a
+short hint; git and every SSH command keep working. Users sign up in the TUI, so without it create
+them with `frg admin user create` or `ssh host user create`; `allow_registration` has no effect.
+
 ## SSH command line
 
 ```sh
 ssh -p 23231 host help
+ssh -p 23231 host web-login                                      # a link that signs you in to the web UI
 ssh -p 23231 host repo create --private -d "API server" acme/api
 ssh -p 23231 host 'issue create -t "Crash on start" -b "Steps: …" acme/api'
 ssh -p 23231 host 'issue move acme/api 12 "In progress"'
@@ -668,6 +700,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CONFIG` | config file path (instead of `-c`) |
 | `FRG_NAME`, `FRG_DATA_DIR` | `name`, `data_dir` |
 | `FRG_THEME` | `theme` — the TUI theme for users who haven't picked one |
+| `FRG_TUI_ENABLED`, `FRG_WEB_ENABLED` | `tui.enabled` (default `true`), `web.enabled` (default `false`) — see [Web UI](#web-ui) |
 | `FRG_SSH_LISTEN`, `FRG_HTTP_LISTEN` | `ssh.listen`, `http.listen` — where the server binds, e.g. `:23231` |
 | `FRG_SSH_PUBLIC_ADDR`, `FRG_HTTP_PUBLIC_URL` | `ssh.public_addr`, `http.public_url` — what users see in clone URLs |
 | `FRG_SSH_IDLE_TIMEOUT` | `ssh.idle_timeout` (seconds) |

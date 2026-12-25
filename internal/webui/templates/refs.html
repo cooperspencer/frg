@@ -1,0 +1,10 @@
+{{define "content"}}
+<div class="bar"><h1>{{if eq .Kind "tags"}}Tags{{else}}Branches{{end}}</h1><span class="grow"></span>
+<a class="btn" href="{{path .Repo.Path}}/{{if eq .Kind "tags"}}branches{{else}}tags{{end}}">{{if eq .Kind "tags"}}Branches{{else}}Tags{{end}}</a></div>
+{{if .List}}<ul class="list">{{range .List}}
+<li class="rowx"><a class="row grow" href="{{path (printf "%s/tree/%s" $.Repo.Path .Name)}}"><span class="grow"><span class="rn">{{.Name}}</span>
+{{if and (eq $.Kind "branches") (eq .Name $.Repo.DefaultBranch)}}<span class="pill">default</span>{{end}}<span class="desc">{{.Subject}}</span></span>
+<code class="sha">{{sha .SHA}}</code><span class="when">{{template "time" .When}}</span></a>
+{{if and $.Me (eq $.Kind "branches") (ne .Name $.Repo.DefaultBranch)}}{{if $.Repo.ForkOfName}}<a class="btn" href="{{path (printf "/%s/pulls/new" $.Repo.ForkOfName)}}?head={{$.Repo.FullName}}:{{.Name}}">Pull request</a>{{else}}<a class="btn" href="{{path $.Repo.Path}}/pulls/new?head={{.Name}}">Pull request</a>{{end}}{{end}}</li>{{end}}</ul>
+{{else}}<p class="empty">No {{.Kind}} yet.</p>{{end}}
+{{end}}

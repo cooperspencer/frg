@@ -1,0 +1,24 @@
+{{define "content"}}
+<div data-live="{{if .Live}}1{{end}}">
+<div class="ih"><h1>{{.Run.Pipeline}} <span class="no">#{{.Run.Number}}</span></h1>
+<p class="meta">{{template "status" .Run.Status}} {{.Run.Trigger}} · {{if .Run.PRNumber}}<a href="{{path (printf "%s/pulls/%d" .Repo.Path .Run.PRNumber)}}">pull request #{{.Run.PRNumber}}</a>{{else}}<code>{{ref .Run.Ref}}</code>{{end}}
+· <a href="{{path (printf "%s/commit/%s" .Repo.Path .Run.SHA)}}"><code>{{sha .Run.SHA}}</code></a>{{with .Run.Actor}} · {{.}}{{end}} · {{template "time" .Run.CreatedAt}}{{with took .Run.StartedAt .Run.FinishedAt}} · {{.}}{{end}}</p></div>
+{{if .Repo.CanWrite}}{{$at := path (printf "%s/runs/%d" .Repo.Path .Run.Number)}}<div class="bar">
+{{if eq .Run.Status "approval"}}<form method="post" action="{{$at}}/approve"><button class="btn primary">Approve and run</button></form>{{end}}
+{{if .Live}}<form method="post" action="{{$at}}/cancel"><button class="btn">Cancel</button></form>
+{{else}}<form method="post" action="{{$at}}/rerun"><button class="btn">Rerun all jobs</button></form>
+{{if ne .Run.Status "success"}}<form method="post" action="{{$at}}/rerun-failed"><button class="btn">Rerun failed jobs</button></form>{{end}}{{end}}</div>{{end}}
+{{with .Run.Error}}<p class="alert">{{.}}</p>{{end}}
+{{if eq .Run.Status "approval"}}<p class="alert">This run waits for approval by a maintainer.</p>{{end}}
+{{if .Jobs}}<div class="runcols">
+<nav class="jobs" aria-label="Jobs">{{range .Jobs}}
+  <a href="?job={{.ID}}"{{if eq .ID $.Job.ID}} aria-current="page"{{end}}>{{template "status" .Status}}<span class="grow one">{{.Name}}</span><span class="when">{{took .StartedAt .FinishedAt}}</span></a>{{end}}
+  {{if .Artifacts}}<h2>Artifacts</h2>{{if .ArtNote}}<p class="none">{{.ArtNote}}</p>{{else}}{{range .Artifacts}}<a href="{{path (printf "%s/runs/%d/artifacts/%d" $.Repo.Path $.Run.Number .ID)}}"><span class="grow one">{{.Name}}</span><span class="when">{{bytes .Size}}</span></a>{{end}}{{end}}{{end}}
+</nav>
+<section class="card log"><header class="fh"><b>{{.Job.Name}}</b><span class="meta">{{with .Job.Runner}}on {{.}}{{end}}{{if and (terminal .Job.Status) .Job.ExitCode}} · exit code {{.Job.ExitCode}}{{end}}</span><span class="grow"></span>
+  <a class="btn" href="{{path (printf "%s/runs/%d/jobs/%d/log" .Repo.Path .Run.Number .Job.ID)}}">Raw</a></header>
+  {{if .Cut}}<p class="none pad">Only the end of this log is shown. Open the raw log for all of it.</p>{{end}}
+  {{if .LogNote}}<p class="empty">{{.LogNote}}</p>{{else}}<pre data-log>{{.Log}}</pre>{{end}}</section>
+</div>{{end}}
+</div>
+{{end}}

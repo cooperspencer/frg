@@ -1,0 +1,8 @@
+{{define "content"}}
+<div class="who">{{template "avatar" .Owner.Name}}<div><h1>{{.Owner.Name}}</h1>
+<p class="meta">{{with .Owner.FullName}}{{.}} · {{end}}{{if .Owner.IsOrg}}organization{{else}}joined {{template "time" .Owner.CreatedAt}}{{end}}</p></div></div>
+{{if .Weeks}}<section class="card pad"><h2>{{plural .Total "contribution"}} in the last year</h2>
+<div class="scroll"><div class="heat">{{range .Weeks}}<div>{{range .}}<i class="h{{.Level}}" title="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
+<h2>Repositories</h2>
+{{if .Repos}}{{template "repolist" .Repos}}{{else}}<p class="empty">No public repositories.</p>{{end}}
+{{end}}

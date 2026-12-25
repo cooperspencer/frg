@@ -1,0 +1,5 @@
+{{define "content"}}
+{{range .List}}<article class="card rel"><header class="fh"><h2>{{or .Title .Tag}}</h2><a class="pill" href="{{path (printf "%s/tree/%s" $.Repo.Path .Tag)}}">{{.Tag}}</a><span class="grow"></span><span class="meta">{{.Author}} · {{template "time" .CreatedAt}}</span></header>
+{{if .Notes}}<div class="md pad">{{.HTML}}</div>{{end}}</article>
+{{else}}<p class="empty">No releases yet.</p>{{end}}
+{{end}}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -50,6 +52,7 @@ func (serveCmd) Help() string {
 	return `Environment variables override config keys:
   FRG_NAME, FRG_THEME, FRG_DATA_DIR, FRG_SSH_LISTEN, FRG_SSH_PUBLIC_ADDR,
   FRG_SSH_IDLE_TIMEOUT, FRG_HTTP_LISTEN, FRG_HTTP_PUBLIC_URL,
+  FRG_TUI_ENABLED, FRG_WEB_ENABLED,
   FRG_ALLOW_REGISTRATION, FRG_ANONYMOUS_READ, FRG_INITIAL_ADMIN_KEYS,
   FRG_INITIAL_ADMIN_NAME,
   FRG_SECRET_KEY_FILE, FRG_SECRET_KEY, FRG_PACKAGES_ENABLED,
@@ -266,8 +269,16 @@ func (cmd *serveCmd) Run() error {
 	go func() { errc <- httpSrv.ListenAndServe() }()
 	log.Info().Str("version", version).Str("data", f.Cfg.DataDir).Str("ssh", f.Cfg.SSH.Listen).
 		Str("http", f.Cfg.HTTP.Listen).Str("connect", f.Cfg.SSHCommand()).Msg("frg started")
-	if n, _ := f.Store.CountUsers(ctx); n == 0 {
+	if n, _ := f.Store.CountUsers(ctx); n == 0 && f.Cfg.TUI.Enabled {
 		log.Warn().Msg("no users yet: the first SSH key to connect and register becomes the administrator")
+	} else if n == 0 {
+		log.Warn().Msg("no users yet: create the administrator with frg admin user create --admin NAME KEY")
+	}
+	if f.Cfg.AllowRegistration && !f.Cfg.TUI.Enabled {
+		log.Warn().Msg("allow_registration has no effect while the TUI is disabled: users sign up in the TUI")
+	}
+	if u, err := url.Parse(f.Cfg.HTTP.PublicURL); f.Cfg.Web.Enabled && err == nil && u.Scheme == "http" && !isLoopback(u.Hostname()) {
+		log.Warn().Msg("the web UI is served without TLS: sign-in links and sessions can be read on the way. Use a reverse proxy and an https http.public_url")
 	}
 
 	select {
@@ -373,4 +384,9 @@ func rekey(ctx context.Context, f *forge.Forge, oldFile string) int {
 	}
 	fmt.Printf("re-encrypted %d secret(s) under key %s\n", n, f.SecretKeyID())
 	return 0
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

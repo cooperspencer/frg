@@ -554,4 +554,27 @@ ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_run ON jobs(run_id);
 CREATE INDEX jobs_status ON jobs(status);
 `,
+
+	// 19: signing in to the web UI. A one-time code (ssh host web-login) opens a
+	// session; both belong to the SSH key that asked and end with it. method
+	// says how a session was opened, for further ways to sign in.
+	`
+CREATE TABLE web_logins (
+	code_hash  TEXT PRIMARY KEY,
+	ssh_key_id INTEGER NOT NULL REFERENCES ssh_keys(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE web_sessions (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_hash TEXT NOT NULL UNIQUE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	ssh_key_id INTEGER REFERENCES ssh_keys(id) ON DELETE CASCADE,
+	method     TEXT NOT NULL,
+	user_agent TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	last_seen  INTEGER NOT NULL
+);
+CREATE INDEX web_sessions_user ON web_sessions(user_id);
+`,
 }

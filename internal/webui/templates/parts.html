@@ -1,0 +1,128 @@
+{{define "repohead"}}
+<div class="rhead">
+  <div class="wrap">
+    <h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
+      {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
+    <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
+      <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div>
+    {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
+    <nav class="tabs" aria-label="Repository">
+      <a href="{{path .Path}}"{{if eq .Tab "code"}} aria-current="page"{{end}}>Code</a>
+      <a href="{{path .Path}}/issues"{{if eq .Tab "issues"}} aria-current="page"{{end}}>Issues{{if .Issues}}<b>{{.Issues}}</b>{{end}}</a>
+      <a href="{{path .Path}}/pulls"{{if eq .Tab "pulls"}} aria-current="page"{{end}}>Pull requests{{if .PRs}}<b>{{.PRs}}</b>{{end}}</a>
+      <a href="{{path .Path}}/board"{{if eq .Tab "board"}} aria-current="page"{{end}}>Board</a>
+      <a href="{{path .Path}}/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Pipelines</a>
+      <a href="{{path .Path}}/releases"{{if eq .Tab "releases"}} aria-current="page"{{end}}>Releases</a>
+      {{if .HasWiki}}<a href="{{path .Path}}/wiki"{{if eq .Tab "wiki"}} aria-current="page"{{end}}>Wiki</a>{{end}}
+    </nav>
+  </div>
+</div>
+{{end}}
+
+{{define "time"}}<time datetime="{{iso .}}" title="{{date .}}">{{ago .}}</time>{{end}}
+
+{{define "avatar"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+
+{{define "status"}}<span class="st st-{{.}}"><i aria-hidden="true"></i>{{.}}</span>{{end}}
+
+{{define "state"}}<span class="state state-{{.State}}">{{.State}}</span>{{end}}
+
+{{define "verified"}}{{with .Verification}}{{if .Verified}}<span class="ver" title="Signed{{with .Signer}} by {{.}}{{end}}">Verified</span>{{end}}{{end}}{{end}}
+
+{{define "repolist"}}
+<ul class="list repos" data-filter-list>
+{{range .}}
+  <li data-filter-text="{{lower .FullName}} {{lower .Description}}">
+    <a class="row" href="{{path (printf "/%s" .FullName)}}">
+      <span class="grow">
+        <span class="rn"><span class="own">{{.Owner}}/</span>{{.Name}}</span>
+        {{if .ForkOf}}<span class="pill">fork</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}
+        {{with .Description}}<span class="desc">{{.}}</span>{{end}}
+      </span>
+      <span class="when">{{template "time" .UpdatedAt}}</span>
+    </a>
+  </li>
+{{end}}
+</ul>
+{{end}}
+
+{{define "refmenu"}}
+<select class="refs" aria-label="Branch or tag" data-nav>
+  {{if eq .Ref.Kind "commit"}}<option selected>{{sha .Ref.Name}}</option>{{end}}
+  <optgroup label="Branches">
+    {{range .Refs.Branches}}<option value="{{path (printf "%s/%s/%s/%s" $.Repo.Path $.View . $.Ref.Path)}}"{{if and (eq $.Ref.Kind "branch") (eq . $.Ref.Name)}} selected{{end}}>{{.}}</option>{{end}}
+  </optgroup>
+  {{if .Refs.Tags}}<optgroup label="Tags">
+    {{range .Refs.Tags}}<option value="{{path (printf "%s/%s/%s/%s" $.Repo.Path $.View . $.Ref.Path)}}"{{if and (eq $.Ref.Kind "tag") (eq . $.Ref.Name)}} selected{{end}}>{{.}}</option>{{end}}
+  </optgroup>{{end}}
+</select>
+{{end}}
+
+{{define "crumbs"}}
+<nav class="crumbs" aria-label="Path">{{range $i, $c := .Crumbs}}{{if $i}}<span>/</span>{{end}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{end}}</nav>
+{{end}}
+
+{{define "commits"}}
+{{range .Days}}
+<h2 class="day">{{.Day}}</h2>
+<ul class="list">
+  {{range .Commits}}
+  <li><a class="row" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">
+    {{template "avatar" .Author}}
+    <span class="grow"><span class="ti">{{.Subject}}</span><span class="meta">{{.Author}} · {{template "time" .When}}</span></span>
+    {{template "verified" .}}<code class="sha">{{.Short}}</code>
+  </a></li>
+  {{end}}
+</ul>
+{{end}}
+{{end}}
+
+{{define "pager"}}
+{{if or .Prev .Next}}<nav class="pager" aria-label="Pages">
+  {{if .Prev}}<a class="btn" rel="prev" href="{{.Prev}}">Newer</a>{{end}}
+  {{if .Next}}<a class="btn" rel="next" href="{{.Next}}">Older</a>{{end}}
+</nav>{{end}}
+{{end}}
+
+{{define "comment"}}
+<article class="card cm{{with .Review}} cm-{{.}}{{end}}" id="c{{.ID}}">
+  <header>{{template "avatar" .Author}}<b>{{.Author}}</b>
+    <span class="meta">{{if eq .Review "approve"}}approved{{else if eq .Review "changes"}}requested changes{{else if .Review}}reviewed{{else}}commented{{end}}
+    {{template "time" .CreatedAt}}{{if .Path}} on <code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{end}}</span></header>
+  {{if .Body}}<div class="md">{{.HTML}}</div>{{end}}
+</article>
+{{end}}
+
+{{define "diff"}}
+<div class="diffs">
+{{range .}}
+<details class="card file" id="{{.ID}}" data-file="{{.NewPath}}" open>
+  <summary><code class="fn">{{if and (eq .Status "R") (ne .OldPath .NewPath)}}{{.OldPath}} → {{end}}{{.NewPath}}</code>
+    {{if eq .Status "A"}}<span class="pill ok">new</span>{{else if eq .Status "D"}}<span class="pill bad">deleted</span>{{else if eq .Status "R"}}<span class="pill">renamed</span>{{end}}
+    <span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></summary>
+  {{range .Outdated}}{{template "comment" .}}{{end}}
+  {{if .Binary}}<p class="empty">Binary file.</p>
+  {{else if .Skipped}}<p class="empty">This diff is too large to show here. Fetch the branch to see it.</p>
+  {{else if not .Rows}}<p class="empty">No changes to the content.</p>
+  {{else}}<div class="scroll"><table class="code diff">
+    {{range .Rows}}<tr class="{{.Kind}}"{{if .New}} data-line="{{.New}}"{{end}}><td class="ln"{{if .Old}} data-n="{{.Old}}"{{end}}></td><td class="ln"{{if .New}} data-n="{{.New}}"{{end}}></td><td class="sg"></td><td class="src">{{.Code}}</td></tr>
+    {{range .Comments}}<tr class="cmrow"><td colspan="4">{{template "comment" .}}</td></tr>{{end}}{{end}}
+  </table></div>{{end}}
+</details>
+{{end}}
+</div>
+{{end}}
+
+{{define "filelist"}}
+<details class="card files"{{if lt (len .) 30}} open{{end}}><summary>{{plural (len .) "changed file"}}</summary>
+<ul>{{range .}}<li><a href="#{{.ID}}"><code>{{.NewPath}}</code><span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></a></li>{{end}}</ul>
+</details>
+{{end}}
+
+{{define "editor"}}
+<div class="ed" data-editor{{with .Repo}} data-repo="{{.}}"{{end}}>
+  <div class="edtabs" hidden><button type="button" data-write aria-pressed="true">Write</button><button type="button" data-preview aria-pressed="false">Preview</button></div>
+  <textarea name="body" rows="{{or .Rows 7}}" aria-label="{{.Label}}" placeholder="{{.Label}}. Markdown works here."{{if .Required}} required{{end}}>{{.Text}}</textarea>
+  <div class="md edpre" hidden></div>
+</div>
+{{end}}

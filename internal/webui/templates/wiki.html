@@ -1,0 +1,5 @@
+{{define "content"}}
+{{if .Cur}}<div class="cols wikic"><article class="card maincol"><header class="fh"><h1>{{.Cur.Name}}</h1><span class="grow"></span><span class="meta">{{with .Cur.Author}}{{.}} · {{end}}{{template "time" .Cur.Updated}}</span></header><div class="md pad">{{.HTML}}</div></article>
+<aside class="side"><h2>Pages</h2><nav class="jobs">{{range .Pages}}<a href="{{path (printf "%s/wiki/%s" $.Repo.Path .Path)}}"{{if eq .Path $.Cur.Path}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav></aside></div>
+{{else}}<p class="empty">The wiki has no pages yet.</p>{{end}}
+{{end}}

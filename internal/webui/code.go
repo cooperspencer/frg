@@ -1,0 +1,457 @@
+package webui
+
+import (
+	"bytes"
+	"cmp"
+	"html/template"
+	"io"
+	"net/http"
+	"path"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/heatmap"
+	"github.com/cooperspencer/frg/internal/store"
+)
+
+const maxFile = 1 << 20 // largest file shown
+
+// ---------------------------------------------------------------- home & owners
+
+func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
+	repos, err := u.F.VisibleRepos(r.Context(), viewer(r))
+	if err != nil {
+		return err
+	}
+	byUpdate(repos)
+	var feed []store.Event
+	if viewer(r) != nil {
+		if feed, err = u.F.Feed(r.Context(), viewer(r), 20); err != nil {
+			return err
+		}
+	}
+	return u.render(w, 200, "home", struct {
+		page
+		Repos []*store.Repo
+		Feed  []store.Event
+	}{u.page(r, "Repositories"), repos, feed})
+}
+
+func byUpdate(rs []*store.Repo) {
+	slices.SortStableFunc(rs, func(a, b *store.Repo) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+}
+
+type heatDay struct {
+	Level int
+	Title string
+}
+
+func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	o, err := u.F.Store.UserByName(ctx, r.PathValue("owner"))
+	if err != nil {
+		return err
+	}
+	all, err := u.F.VisibleRepos(ctx, viewer(r))
+	if err != nil {
+		return err
+	}
+	data := struct {
+		page
+		Owner *store.User
+		Repos []*store.Repo
+		Weeks [][]heatDay
+		Total int
+	}{page: u.page(r, o.Name), Owner: o}
+	for _, rp := range all {
+		if rp.OwnerID == o.ID {
+			data.Repos = append(data.Repos, rp)
+		}
+	}
+	byUpdate(data.Repos)
+	if !o.IsOrg {
+		now := time.Now()
+		since := heatmap.Since(now, time.UTC, heatmap.MaxWeeks)
+		cs, err := u.F.Contributions(ctx, viewer(r), o.ID, since)
+		if err != nil {
+			return err
+		}
+		g := heatmap.New(cs, now, time.UTC)
+		st := g.Stats(heatmap.MaxWeeks)
+		data.Total = st.Total
+		for d := since; !d.After(g.Today); d = d.AddDate(0, 0, 1) {
+			if d.Weekday() == time.Sunday {
+				data.Weeks = append(data.Weeks, nil)
+			}
+			n := g.Count(d)
+			wk := &data.Weeks[len(data.Weeks)-1]
+			*wk = append(*wk, heatDay{heatmap.Level(n, st.Most), plural(n, "contribution") + " on " + d.Format("Jan 2, 2006")})
+		}
+	}
+	return u.render(w, 200, "owner", data)
+}
+
+// ---------------------------------------------------------------- code
+
+type crumb struct{ Name, Href string }
+
+// crumbs links every directory above p.
+func crumbs(repo, ref, p string) []crumb {
+	base := "/" + repo + "/tree/" + ref
+	out := []crumb{{path.Base(repo), escapePath(base)}}
+	if p == "" {
+		return out
+	}
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		out = append(out, crumb{s, escapePath(base + "/" + strings.Join(segs[:i+1], "/"))})
+	}
+	return out
+}
+
+type refNames struct{ Branches, Tags []string }
+
+func listRefs(refs map[string]string) refNames {
+	var n refNames
+	for full := range refs {
+		if b, ok := strings.CutPrefix(full, "refs/heads/"); ok {
+			n.Branches = append(n.Branches, b)
+		} else if t, ok := strings.CutPrefix(full, "refs/tags/"); ok {
+			n.Tags = append(n.Tags, t)
+		}
+	}
+	slices.Sort(n.Branches)
+	slices.SortFunc(n.Tags, func(a, b string) int { return cmp.Compare(b, a) })
+	return n
+}
+
+// codePage is shared by the tree, file and history pages.
+type codePage struct {
+	page
+	Ref    refPath
+	Refs   refNames
+	View   string // tree | blob | commits: where the branch menu leads
+	Crumbs []crumb
+}
+
+func (u *UI) codePage(r *http.Request, view string) (codePage, *gitx.Repo, error) {
+	p, g, err := u.repo(r, "code", "")
+	if err != nil {
+		return codePage{}, nil, err
+	}
+	refs, err := g.RefMap(r.Context())
+	if err != nil {
+		return codePage{}, nil, err
+	}
+	c := codePage{page: p, Refs: listRefs(refs), View: view}
+	if len(refs) == 0 && r.PathValue("rest") == "" {
+		return c, g, nil // an empty repository: Ref.Name is ""
+	}
+	c.Ref, err = splitRef(r.Context(), g, refs, r.PathValue("rest"), p.Repo.DefaultBranch)
+	if err != nil {
+		return c, g, err
+	}
+	c.Crumbs = crumbs(p.Repo.FullName(), c.Ref.Name, c.Ref.Path)
+	if c.Ref.Path != "" {
+		c.Title = c.Ref.Path + " · " + c.Title
+	}
+	return c, g, nil
+}
+
+func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	if name, ok := strings.CutSuffix(r.PathValue("repo"), ".git"); ok { // a pasted clone URL
+		http.Redirect(w, r, escapePath("/"+r.PathValue("owner")+"/"+name), http.StatusFound)
+		return nil
+	}
+	c, g, err := u.codePage(r, "tree")
+	if err != nil {
+		return err
+	}
+	data := struct {
+		codePage
+		Entries    []gitx.TreeEntry
+		Last       *gitx.Commit
+		ReadmeName string
+		Readme     template.HTML
+		Release    *store.Release
+	}{codePage: c}
+	if c.Ref.Name == "" {
+		return u.render(w, 200, "tree", data)
+	}
+	if data.Entries, err = g.Tree(ctx, c.Ref.Rev, c.Ref.Path); err != nil {
+		if _, _, berr := g.Blob(ctx, c.Ref.Rev, c.Ref.Path, 1); berr == nil {
+			http.Redirect(w, r, escapePath(c.Repo.Path()+"/blob/"+c.Ref.Name+"/"+c.Ref.Path), http.StatusFound)
+			return nil
+		}
+		return store.ErrNotFound
+	}
+	if cs, err := g.Log(ctx, c.Ref.Rev, 0, 1, c.Ref.Path); err == nil && len(cs) > 0 {
+		u.F.VerifyCommits(ctx, cs)
+		data.Last = &cs[0]
+	}
+	if name := pickReadme(data.Entries); name != "" {
+		if b, _, err := g.Blob(ctx, c.Ref.Rev, path.Join(c.Ref.Path, name), maxFile); err == nil && !gitx.IsBinary(b) {
+			data.ReadmeName = name
+			data.Readme = u.document(c, c.Ref.Path, name, b)
+		}
+	}
+	if c.Ref.Path == "" {
+		if rs, err := u.F.Store.Releases(ctx, c.Repo.ID); err == nil && len(rs) > 0 {
+			data.Release = rs[0]
+		}
+	}
+	return u.render(w, 200, "tree", data)
+}
+
+func pickReadme(es []gitx.TreeEntry) string {
+	for _, want := range []string{"readme.md", "readme.markdown", "readme", "readme.txt", "readme.rst", "readme.org", "readme.adoc"} {
+		for _, e := range es {
+			if e.Type == "blob" && strings.EqualFold(e.Name, want) {
+				return e.Name
+			}
+		}
+	}
+	return ""
+}
+
+// document renders a text file for reading: Markdown, or preformatted.
+func (u *UI) document(c codePage, dir, name string, b []byte) template.HTML {
+	if isMarkdown(name) {
+		return markdown(mdDocs, string(b), repoLinks(c.Repo.FullName(), c.Ref.Name, dir), c.Repo.FullName())
+	}
+	return template.HTML("<pre>" + template.HTMLEscapeString(string(b)) + "</pre>")
+}
+
+func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	c, g, err := u.codePage(r, "blob")
+	if err != nil {
+		return err
+	}
+	if c.Ref.Path == "" {
+		return store.ErrNotFound
+	}
+	b, more, err := g.Blob(ctx, c.Ref.Rev, c.Ref.Path, maxFile)
+	if err != nil {
+		if _, terr := g.Tree(ctx, c.Ref.Rev, c.Ref.Path); terr == nil {
+			http.Redirect(w, r, escapePath(c.Repo.Path()+"/tree/"+c.Ref.Name+"/"+c.Ref.Path), http.StatusFound)
+			return nil
+		}
+		return store.ErrNotFound
+	}
+	data := struct {
+		codePage
+		Kind     string // text | doc | image | binary | large
+		Size     int64
+		LFS      bool
+		Lines    []template.HTML
+		Doc      template.HTML
+		Markdown bool
+		Plain    bool
+	}{codePage: c, Size: int64(len(b)), Markdown: isMarkdown(c.Ref.Path), Plain: r.URL.Query().Has("plain")}
+	if ptr, ok := gitx.ParseLFSPointer(b); ok {
+		data.LFS, data.Size = true, ptr.Size
+		if b, more, err = u.F.ReadLFSObject(ctx, c.Repo.Repo, ptr.OID, maxFile); err != nil {
+			b, more = nil, true
+		}
+	}
+	switch {
+	case imageTypes[strings.ToLower(path.Ext(c.Ref.Path))] != "":
+		data.Kind = "image"
+	case gitx.IsBinary(b):
+		data.Kind = "binary"
+	case more:
+		data.Kind = "large"
+	case data.Markdown && !data.Plain:
+		data.Kind = "doc"
+		data.Doc = u.document(c, path.Dir("/" + c.Ref.Path)[1:], c.Ref.Path, b)
+	default:
+		data.Kind = "text"
+		data.Lines = highlightFile(c.Ref.Path, strings.ToValidUTF8(string(b), "\uFFFD"))
+	}
+	return u.render(w, 200, "blob", data)
+}
+
+var imageTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+	".webp": "image/webp", ".avif": "image/avif", ".ico": "image/x-icon", ".svg": "image/svg+xml"}
+
+// rawWriter sets the content type when the first bytes arrive.
+type rawWriter struct {
+	w     http.ResponseWriter
+	name  string
+	wrote bool
+}
+
+func (rw *rawWriter) Write(p []byte) (int, error) {
+	if !rw.wrote {
+		rw.wrote = true
+		h := rw.w.Header()
+		if t := imageTypes[strings.ToLower(path.Ext(rw.name))]; t != "" {
+			h.Set("Content-Type", t)
+		} else if gitx.IsBinary(p) {
+			h.Set("Content-Type", "application/octet-stream")
+			h.Set("Content-Disposition", "attachment")
+		} else {
+			h.Set("Content-Type", "text/plain; charset=utf-8")
+		}
+	}
+	return rw.w.Write(p)
+}
+
+// raw serves a file as it is. Its content belongs to whoever pushed it, so it
+// is never HTML and, for SVG, runs in a sandbox without scripts.
+func (u *UI) raw(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	c, g, err := u.codePage(r, "blob")
+	if err != nil {
+		return err
+	}
+	if c.Ref.Path == "" {
+		return store.ErrNotFound
+	}
+	head, more, err := g.Blob(ctx, c.Ref.Rev, c.Ref.Path, gitx.MaxLFSPointerSize)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	pageCSP := w.Header().Get("Content-Security-Policy")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox")
+	rw := &rawWriter{w: w, name: c.Ref.Path}
+	if ptr, ok := gitx.ParseLFSPointer(head); ok {
+		if f, _, err := u.F.OpenLFSObject(ctx, c.Repo.Repo, ptr.OID); err == nil {
+			defer f.Close()
+			_, err = io.Copy(rw, f)
+			return u.rawDone(w, rw, pageCSP, err)
+		}
+	}
+	if !more {
+		_, err = io.Copy(rw, bytes.NewReader(head))
+		if len(head) == 0 {
+			rw.Write(nil)
+		}
+	} else {
+		err = g.StreamBlob(ctx, c.Ref.Rev, c.Ref.Path, rw)
+	}
+	return u.rawDone(w, rw, pageCSP, err)
+}
+
+// rawDone turns an error into an error page only if nothing was sent yet.
+func (u *UI) rawDone(w http.ResponseWriter, rw *rawWriter, pageCSP string, err error) error {
+	if err == nil || rw.wrote {
+		return nil
+	}
+	w.Header().Set("Content-Security-Policy", pageCSP)
+	return err
+}
+
+// ---------------------------------------------------------------- history
+
+type commitDay struct {
+	Day     string
+	Commits []gitx.Commit
+}
+
+func groupByDay(cs []gitx.Commit) []commitDay {
+	var out []commitDay
+	for _, c := range cs {
+		d := c.When.UTC().Format("Monday, January 2, 2006")
+		if len(out) == 0 || out[len(out)-1].Day != d {
+			out = append(out, commitDay{Day: d})
+		}
+		l := &out[len(out)-1]
+		l.Commits = append(l.Commits, c)
+	}
+	return out
+}
+
+func pageNum(r *http.Request) int {
+	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	return min(max(n, 1), 100000)
+}
+
+func (u *UI) commits(w http.ResponseWriter, r *http.Request) error {
+	const per = 50
+	c, g, err := u.codePage(r, "commits")
+	if err != nil {
+		return err
+	}
+	data := struct {
+		codePage
+		Days       []commitDay
+		Prev, Next string
+	}{codePage: c}
+	if c.Ref.Name != "" {
+		n := pageNum(r)
+		cs, err := g.Log(r.Context(), c.Ref.Rev, (n-1)*per, per+1, c.Ref.Path)
+		if err != nil {
+			return store.ErrNotFound
+		}
+		if len(cs) > per {
+			cs, data.Next = cs[:per], pageLink(r, n+1)
+		}
+		data.Prev = pageLink(r, n-1)
+		u.F.VerifyCommits(r.Context(), cs)
+		data.Days = groupByDay(cs)
+	}
+	data.Title = "Commits · " + data.Title
+	return u.render(w, 200, "commits", data)
+}
+
+func (u *UI) commit(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, g, err := u.repo(r, "code", "")
+	if err != nil {
+		return err
+	}
+	if !isSHA(r.PathValue("sha")) {
+		return store.ErrNotFound
+	}
+	sha, err := g.ResolveRef(ctx, r.PathValue("sha"))
+	if err != nil {
+		return err
+	}
+	c, err := g.Commit(ctx, sha)
+	if err != nil {
+		return err
+	}
+	u.F.VerifyCommit(ctx, c)
+	files, err := g.Diff(ctx, "", c.SHA)
+	if err != nil {
+		return err
+	}
+	runs, err := u.F.Store.RunsForSHA(ctx, p.Repo.ID, c.SHA)
+	if err != nil {
+		return err
+	}
+	p.Title = c.Subject + " · " + p.Title
+	return u.render(w, 200, "commit", struct {
+		page
+		Commit *gitx.Commit
+		Runs   []*store.Run
+		Diff   []diffFile
+	}{p, c, runs, renderDiff(files)})
+}
+
+func (u *UI) refs(w http.ResponseWriter, r *http.Request) error {
+	kind := path.Base(r.URL.Path)
+	p, g, err := u.repo(r, "code", strings.ToUpper(kind[:1])+kind[1:])
+	if err != nil {
+		return err
+	}
+	list := g.Branches
+	if kind == "tags" {
+		list = g.Tags
+	}
+	refs, err := list(r.Context())
+	if err != nil {
+		return err
+	}
+	return u.render(w, 200, "refs", struct {
+		page
+		Kind string
+		List []gitx.Ref
+	}{p, kind, refs})
+}

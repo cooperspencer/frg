@@ -60,6 +60,7 @@ type root struct {
 	Notifications notifCmds   `cmd:"" help:"Your inbox."`
 	Activity      activityCmd `cmd:"" help:"Contribution graph of the last year: yours, or a user's."`
 	Theme         themeCmd    `cmd:"" help:"List the TUI themes, or pick one."`
+	WebLogin      webLoginCmd `cmd:"" name:"web-login" help:"Print a link that signs you in to the web UI."`
 	Whoami        whoamiCmd   `cmd:"" help:"Show your identity."`
 	Version       versionCmd  `cmd:"" help:"Show the server version."`
 }

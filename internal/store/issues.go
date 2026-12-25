@@ -523,3 +523,10 @@ func (s *Store) ContributionsIn(ctx context.Context, repos []*Repo, actorID int6
 	}
 	return out, rows.Err()
 }
+
+// CountOpen returns how many issues and pull requests of a repository are open.
+func (s *Store) CountOpen(ctx context.Context, repoID int64) (issues, prs int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(is_pr=0),0), COALESCE(SUM(is_pr=1),0) FROM issues WHERE repo_id=? AND state='open'`, repoID).
+		Scan(&issues, &prs)
+	return issues, prs, err
+}

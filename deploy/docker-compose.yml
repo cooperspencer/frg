@@ -30,6 +30,8 @@ services:
       FRG_INITIAL_ADMIN_KEYS: ${FRG_INITIAL_ADMIN_KEYS:-}
       FRG_ANONYMOUS_READ: ${FRG_ANONYMOUS_READ:-false}
       FRG_ALLOW_REGISTRATION: ${FRG_ALLOW_REGISTRATION:-false}
+      FRG_TUI_ENABLED: ${FRG_TUI_ENABLED:-true}
+      FRG_WEB_ENABLED: ${FRG_WEB_ENABLED:-false}
       FRG_PACKAGES_ENABLED: ${FRG_PACKAGES_ENABLED:-true}
       # Delete CI logs / artifacts this many days after the run (0 = never).
       FRG_CI_KEEP_LOG_DAYS: ${FRG_CI_KEEP_LOG_DAYS:-0}

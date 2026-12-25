@@ -60,17 +60,23 @@ func New(f *forge.Forge) (*Server, error) {
 // allowKey decides at authentication time. Registered keys are always
 // accepted. Unknown keys get in only when they have something to do: browse
 // public content (anonymous_read), sign up (allow_registration), or create
-// the first account of a fresh install. Otherwise the client sees a normal
-// "Permission denied (publickey)" and tries its next key.
+// the first account of a fresh install. The last two happen in the TUI, so
+// they need it enabled. Otherwise the client sees a normal "Permission
+// denied (publickey)" and tries its next key.
 func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
 	if _, err := s.F.UserForKey(ctx, key); err == nil {
 		return true
 	}
-	if s.F.Cfg.AnonymousRead || s.F.Cfg.AllowRegistration {
+	if s.F.Cfg.AnonymousRead {
 		return true
 	}
-	if n, err := s.F.Store.CountUsers(ctx); err == nil && n == 0 {
-		return true
+	if s.F.Cfg.TUI.Enabled {
+		if s.F.Cfg.AllowRegistration {
+			return true
+		}
+		if n, err := s.F.Store.CountUsers(ctx); err == nil && n == 0 {
+			return true
+		}
 	}
 	s.F.Log.Debug().Str("fingerprint", forge.Fingerprint(key)).Str("remote", ctx.RemoteAddr().String()).Msg("ssh: rejected unknown key")
 	return false
@@ -125,6 +131,10 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 			sess.Exit(cli.Run(cmd))
 			return
 		}
+		if !s.F.Cfg.TUI.Enabled {
+			s.noTUI(sess)
+			return
+		}
 		if key != nil && !key.AllowsTUI() {
 			s.F.Log.Info().Str("user", who).Str("access", key.Access).Str("remote", sess.RemoteAddr().String()).Msg("tui denied by key access")
 			fmt.Fprintf(sess.Stderr(), "frg: interactive TUI is disabled for this SSH key (access: %s)\n", key.Access)
@@ -136,6 +146,16 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 }
 
 // ---------------------------------------------------------------- TUI
+
+// noTUI answers an interactive session when the TUI is disabled (tui.enabled).
+func (s *Server) noTUI(sess ssh.Session) {
+	w := sess.Stderr()
+	fmt.Fprintf(w, "The terminal UI is disabled on this server. Git and commands work as usual:\n\n    %s help\n", s.F.Cfg.SSHCommand())
+	if s.F.Cfg.Web.Enabled {
+		fmt.Fprintf(w, "\nWeb UI: %s\n", s.F.Cfg.HTTP.PublicURL)
+	}
+	sess.Exit(1)
+}
 
 func (s *Server) tui(sess ssh.Session, u *store.User) {
 	_, winCh, ok := sess.Pty()

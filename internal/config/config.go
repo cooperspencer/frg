@@ -40,6 +40,19 @@ type Config struct {
 		PublicURL string `yaml:"public_url"`
 	} `yaml:"http"`
 
+	TUI struct {
+		// Enabled serves the terminal UI to interactive SSH sessions (default
+		// true). Without it SSH still serves git and the command line.
+		Enabled bool `yaml:"enabled"`
+	} `yaml:"tui"`
+
+	Web struct {
+		// Enabled serves the web UI on the HTTP port (default false). Users
+		// sign in with a link from `ssh host web-login`; others see what
+		// anonymous clients may read.
+		Enabled bool `yaml:"enabled"`
+	} `yaml:"web"`
+
 	// AllowRegistration lets unknown SSH keys create an account from the TUI.
 	AllowRegistration bool `yaml:"allow_registration"`
 	// AnonymousRead allows unauthenticated access to public repositories and
@@ -109,6 +122,7 @@ func Default() *Config {
 	c.SSH.PublicAddr = "localhost:23231"
 	c.HTTP.Listen = ":23232"
 	c.HTTP.PublicURL = "http://localhost:23232"
+	c.TUI.Enabled = true
 	c.CI.StaleSeconds = 90
 	c.Packages.Enabled = true
 	c.Packages.MaxBlobMB = 2048
@@ -175,6 +189,8 @@ func Load(path string) (*Config, error) {
 	}
 	envBool("FRG_ALLOW_REGISTRATION", &c.AllowRegistration)
 	envBool("FRG_ANONYMOUS_READ", &c.AnonymousRead)
+	envBool("FRG_TUI_ENABLED", &c.TUI.Enabled)
+	envBool("FRG_WEB_ENABLED", &c.Web.Enabled)
 	envBool("FRG_PACKAGES_ENABLED", &c.Packages.Enabled)
 	envInt("FRG_PACKAGES_MAX_BLOB_MB", &c.Packages.MaxBlobMB)
 	envInt("FRG_SSH_IDLE_TIMEOUT", &c.SSH.IdleTimeout)
@@ -259,6 +275,10 @@ ssh:
 http:
   listen: ":23232"
   public_url: "https://git.example.com"
+tui:
+  enabled: true          # the terminal UI over SSH; false leaves git and the SSH commands
+web:
+  enabled: false         # web UI on the HTTP port; sign in with ssh host web-login
 # Let unknown SSH keys create an account from the TUI.
 allow_registration: false
 # Let clients without a registered key / token read public repositories and
