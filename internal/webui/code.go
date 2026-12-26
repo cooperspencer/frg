@@ -28,9 +28,15 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	byUpdate(repos)
+	mine := 0
 	var feed []store.Event
 	var graph *activityGraph
 	if me := viewer(r); me != nil {
+		for _, rp := range repos {
+			if rp.OwnerID == me.ID {
+				mine++
+			}
+		}
 		if feed, err = u.F.Feed(r.Context(), me, 20); err != nil {
 			return err
 		}
@@ -41,9 +47,10 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 	return u.render(w, 200, "home", struct {
 		page
 		Repos []*store.Repo
+		Mine  int // of them, the viewer's own
 		Feed  []store.Event
 		Graph *activityGraph
-	}{u.page(r, "Repositories"), repos, feed, graph})
+	}{u.page(r, "Repositories"), repos, mine, feed, graph})
 }
 
 func byUpdate(rs []*store.Repo) {

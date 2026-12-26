@@ -3,7 +3,7 @@
 <div class="cols">
 <div class="maincol">
 {{with .Graph}}{{template "graph" .}}{{end}}
-<div class="bar"><h1>Repositories</h1><span class="grow"></span>
+<div class="bar"><h1>Repositories{{if .Repos}} <span class="reptotal">{{len .Repos}}</span>{{end}}</h1>{{if and .Me .Repos}}<a class="meta" href="{{path (printf "/%s" .Me.Name)}}">{{.Mine}} of them yours</a>{{end}}<span class="grow"></span>
   {{if .Repos}}<input type="search" class="filter" placeholder="Filter" aria-label="Filter repositories" data-filter>{{end}}</div>
 {{if .Repos}}{{template "repolist" .Repos}}<p class="empty" data-filter-empty hidden>No repository matches.</p>
 {{else if .Me}}<div class="hero"><h2>No repositories yet</h2><p>Create one here, or push a project: that creates it too.</p><a class="btn primary" href="/-/new">New repository</a></div>
