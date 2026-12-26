@@ -1,0 +1,13 @@
+{{define "content"}}
+{{template "adminnav" "users"}}
+<div class="sheet">
+<ul class="list">{{range .Users}}<li><a class="row" href="{{path (printf "/-/admin/users/%s" .Name)}}">{{template "avatar" .Name}}<span class="grow"><span class="ti">{{.Name}}</span>{{if .IsOrg}}<span class="pill">organization</span>{{end}}{{if .IsAdmin}}<span class="pill ok">admin</span>{{end}}</span>
+  <span class="when">{{if not .IsOrg}}{{plural .Keys "key"}} · {{end}}since {{template "time" .CreatedAt}}</span></a></li>{{end}}</ul>
+<form method="post" class="form card pad"><h2>New user</h2>
+  <label>Name<input name="name" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+  <label>SSH public key<textarea name="key" rows="3" placeholder="ssh-ed25519 AAAA… name" spellcheck="false"></textarea></label>
+  <label>Access of that key{{template "keyaccess" "full"}}</label>
+  <label class="check"><input type="checkbox" name="admin" value="1"> Site admin: can do everything on this server</label>
+  <div class="acts"><button class="btn primary">Create user</button></div></form>
+</div>
+{{end}}

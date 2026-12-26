@@ -403,32 +403,11 @@ func (x *keyAccessCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	ks, err := c.F.Store.SSHKeys(c.Ctx, c.User.ID)
-	if err != nil {
-		return err
-	}
-	if access != store.KeyAccessFull && isLastFullKey(ks, id) {
-		return fmt.Errorf("refusing to restrict your last full-access key")
-	}
-	if err := c.F.Store.SetSSHKeyAccess(c.Ctx, c.User.ID, id, access); err != nil {
+	if err := c.F.SetKeyAccess(c.Ctx, c.User, id, access); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "key %d access set to %s\n", id, access)
 	return nil
-}
-
-func isLastFullKey(ks []store.SSHKey, targetID int64) bool {
-	fullCount := 0
-	targetFull := false
-	for _, k := range ks {
-		if k.AllowsTUI() {
-			fullCount++
-			if k.ID == targetID {
-				targetFull = true
-			}
-		}
-	}
-	return targetFull && fullCount <= 1
 }
 
 type keyRmCmd struct {
@@ -443,14 +422,7 @@ func (x *keyRmCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	ks, _ := c.F.Store.SSHKeys(c.Ctx, c.User.ID)
-	if len(ks) == 1 {
-		return fmt.Errorf("refusing to remove your last key")
-	}
-	if isLastFullKey(ks, id) {
-		return fmt.Errorf("refusing to remove your last full-access key")
-	}
-	return c.F.Store.DeleteSSHKey(c.Ctx, c.User.ID, id)
+	return c.F.DeleteKey(c.Ctx, c.User, id)
 }
 
 // ---------------------------------------------------------------- tokens

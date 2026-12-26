@@ -1,7 +1,7 @@
 {{define "content"}}
 {{if not .Ref.Name}}
 <div class="hero"><h2>This repository is empty</h2><p>Push something to it:</p>
-<pre>git remote add origin {{.Repo.SSHURL}}
+<pre>git remote add origin {{or .Repo.SSHURL .Repo.HTTPURL}}
 git push -u origin {{.Repo.DefaultBranch}}</pre></div>
 {{else}}
 {{$base := printf "%s/" .Repo.Path}}
@@ -29,7 +29,7 @@ git push -u origin {{.Repo.DefaultBranch}}</pre></div>
 <aside class="side">
   {{with .Repo.Description}}<p class="about">{{.}}</p>{{end}}
   <h2>Clone</h2>
-  <div class="clone"><code>{{.Repo.SSHURL}}</code><button type="button" class="btn" data-copy="{{.Repo.SSHURL}}" aria-label="Copy SSH clone URL">Copy</button></div>
+  {{if .Repo.SSHURL}}<div class="clone"><code>{{.Repo.SSHURL}}</code><button type="button" class="btn" data-copy="{{.Repo.SSHURL}}" aria-label="Copy SSH clone URL">Copy</button></div>{{end}}
   <div class="clone"><code>{{.Repo.HTTPURL}}</code><button type="button" class="btn" data-copy="{{.Repo.HTTPURL}}" aria-label="Copy HTTP clone URL">Copy</button></div>
   <ul class="facts">
     <li><a href="{{path .Repo.Path}}/branches">{{plural (len .Refs.Branches) "branch"}}</a></li>

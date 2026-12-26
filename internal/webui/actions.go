@@ -28,13 +28,15 @@ func see(w http.ResponseWriter, r *http.Request, to string) error {
 // owners lists the accounts a user can create repositories in.
 func (u *UI) owners(r *http.Request) ([]string, error) {
 	me := viewer(r)
-	orgs, err := u.F.Store.UserOrgs(r.Context(), me.ID)
+	all, err := u.F.Store.ListUsers(r.Context())
 	if err != nil {
 		return nil, err
 	}
 	out := []string{me.Name}
-	for _, o := range orgs {
-		out = append(out, o.Org.Name)
+	for _, o := range all {
+		if o.IsOrg && u.F.Store.CanCreateIn(r.Context(), me, o) {
+			out = append(out, o.Name)
+		}
 	}
 	return out, nil
 }
@@ -45,7 +47,7 @@ type newRepoPage struct {
 	page
 	Owners            []string
 	Owner, Name, Desc string
-	Private           bool
+	Private, LFS      bool
 	Err               string
 }
 
@@ -58,8 +60,8 @@ func (u *UI) newRepo(w http.ResponseWriter, r *http.Request) error {
 	if r.Method != http.MethodPost {
 		return u.render(w, 200, "newrepo", d)
 	}
-	d.Name, d.Desc, d.Private = strings.TrimSpace(r.PostFormValue("name")), strings.TrimSpace(r.PostFormValue("description")), r.PostFormValue("private") != ""
-	rp, err := u.F.CreateRepoWith(r.Context(), viewer(r), d.Owner, d.Name, d.Desc, forge.RepoOptions{Private: d.Private})
+	d.Name, d.Desc, d.Private, d.LFS = line(r, "name"), line(r, "description"), ticked(r, "private"), ticked(r, "lfs")
+	rp, err := u.F.CreateRepoWith(r.Context(), viewer(r), d.Owner, d.Name, d.Desc, forge.RepoOptions{Private: d.Private, LFS: d.LFS})
 	if err != nil {
 		d.Err = err.Error()
 		return u.render(w, http.StatusUnprocessableEntity, "newrepo", d)
@@ -106,6 +108,7 @@ func (u *UI) watch(w http.ResponseWriter, r *http.Request) error {
 type newIssuePage struct {
 	page
 	Subject, Body, Err string
+	Column             string // of the board, for writers
 }
 
 func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
@@ -113,14 +116,26 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body")}
+	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column")}
 	if r.Method != http.MethodPost {
 		return u.render(w, 200, "newissue", d)
+	}
+	var col int64
+	if d.Column != "" {
+		if col, err = strconv.ParseInt(d.Column, 10, 64); err != nil {
+			return errors.New("invalid column")
+		}
 	}
 	i, err := u.F.CreateIssue(r.Context(), viewer(r), p.Repo.Repo, d.Subject, d.Body)
 	if err != nil {
 		d.Err = err.Error()
 		return u.render(w, http.StatusUnprocessableEntity, "newissue", d)
+	}
+	if d.Column != "" && p.Repo.CanWrite() { // at its top
+		if err := u.F.MoveCard(r.Context(), p.Me, p.Repo.Repo, i, col, 0); err != nil {
+			return fmt.Errorf("issue #%d is open, but it could not be put into that column: %w", i.Number, err)
+		}
+		return see(w, r, escapePath(p.Repo.Path()+"/board"))
 	}
 	return see(w, r, fmt.Sprintf("%s/issues/%d", p.Repo.Path(), i.Number))
 }
@@ -233,6 +248,16 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 				return fmt.Errorf("the pull request is merged, but its branch could not be deleted: %w", err)
 			}
 		}
+	case (action == "revert" || action == "cherry-pick") && i.IsPR:
+		do := u.F.RevertPR
+		if action == "cherry-pick" {
+			do = u.F.CherryPickPR
+		}
+		res, err := do(ctx, me, rp, i, applyOptions(r))
+		if err != nil {
+			return err
+		}
+		return applied(w, r, p, res)
 	default:
 		return store.ErrNotFound
 	}
@@ -540,14 +565,13 @@ func (u *UI) inboxRead(w http.ResponseWriter, r *http.Request) error {
 // failPost answers a refused action. Unlike page errors, those of the forge
 // say what to do about it, so they are shown.
 func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
-	d := struct {
-		page
-		Code int
-		Msg  string
-	}{page: u.page(r, "That didn't work"), Code: http.StatusUnprocessableEntity, Msg: err.Error()}
+	d := errorPage{page: u.page(r, "That didn't work"), Code: http.StatusUnprocessableEntity, Msg: err.Error()}
+	if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host {
+		d.Back = localPath(ref.RequestURI())
+	}
 	var tooBig *http.MaxBytesError
 	switch {
-	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound), errors.Is(err, forge.ErrNotFound):
 		u.fail(w, r, err)
 		return
 	case errors.Is(err, forge.ErrForbidden):

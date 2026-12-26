@@ -28,7 +28,7 @@ and secrets — without a browser.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
 - **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits.
 - **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
-- **Web UI, if you want one** — repositories, issues, pull requests with review and merge, pipelines and your inbox in the browser, in the same themes. Off by default; the TUI can be switched off too.
+- **Web UI, if you want one** — everything the terminal does, in the browser, in the same themes. Off by default; the TUI can be switched off too.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
 
 ## Screenshots
@@ -152,8 +152,13 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
   session also ends when its SSH key is removed or loses `full` access, after two weeks without use,
   and after 60 days at the latest.
-- Repository settings, collaborators, secrets, keys, tokens, releases, wiki edits and packages are
-  still for the TUI, SSH commands or the API.
+- The SSH address is shown only to signed-in users, on every page and in the API (`ssh_url`). Tell your
+  users where to connect; the sign-in page doesn't.
+- Everything else the TUI and the SSH commands do is there too: branches, tags, releases, revert and
+  cherry-pick, wiki editing with history, board columns, packages, pull request revisions and stacks;
+  *Settings* of a repository (people, protected branches, secrets, mirrors); *Settings* in the account
+  menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
+  *Administration* (users, runners, package cleanup).
 - Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
 - Part of the binary, and works without JavaScript, except for previews, line comments and dragging cards. Images in READMEs that point to other sites are
   loaded from there by the visitor's browser.

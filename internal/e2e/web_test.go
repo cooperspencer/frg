@@ -75,7 +75,7 @@ func (e *env) push(t *testing.T, repo string, files map[string]string) string {
 
 func TestWebOffByDefault(t *testing.T) {
 	e := setup(t)
-	if _, body, _ := e.page("/"); !strings.Contains(body, "terminal-first") {
+	if _, body, _ := e.page("/"); !strings.Contains(body, "/api/v1/docs") {
 		t.Errorf("/ should stay plain text without web.enabled: %q", body)
 	}
 	if code, _, _ := e.page("/-/search"); code != 404 {

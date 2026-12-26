@@ -7,6 +7,7 @@
   <p class="meta">commit <code>{{.Commit.SHA}}</code>{{range .Commit.Parents}} · parent <a href="{{path (printf "%s/commit/%s" $.Repo.Path .)}}"><code>{{sha .}}</code></a>{{end}}
     · <a href="{{path (printf "%s/tree/%s" .Repo.Path .Commit.SHA)}}">Browse files</a></p>
 </section>
+{{template "apply" dict "Form" .Apply "To" (path (printf "%s/commit/%s" .Repo.Path .Commit.SHA)) "What" "this commit"}}
 {{template "filelist" .Diff}}
 {{template "diff" .Diff}}
 {{end}}

@@ -1,5 +1,7 @@
 {{define "content"}}
-{{range .List}}<article class="card rel"><header class="fh"><h2>{{or .Title .Tag}}</h2><a class="pill" href="{{path (printf "%s/tree/%s" $.Repo.Path .Tag)}}">{{.Tag}}</a><span class="grow"></span><span class="meta">{{.Author}} · {{template "time" .CreatedAt}}</span></header>
+{{if .Repo.CanWrite}}<div class="bar"><span class="grow"></span><a class="btn primary" href="{{path .Repo.Path}}/releases/new">New release</a></div>{{end}}
+{{range .List}}<article class="card rel"><header class="fh"><h2>{{or .Title .Tag}}</h2><a class="pill" href="{{path (printf "%s/tree/%s" $.Repo.Path .Tag)}}">{{.Tag}}</a><span class="grow"></span><span class="meta">{{.Author}} · {{template "time" .CreatedAt}}</span>
+{{if $.Repo.CanWrite}}{{template "confirm" dict "Key" (printf "r%d" .ID) "To" (printf "%s/releases" (path $.Repo.Path)) "Do" "delete" "ID" .Tag "Label" "Delete" "Ask" (printf "Delete the release %s? Its tag stays." .Tag)}}{{end}}</header>
 {{if .Notes}}<div class="md pad">{{.HTML}}</div>{{end}}</article>
 {{else}}<p class="empty">No releases yet.</p>{{end}}
 {{end}}

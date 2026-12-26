@@ -320,12 +320,8 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			cmd := s.F.Cfg.SSHCommand()
-			if !s.F.Cfg.TUI.Enabled {
-				cmd += " help"
-			}
-			fmt.Fprintf(w, "%s\n\nThis forge is terminal-first. Connect with:\n\n    %s\n\nAPI: %s/api/v1  (docs: /api/v1/docs)\n",
-				s.F.Cfg.Name, cmd, s.F.Cfg.HTTP.PublicURL)
+			// strangers don't need to know where SSH listens
+			fmt.Fprintf(w, "%s\n\nAPI: %s/api/v1  (docs: /api/v1/docs)\n", s.F.Cfg.Name, s.F.Cfg.HTTP.PublicURL)
 			return
 		}
 		http.NotFound(w, r)

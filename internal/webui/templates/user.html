@@ -1,0 +1,25 @@
+{{define "content"}}
+{{template "adminnav" "users"}}{{$to := path (printf "/-/admin/users/%s" .User.Name)}}
+<div class="sheet">
+<div class="bar"><h1>{{.User.Name}}</h1>{{if .User.IsOrg}}<span class="pill">organization</span>{{end}}{{if .User.IsAdmin}}<span class="pill ok">admin</span>{{end}}<span class="grow"></span>
+  <a class="btn" href="{{path (printf "/%s" .User.Name)}}">Profile</a>{{if .User.IsOrg}}<a class="btn" href="{{path (printf "/-/orgs/%s" .User.Name)}}">Members</a>{{else if ne .User.ID .Me.ID}}
+  {{if .User.IsAdmin}}{{template "confirm" dict "Key" "adm" "To" $to "Do" "admin" "ID" "no" "Label" "Remove admin rights" "Ask" (printf "Take away %s's admin rights?" .User.Name)}}{{else}}{{template "confirm" dict "Key" "adm" "To" $to "Do" "admin" "ID" "yes" "Label" "Make admin" "Ask" (printf "Let %s do everything on this server?" .User.Name)}}{{end}}{{end}}</div>
+{{if not .User.IsOrg}}
+<h2>Keys</h2>
+{{if or .Keys .GPG}}<ul class="list">{{range .Keys}}<li class="row"><span class="grow"><span class="ti">{{or .Title "Unnamed key"}}</span><span class="meta"><code>{{.Fingerprint}}</code></span></span><span class="pill">SSH{{with .Access}} · {{.}}{{end}}</span></li>{{end}}{{range .GPG}}<li class="row"><span class="grow"><span class="ti">{{.KeyID}}</span><span class="meta">{{join .Emails ", "}}</span></span><span class="pill">GPG</span></li>{{end}}</ul>{{else}}<p class="empty">No keys: {{.User.Name}} can't sign in.</p>{{end}}
+<form method="post" class="form card pad"><h3>Add an SSH key</h3><input type="hidden" name="do" value="key">
+  <label>Public key<textarea name="key" rows="3" required placeholder="ssh-ed25519 AAAA… name" spellcheck="false"></textarea></label>
+  <label>Access{{template "keyaccess" "full"}}</label>
+  <div class="acts"><button class="btn primary">Add key</button></div></form>
+<details class="edit"><summary class="btn">Add a GPG key</summary><form method="post" class="form card pad"><input type="hidden" name="do" value="gpg">
+  <label>Public key<textarea name="key" rows="5" required placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----" spellcheck="false"></textarea></label>
+  <div class="acts"><button class="btn primary">Add key</button></div></form></details>
+{{end}}
+<form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
+  <p class="meta">Clone addresses and image names under {{.User.Name}}/ change with it, and the old ones stop working.</p>
+  <label>New name<input name="name" value="{{.User.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+  <div class="acts"><button class="btn">Rename</button></div></form>
+{{if ne .User.ID .Me.ID}}<section class="card pad danger-zone"><h2>Delete {{.User.Name}}</h2><p class="meta">All their repositories are deleted too.</p>
+  {{template "confirm" dict "Key" "del" "To" $to "Do" "delete" "Label" "Delete" "Ask" "This can't be undone." "Name" .User.Name}}</section>{{end}}
+</div>
+{{end}}

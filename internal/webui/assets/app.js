@@ -10,6 +10,15 @@
     document.cookie = `frg_theme=${encodeURIComponent(name)};path=/;max-age=31536000;samesite=lax${secure}`;
   });
 
+  // "Done." belongs to the change just made, not to a reload
+  if (location.search === "?saved") history.replaceState(null, "", location.pathname);
+
+  // on a narrow screen, tabs scroll: show the current one
+  for (const a of document.querySelectorAll(".tabs [aria-current]")) {
+    const n = a.parentElement;
+    if (a.offsetLeft + a.offsetWidth > n.offsetLeft + n.clientWidth) n.scrollLeft = a.offsetLeft - n.offsetLeft - 40;
+  }
+
   // branch menu
   $("[data-nav]")?.addEventListener("change", (e) => {
     if (e.target.value.startsWith("/")) location.href = e.target.value;
@@ -29,6 +38,11 @@
       setTimeout(() => (b.textContent = "Copy"), 1500);
     });
   }
+
+  // back to a form that didn't work, with what was typed in it
+  $("[data-back]")?.addEventListener("click", (e) => {
+    if (history.length > 1) { e.preventDefault(); history.back(); }
+  });
 
   // "/" focuses the search box
   document.addEventListener("keydown", (e) => {

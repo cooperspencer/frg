@@ -43,7 +43,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    /api/v1/repos                        repositories visible to you; ?owner=user-or-org, ?q=text
                                                 (name or description), ?page=&limit= (X-Total-Count)
                                                 each has owner_org, ssh_url, http_url, has_wiki and,
-                                                with a wiki, wiki_ssh_url / wiki_http_url
+                                                with a wiki, wiki_ssh_url / wiki_http_url (the ssh
+                                                ones only for authenticated callers)
     POST   /api/v1/repos                        {owner?, name, description?, private?, lfs?}
                                                 with "mirror": {url, username?, password?, interval?,
                                                 run_ci?} it creates a read-only pull mirror

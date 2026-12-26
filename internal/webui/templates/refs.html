@@ -1,10 +1,19 @@
 {{define "content"}}
-<div class="bar"><h1>{{if eq .Kind "tags"}}Tags{{else}}Branches{{end}}</h1><span class="grow"></span>
-<a class="btn" href="{{path .Repo.Path}}/{{if eq .Kind "tags"}}branches{{else}}tags{{end}}">{{if eq .Kind "tags"}}Branches{{else}}Tags{{end}}</a></div>
-{{if .List}}<ul class="list">{{range .List}}
+{{$tags := eq .Kind "tags"}}{{$to := printf "%s/%s" (path .Repo.Path) .Kind}}
+<div class="bar"><h1>{{if $tags}}Tags{{else}}Branches{{end}}</h1><span class="grow"></span>
+<a class="btn" href="{{path .Repo.Path}}/{{if $tags}}branches{{else}}tags{{end}}">{{if $tags}}Branches{{else}}Tags{{end}}</a></div>
+{{if and .Repo.CanPush .Branches}}<details class="edit"><summary class="btn primary">{{if $tags}}New tag{{else}}New branch{{end}}</summary><form method="post" action="{{$to}}" class="form card pad"><input type="hidden" name="do" value="create">
+  <div class="pair"><label class="grow">Name<input name="name" required placeholder="{{if $tags}}v1.2.0{{else}}feature/login{{end}}" autocomplete="off" spellcheck="false"></label>
+  <label class="grow">From a branch, tag or commit<input name="from" value="{{.Repo.DefaultBranch}}" list="from" autocomplete="off" spellcheck="false"></label></div>
+  <datalist id="from">{{range .Branches}}<option value="{{.}}">{{end}}</datalist>
+  {{if $tags}}<label>Message<textarea name="message" rows="3" placeholder="Optional. With one, it is an annotated tag."></textarea></label>{{end}}
+  <div class="acts"><button class="btn primary">Create {{if $tags}}tag{{else}}branch{{end}}</button></div></form></details>{{end}}
+{{if .List}}<ul class="list">{{range $n, $b := .List}}
 <li class="rowx"><a class="row grow" href="{{path (printf "%s/tree/%s" $.Repo.Path .Name)}}"><span class="grow"><span class="rn">{{.Name}}</span>
-{{if and (eq $.Kind "branches") (eq .Name $.Repo.DefaultBranch)}}<span class="pill">default</span>{{end}}<span class="desc">{{.Subject}}</span></span>
-<code class="sha">{{sha .SHA}}</code><span class="when">{{template "time" .When}}</span></a>
-{{if and $.Me (eq $.Kind "branches") (ne .Name $.Repo.DefaultBranch)}}{{if $.Repo.ForkOfName}}<a class="btn" href="{{path (printf "/%s/pulls/new" $.Repo.ForkOfName)}}?head={{$.Repo.FullName}}:{{.Name}}">Pull request</a>{{else}}<a class="btn" href="{{path $.Repo.Path}}/pulls/new?head={{.Name}}">Pull request</a>{{end}}{{end}}</li>{{end}}</ul>
+{{if and (not $tags) (eq .Name $.Repo.DefaultBranch)}}<span class="pill">default</span>{{end}}{{if .Protected}}<span class="pill">protected</span>{{end}}{{with .Release}}<span class="pill ok">release</span>{{end}}<span class="desc">{{.Subject}}</span></span>
+{{with .Run}}{{template "status" .Status}}{{end}}<code class="sha">{{sha .SHA}}</code><span class="when">{{template "time" .When}}</span></a>
+{{if and $.Me (not $tags) (ne .Name $.Repo.DefaultBranch)}}{{if $.Repo.ForkOfName}}<a class="btn" href="{{path (printf "/%s/pulls/new" $.Repo.ForkOfName)}}?head={{$.Repo.FullName}}:{{.Name}}">Pull request</a>{{else}}<a class="btn" href="{{path $.Repo.Path}}/pulls/new?head={{.Name}}">Pull request</a>{{end}}{{end}}
+{{if and $tags $.Repo.CanWrite (not .Release)}}<a class="btn" href="{{path $.Repo.Path}}/releases/new?tag={{.Name}}">Release</a>{{end}}
+{{if and $.Repo.CanPush (or $tags (ne .Name $.Repo.DefaultBranch))}}{{template "confirm" dict "Key" (printf "b%d" $n) "To" $to "Do" "delete" "ID" .Name "Label" "Delete" "Ask" (printf "Delete the %s %s?" (or (and $tags "tag") "branch") .Name)}}{{end}}</li>{{end}}</ul>
 {{else}}<p class="empty">No {{.Kind}} yet.</p>{{end}}
 {{end}}

@@ -1,6 +1,6 @@
 {{define "content"}}
-{{if .Branches}}<form method="post" class="bar runform"><label>Run on <select name="ref">{{range .Branches}}<option{{if eq . $.Repo.DefaultBranch}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-<input name="pipeline" placeholder="Pipeline (all manual ones)" aria-label="Pipeline name"><button class="btn">Run pipeline</button></form>{{end}}
+<div class="bar">{{if .Branches}}<form method="post" class="bar runform"><label>Run on <select name="ref">{{range .Branches}}<option{{if eq . $.Repo.DefaultBranch}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+<input name="pipeline" placeholder="Pipeline (all manual ones)" aria-label="Pipeline name"><button class="btn">Run pipeline</button></form>{{end}}<span class="grow"></span><a class="btn" href="{{path .Repo.Path}}/runs/lint">Check pipeline files</a></div>
 <div data-live="{{if .Live}}1{{end}}">
 {{if .Runs}}<ul class="list">{{range .Runs}}
 <li><a class="row" href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}"><span class="stc">{{template "status" .Status}}</span>

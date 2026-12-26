@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -81,10 +82,10 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		tab = "pulls"
 	}
 	view := r.PathValue("view")
-	if view != "" && view != "commits" && view != "files" {
+	if view != "" && view != "commits" && view != "files" && view != "revisions" {
 		return store.ErrNotFound
 	}
-	p, _, err := u.repo(r, tab, "")
+	p, g, err := u.repo(r, tab, "")
 	if err != nil {
 		return err
 	}
@@ -123,6 +124,11 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Blockers []string
 		Lanes    []forge.BoardLane
 		Lane     int64 // the column the issue is in
+
+		Revisions    []store.PRRevision
+		Inter        *interdiff
+		Below, Above []*store.Issue // the stack: pull requests this one builds on, and those built on it
+		Apply        *applyForm     // to revert or cherry-pick it
 	}{page: p, Issue: i, View: view, Body: comments(i.Body, p.Repo.FullName())}
 	for _, c := range cs {
 		data.Comments = append(data.Comments, comment{c, comments(c.Body, p.Repo.FullName())})
@@ -142,6 +148,21 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if i.IsPR {
+		if data.Revisions, err = u.F.PRRevisions(ctx, p.Me, p.Repo.Repo, i); err != nil {
+			return err
+		}
+		data.Below, data.Above = u.F.PRStack(ctx, p.Repo.Repo, i)
+		if view == "revisions" {
+			if data.Inter, err = u.interdiffOf(r, p, i, len(data.Revisions)); err != nil {
+				return err
+			}
+			slices.Reverse(data.Revisions)
+		}
+		if i.PR.MergeSHA != "" && view == "" {
+			if data.Apply, err = u.applyForm(r, p, g, i.PR.BaseBranch); err != nil {
+				return err
+			}
+		}
 		if st, err := u.F.PRStatus(ctx, p.Repo.Repo, i); err == nil {
 			data.Status = st
 			if i.State == "open" && p.Repo.CanWrite() {
@@ -210,7 +231,7 @@ func (u *UI) runs(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	rs, err := u.F.Store.Runs(r.Context(), p.Repo.ID, 100)
+	rs, err := u.F.Store.Runs(r.Context(), p.Repo.ID, 300)
 	if err != nil {
 		return err
 	}
@@ -316,7 +337,7 @@ func pickJob(jobs []*store.Job, id string) *store.Job {
 	return nil
 }
 
-// ---------------------------------------------------------------- releases & wiki
+// ---------------------------------------------------------------- releases
 
 func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
 	p, _, err := u.repo(r, "releases", "Releases")
@@ -339,40 +360,6 @@ func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
 		page
 		List []release
 	}{p, list})
-}
-
-func (u *UI) wiki(w http.ResponseWriter, r *http.Request) error {
-	ctx := r.Context()
-	p, _, err := u.repo(r, "wiki", "Wiki")
-	if err != nil {
-		return err
-	}
-	pages, err := u.F.WikiPages(ctx, viewer(r), p.Repo.Repo)
-	if err != nil {
-		return err
-	}
-	data := struct {
-		page
-		Pages []forge.WikiPage
-		Cur   *forge.WikiPage
-		HTML  template.HTML
-	}{page: p, Pages: pages}
-	name := r.PathValue("page")
-	if name == "" && len(pages) > 0 {
-		name = pages[0].Path // Home comes first
-	}
-	if name != "" {
-		cur, src, err := u.F.WikiPageContent(ctx, viewer(r), p.Repo.Repo, name, "")
-		if err != nil {
-			return store.ErrNotFound
-		}
-		data.Cur = cur
-		data.Title = cur.Name + " · " + data.Title
-		data.HTML = markdown(mdDocs, wikiLinks(src), func(q string, _ bool) string {
-			return p.Repo.Path() + "/wiki/" + strings.TrimPrefix(strings.TrimSuffix(q, ".md"), "/")
-		}, p.Repo.FullName())
-	}
-	return u.render(w, 200, "wiki", data)
 }
 
 // ---------------------------------------------------------------- search

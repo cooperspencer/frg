@@ -1,0 +1,10 @@
+{{define "content"}}
+{{template "adminnav" "server"}}
+<div class="sheet">
+<ul class="list"><li class="row"><span class="grow">Version</span><code>{{.Version}}</code></li><li class="row"><span class="grow">Users</span><span>{{.Users}}</span></li></ul>
+{{if .Pkgs}}<form method="post" class="form card pad"><h2>Clean up packages</h2><input type="hidden" name="do" value="gc">
+  <p class="meta">Removes data that no package uses any more. The server also does this on its own.</p>
+  {{with .GC}}<p role="status">Removed {{plural64 .Blobs "blob"}} ({{bytes .Bytes}}), {{plural64 .Links "stale link"}}, {{plural64 .Uploads "abandoned upload"}} and {{plural64 .Packages "empty package"}}.</p>{{end}}
+  <div class="acts"><button class="btn">Clean up now</button></div></form>{{end}}
+</div>
+{{end}}

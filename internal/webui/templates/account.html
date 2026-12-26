@@ -1,0 +1,60 @@
+{{define "content"}}
+{{template "accnav" .Section}}
+<div class="sheet">
+{{if eq .Section ""}}
+<form method="post" class="form card pad"><h2>Profile</h2><input type="hidden" name="do" value="profile">
+  <label>Full name<input name="full_name" value="{{.Me.FullName}}" autocomplete="name"></label>
+  <label>Email<input name="email" value="{{.Me.Email}}" autocomplete="email"></label>
+  <p class="meta">Used for commits made here, like merges, and to match your signed commits to you.</p>
+  <div class="acts"><button class="btn primary">Save</button></div></form>
+<form method="post" class="form card pad"><h2>Theme</h2><input type="hidden" name="do" value="theme">
+  <label>For your account<select name="theme"><option value="">Server default ({{.Default}})</option>{{range .Themes}}<option{{if eq . $.Current}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <p class="meta">Applies here and in the terminal. The picker at the bottom of the page changes only this browser.</p>
+  <div class="acts"><button class="btn">Save</button></div></form>
+<form method="post" class="form card pad"><h2>Change your user name</h2><input type="hidden" name="do" value="rename">
+  <p class="meta">Clone addresses and image names under {{.Me.Name}}/ change with it, and the old ones stop working.</p>
+  <label>New name<input name="name" value="{{.Me.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+  <div class="acts"><button class="btn">Rename</button></div></form>
+
+{{else if eq .Section "keys"}}
+<h2>SSH keys</h2>
+<p class="meta">Your SSH keys are how you sign in and use git. Removing one also ends the browser sessions it started.</p>
+<ul class="list">{{range .Keys}}<li class="row wrapx"><span class="grow"><span class="ti">{{or .Title "Unnamed key"}}</span><span class="meta"><code>{{.Fingerprint}}</code> · added {{template "time" .CreatedAt}}</span></span>
+  <form method="post" class="pair"><input type="hidden" name="do" value="access"><input type="hidden" name="id" value="{{.ID}}">{{template "keyaccess" .Access}}<button class="btn">Change</button></form>
+  {{template "confirm" dict "Key" (printf "k%d" .ID) "To" "/-/account/keys" "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (printf "Remove the key %s? If you signed in with it, you are signed out." .Title)}}</li>{{end}}</ul>
+<form method="post" class="form card pad"><h3>Add an SSH key</h3><input type="hidden" name="do" value="add">
+  <label>Public key<textarea name="key" rows="3" required placeholder="ssh-ed25519 AAAA… name" spellcheck="false"></textarea></label>
+  <label>Access{{template "keyaccess" "full"}}</label>
+  <div class="acts"><button class="btn primary">Add key</button></div></form>
+<h2>GPG keys</h2>
+<p class="meta">Commits signed with these keys are shown as verified.</p>
+{{if .GPG}}<ul class="list">{{range .GPG}}<li class="row"><span class="grow"><span class="rn">{{.KeyID}}</span><span class="meta">{{if .Emails}}{{join .Emails ", "}}{{else}}{{.PrimaryUID}}{{end}} · added {{template "time" .CreatedAt}}{{if not .ExpiresAt.IsZero}} · expires {{date .ExpiresAt}}{{end}}</span></span>
+  {{template "confirm" dict "Key" (printf "g%d" .ID) "To" "/-/account/keys" "Do" "gpg-remove" "ID" .ID "Label" "Remove" "Ask" (printf "Remove the key %s? Commits signed with it stop being verified." .KeyID)}}</li>{{end}}</ul>{{else}}<p class="empty">No GPG keys.</p>{{end}}
+<form method="post" class="form card pad"><h3>Add a GPG key</h3><input type="hidden" name="do" value="gpg">
+  <label>Public key<textarea name="key" rows="5" required placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----" spellcheck="false"></textarea></label>
+  <p class="meta"><code>gpg --armor --export KEY-ID</code> prints it.</p>
+  <div class="acts"><button class="btn primary">Add key</button></div></form>
+
+{{else if eq .Section "tokens"}}
+<p class="meta">For the API, git over HTTPS and the package registry. A token stands in for your password.</p>
+{{with .NewToken}}<section class="card pad fresh" role="status"><h2>Your new token</h2><p>Copy it now. It isn't shown again.</p><div class="clone"><code>{{.}}</code><button type="button" class="btn" data-copy="{{.}}">Copy</button></div>
+<p class="meta">It may do this: {{$.NewWhat}}. Try it: <code>curl -H 'Authorization: Bearer TOKEN' {{$.API}}</code></p></section>{{end}}
+{{if .Tokens}}<ul class="list">{{range .Tokens}}<li class="row"><span class="grow"><span class="ti">{{.Name}}</span><span class="meta">{{.Grant.Summary}} · {{expiry . $.Now}} · {{if gt .LastUsed.Unix 0}}used {{template "time" .LastUsed}}{{else}}never used{{end}}</span></span>
+  {{template "confirm" dict "Key" (printf "t%d" .ID) "To" "/-/account/tokens" "Do" "revoke" "ID" .ID "Label" "Revoke" "Ask" (printf "Revoke %s? Whatever uses it stops working." .Name)}}</li>{{end}}</ul>{{else}}<p class="empty">No tokens yet.</p>{{end}}
+<form method="post" class="form card pad"><h2>New token</h2><input type="hidden" name="do" value="create">
+  <div class="pair"><label class="grow">Name<input name="name" required maxlength="64" placeholder="What it is for" autocomplete="off"></label>
+  <label>Expires<select name="expires">{{range .Expiries}}<option{{if eq . "90 days"}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>Or on a date<input type="date" name="until"></label></div>
+  <fieldset><legend>What it may do</legend>{{range .Scopes}}<label class="lvl"><span class="grow">{{.Label}}</span><select name="{{.Scope}}"><option value="">Nothing</option><option value="read"{{if eq .Scope "code"}} selected{{end}}>Read</option><option value="write">Read and write</option></select></label>{{end}}
+  <label class="check"><input type="checkbox" name="admin" value="1"> Settings: create and delete repositories, people, secrets, mirrors, protected branches</label>
+  {{if .Me.IsAdmin}}<label class="check"><input type="checkbox" name="site-admin" value="1"> Site administration: every repository, users and runners</label>{{end}}
+  <label class="check"><input type="checkbox" name="full" value="1"> Everything you can do yourself, whatever is chosen above</label></fieldset>
+  <label>Only for these repositories<input name="repos" placeholder="All of them, or for example {{.Me.Name}}/app, {{.Me.Name}}/*" autocomplete="off" spellcheck="false"></label>
+  <div class="acts"><button class="btn primary">Create token</button></div></form>
+
+{{else}}
+{{template "secrets" dict "List" .Secrets "To" "/-/account/secrets" "Hint" "For the pipelines of all your repositories. A repository's own secret with the same name wins."}}
+{{if .Pkgs}}<h2>Package signing keys</h2>{{template "signing" dict "Owner" .Me.Name "To" "/-/account/secrets"}}{{end}}
+{{end}}
+</div>
+{{end}}

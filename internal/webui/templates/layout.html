@@ -23,7 +23,7 @@
       <a class="btn" href="/-/new">New repository</a>
       <a class="inbox" href="/-/inbox">Inbox{{if .Unread}}<b>{{.Unread}}</b>{{end}}</a>
       <details class="menu"><summary aria-label="Account menu">{{template "avatar" .Me.Name}}</summary>
-        <div><p>Signed in as <b>{{.Me.Name}}</b></p><a href="{{path (printf "/%s" .Me.Name)}}">Your profile</a><a href="/-/sessions">Sessions</a>
+        <div><p>Signed in as <b>{{.Me.Name}}</b></p><a href="{{path (printf "/%s" .Me.Name)}}">Your profile</a><a href="/-/account">Settings</a><a href="/-/orgs">Organizations</a>{{if .Me.SiteAdmin}}<a href="/-/admin/users">Administration</a>{{end}}
         <form method="post" action="/-/logout"><button>Sign out</button></form></div></details>
     {{else}}<a class="btn" href="{{.Login}}">Sign in</a>{{end}}
     </nav>
@@ -31,11 +31,10 @@
 </header>
 {{with .Repo}}{{template "repohead" .}}{{end}}
 <main class="wrap" id="main">
+{{if .Saved}}<p class="saved" role="status">Done.</p>{{end}}
 {{block "content" .}}{{end}}
 </main>
 <footer class="wrap foot">
-  <span>{{if .TUI}}Also in your terminal:{{else}}Over SSH:{{end}}</span>
-  <code>{{.SSH}}{{if not .TUI}} help{{end}}</code>
   <a href="/api/v1/docs">API</a>
   <label><span>Theme</span>
     <select data-theme-pick>{{range .Themes}}<option{{if eq . $.Theme}} selected{{end}}>{{.}}</option>{{end}}</select></label>

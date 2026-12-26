@@ -1,8 +1,17 @@
 {{define "content"}}
-<div class="lanes"{{if .Repo.CanWrite}} data-board="{{path .Repo.Path}}/issues"{{end}}>{{range .Board.Lanes}}
-<section class="lane" data-column="{{.Column.ID}}"><h2>{{.Column.Name}} <span class="no">{{add (len .Cards) .Hidden}}</span></h2>
+{{$to := printf "%s/board" (path .Repo.Path)}}{{$last := add (len .Board.Lanes) -1}}
+<div class="lanes"{{if .Repo.CanWrite}} data-board="{{path .Repo.Path}}/issues"{{end}}>{{range $n, $l := .Board.Lanes}}
+<section class="lane" data-column="{{.Column.ID}}"><header><h2>{{.Column.Name}} <span class="no">{{add (len .Cards) .Hidden}}</span></h2>
+{{if and $.Me (ne $n $last)}}<a class="btn sm" href="{{path $.Repo.Path}}/issues/new?column={{.Column.ID}}" aria-label="New issue in {{.Column.Name}}" title="New issue">+</a>{{end}}
+{{if $.Repo.CanWrite}}<button type="button" class="btn sm" popovertarget="col{{.Column.ID}}" aria-label="Change {{.Column.Name}}">⋯</button>
+<div class="pop form" id="col{{.Column.ID}}" popover><h2>{{.Column.Name}}</h2>
+  <form method="post" action="{{$to}}" class="pair"><input type="hidden" name="do" value="rename"><input type="hidden" name="id" value="{{.Column.ID}}"><label class="grow">Name<input name="name" value="{{.Column.Name}}" required autocomplete="off"></label><button class="btn">Rename</button></form>
+  <form method="post" action="{{$to}}" class="pair"><input type="hidden" name="id" value="{{.Column.ID}}">{{if $n}}<button class="btn" name="do" value="left">Move left</button>{{end}}{{if ne $n $last}}<button class="btn" name="do" value="right">Move right</button>{{end}}<span class="grow"></span>
+  <button class="btn danger" name="do" value="delete">Delete column</button></form>
+  <p class="meta">{{if eq $n $last}}Closed issues are in the last column.{{else}}When a column is deleted, its issues go to the first one.{{end}}</p></div>{{end}}</header>
 {{range .Cards}}<a class="card pad kc" data-card="{{.Number}}" href="{{path (printf "%s/issues/%d" $.Repo.Path .Number)}}"><span class="ti">{{.Title}}</span>
 <span class="meta">#{{.Number}} · {{.Author}}</span>{{if .Labels}}<span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}</span>{{end}}</a>{{else}}<p class="none">Nothing here.</p>{{end}}
 {{if .Hidden}}<a class="meta" href="{{path $.Repo.Path}}/issues?state=closed">{{.Hidden}} older</a>{{end}}</section>
-{{end}}</div>
+{{end}}
+{{if .Repo.CanWrite}}<details class="edit addcol"><summary class="btn">New column</summary><form method="post" action="{{$to}}" class="form card pad"><input type="hidden" name="do" value="add"><label>Name<input name="name" required autocomplete="off"></label><button class="btn primary">Add</button></form></details>{{end}}</div>
 {{end}}

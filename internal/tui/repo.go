@@ -578,11 +578,7 @@ func (s *repoState) refKey(k string, ref gitx.Ref) (tea.Cmd, bool) {
 				if !ref.IsTag {
 					return f.DeleteBranch(c, s.ctx.User, s.repo, ref.Name) // checks protection
 				}
-				if err := s.git.DeleteRef(c, ref.Full); err != nil {
-					return err
-				}
-				f.RefChanged(c, s.ctx.User, s.repo, ref.Full, ref.SHA, gitx.ZeroSHA)
-				return nil
+				return f.DeleteTag(c, s.ctx.User, s.repo, ref.Name)
 			}, "deleted "+ref.Name, refreshCmd)
 		})), true
 	}
@@ -879,7 +875,7 @@ func (s *repoState) releasesTab() *Tab {
 					return toastErr(forgeForbidden), true
 				}
 				return push(NewConfirm(s.ctx, "Delete release "+r.Tag+"? (the tag is kept)", func() tea.Cmd {
-					return do(func() error { return f.Store.DeleteRelease(c, s.repo.ID, r.Tag) }, "release deleted", refreshCmd)
+					return do(func() error { return f.DeleteRelease(c, s.ctx.User, s.repo, r.Tag) }, "release deleted", refreshCmd)
 				})), true
 			}
 		}

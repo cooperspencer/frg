@@ -6,6 +6,7 @@
     <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
       <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div>
     {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
+    {{with .Pull}}<p class="fork">mirror of {{.URL}} · read-only · {{if .LastError}}<span class="bad-t">last sync failed</span>{{else if gt .LastSync.Unix 0}}synced {{template "time" .LastSync}}{{else}}first sync is running{{end}}</p>{{end}}
     <nav class="tabs" aria-label="Repository">
       <a href="{{path .Path}}"{{if eq .Tab "code"}} aria-current="page"{{end}}>Code</a>
       <a href="{{path .Path}}/issues"{{if eq .Tab "issues"}} aria-current="page"{{end}}>Issues{{if .Issues}}<b>{{.Issues}}</b>{{end}}</a>
@@ -13,7 +14,10 @@
       <a href="{{path .Path}}/board"{{if eq .Tab "board"}} aria-current="page"{{end}}>Board</a>
       <a href="{{path .Path}}/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Pipelines</a>
       <a href="{{path .Path}}/releases"{{if eq .Tab "releases"}} aria-current="page"{{end}}>Releases</a>
-      {{if .HasWiki}}<a href="{{path .Path}}/wiki"{{if eq .Tab "wiki"}} aria-current="page"{{end}}>Wiki</a>{{end}}
+      {{if or .HasWiki .CanWrite}}<a href="{{path .Path}}/wiki"{{if eq .Tab "wiki"}} aria-current="page"{{end}}>Wiki</a>{{end}}
+      {{if .Packages}}<a href="{{path .Path}}/packages"{{if eq .Tab "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}
+      <a href="{{path .Path}}/activity"{{if eq .Tab "activity"}} aria-current="page"{{end}}>Activity</a>
+      {{if .IsAdmin}}<a href="{{path .Path}}/settings"{{if eq .Tab "settings"}} aria-current="page"{{end}}>Settings</a>{{end}}
     </nav>
   </div>
 </div>
@@ -126,3 +130,94 @@
   <div class="md edpre" hidden></div>
 </div>
 {{end}}
+
+{{/* A button that asks before it does something: Key (unique on the page), To, Do, ID, Label, Ask, Yes,
+     and Name if it has to be typed. A native popover, so it needs no script. */}}
+{{define "confirm"}}<button type="button" class="btn{{if .Name}} bad{{end}}" popovertarget="p-{{.Key}}"{{with .Aria}} aria-label="{{.}}"{{end}}>{{.Label}}</button>
+<form method="post" action="{{.To}}" class="form pop" id="p-{{.Key}}" popover>
+  <p>{{.Ask}}</p>
+  <input type="hidden" name="do" value="{{.Do}}"><input type="hidden" name="id" value="{{.ID}}">{{with .File}}<input type="hidden" name="file" value="{{.}}">{{end}}
+  {{with .Name}}<label><span>Type <code>{{.}}</code> to confirm</span><input name="confirm" required autocomplete="off" spellcheck="false"></label>{{end}}
+  <div class="acts"><button type="button" class="btn" popovertarget="p-{{.Key}}" popovertargetaction="hide">Cancel</button><button class="btn danger">{{or .Yes .Label}}</button></div>
+</form>{{end}}
+
+{{define "keyaccess"}}<select name="access" aria-label="Access">
+  <option value="full"{{if or (eq . "") (eq . "full")}} selected{{end}}>Everything: sign in, commands and git</option>
+  <option value="git"{{if eq . "git"}} selected{{end}}>Git only: pull and push</option>
+  <option value="git-read"{{if eq . "git-read"}} selected{{end}}>Git only: pull</option></select>{{end}}
+
+{{/* CI secrets: List, To, Hint */}}
+{{define "secrets"}}
+{{$to := .To}}<p class="meta">{{.Hint}} Values are stored encrypted and can't be read again. Only jobs that list a secret under <code>secrets:</code> receive it.</p>
+{{if .List}}<ul class="list">{{range $n, $s := .List}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">set {{template "time" .UpdatedAt}}</span></span>
+  {{template "confirm" dict "Key" (printf "sec%d" $n) "To" $to "Do" "remove" "ID" .Name "Label" "Remove" "Ask" (printf "Remove the secret %s? Jobs that need it will fail." .Name)}}</li>{{end}}</ul>
+{{else}}<p class="empty">No secrets yet.</p>{{end}}
+<form method="post" action="{{$to}}" class="form card pad"><h3>Set a secret</h3><input type="hidden" name="do" value="set">
+  <label>Name<input name="name" required maxlength="100" placeholder="DEPLOY_TOKEN" autocomplete="off" spellcheck="false"></label>
+  <label>Value<textarea name="value" rows="3" required autocomplete="off" spellcheck="false"></textarea></label>
+  <p class="meta">A secret that exists already gets the new value.</p>
+  <div class="acts"><button class="btn primary">Save secret</button></div></form>
+{{end}}
+
+{{/* keys that sign Linux packages: Owner, To */}}
+{{define "signing"}}
+<p class="meta">Linux packages of {{.Owner}} are signed with these keys, so that package managers can check them.</p>
+<ul class="list">
+  <li class="row"><span class="grow"><span class="ti">OpenPGP</span><span class="meta">Debian and RPM</span></span><a class="btn" href="{{path (printf "/-/signing-key/%s/pgp" .Owner)}}">Show public key</a>
+    {{template "confirm" dict "Key" "pgp" "To" .To "Do" "rotate" "ID" "pgp" "Label" "Replace" "Ask" "Replace the OpenPGP key? Every machine that installs these packages has to trust the new key first."}}</li>
+  <li class="row"><span class="grow"><span class="ti">RSA</span><span class="meta">Alpine</span></span><a class="btn" href="{{path (printf "/-/signing-key/%s/rsa" .Owner)}}">Show public key</a>
+    {{template "confirm" dict "Key" "rsa" "To" .To "Do" "rotate" "ID" "rsa" "Label" "Replace" "Ask" "Replace the RSA key? Every machine that installs these packages has to trust the new key first."}}</li>
+</ul>
+{{end}}
+
+{{/* revert and cherry-pick: Form (applyForm), To, What */}}
+{{define "apply"}}
+<div class="bar">
+{{with .Form}}
+<details class="edit"><summary class="btn">Revert</summary><form method="post" action="{{$.To}}/revert" class="form card pad">
+  <p>Undoes {{$.What}} with a new commit.</p>
+  <div class="pair"><label>On branch<select name="branch">{{range .Branches}}<option{{if eq . $.Form.Revert}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>How<select name="how"><option value="direct">Commit to the branch</option><option value="pr"{{if .PR}} selected{{end}}>Open a pull request</option></select></label></div>
+  <div class="acts"><button class="btn primary">Revert</button></div></form></details>
+<details class="edit"><summary class="btn">Cherry-pick</summary><form method="post" action="{{$.To}}/cherry-pick" class="form card pad">
+  <p>Applies {{$.What}} to another branch.</p>
+  <div class="pair"><label>To branch<select name="branch" required><option value="">Choose a branch</option>{{range .Branches}}<option>{{.}}</option>{{end}}</select></label>
+  <label>How<select name="how"><option value="direct">Commit to the branch</option><option value="pr">Open a pull request</option></select></label></div>
+  <div class="acts"><button class="btn primary">Cherry-pick</button></div></form></details>
+{{end}}</div>
+{{end}}
+
+{{/* a mirror's address and login: mirrorForm */}}
+{{define "mirrorfields"}}
+<label>Address of the other repository<input name="url" value="{{.URL}}" required placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git" autocomplete="off" spellcheck="false"></label>
+<div class="pair"><label class="grow">User name<input name="username" value="{{.Username}}" placeholder="Only for https" autocomplete="off" spellcheck="false"></label>
+<label class="grow">Password or token<input type="password" name="password" placeholder="{{if .Secret}}Leave empty to keep it{{else}}Only for https{{end}}" autocomplete="new-password"></label></div>
+<label>Sync<select name="interval">{{range .Intervals}}<option value="{{.}}"{{if eq . $.Every}} selected{{end}}>{{if eq . "0"}}only after pushes{{else}}{{if not $.Pull}}after pushes and {{end}}every {{interval .}}{{end}}</option>{{end}}</select></label>
+{{if .Pull}}<label class="check"><input type="checkbox" name="ci" value="1"{{if .RunCI}} checked{{end}}> Run pipelines for mirrored commits</label>{{end}}
+{{end}}
+
+{{/* a branch protection rule: Rule, To, Old */}}
+{{define "rule"}}{{$r := .Rule}}
+<form method="post" action="{{.To}}" class="form card pad"><input type="hidden" name="do" value="set"><input type="hidden" name="id" value="{{.Old}}">
+  <label>Branch<input name="pattern" value="{{$r.Pattern}}" required placeholder="main or release/*" autocomplete="off" spellcheck="false"></label>
+  <label>Who may push to it directly<select name="push"><option value="write"{{if eq $r.Push "write"}} selected{{end}}>Everyone with write access</option><option value="admin"{{if eq $r.Push "admin"}} selected{{end}}>Admins only</option><option value="none"{{if eq $r.Push "none"}} selected{{end}}>Nobody: changes need a pull request</option></select></label>
+  <div class="pair"><label>Approvals to merge<input type="number" name="approvals" min="0" max="20" value="{{$r.Approvals}}"></label>
+  <label class="grow">Pipelines that must pass<input name="checks" value="{{join $r.Checks ", "}}" placeholder="Names, separated by commas; * for all of them" autocomplete="off"></label></div>
+  <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
+  <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
+  <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow force pushes</label>
+  <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting the branch</label>
+  <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>
+  <div class="acts"><button class="btn primary">{{if .Old}}Save{{else}}Protect branch{{end}}</button></div></form>
+{{end}}
+
+{{define "events"}}
+{{if .}}<ul class="list">{{range .}}<li class="row"><span class="grow">{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>
+{{else}}<p class="empty">Nothing has happened yet.</p>{{end}}
+{{end}}
+
+{{define "homenav"}}<nav class="tabs sub" aria-label="Overview"><a href="/"{{if eq .At "repos"}} aria-current="page"{{end}}>Repositories</a>{{if .Pkgs}}<a href="/-/packages"{{if eq .At "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}<a href="/-/activity"{{if eq .At "activity"}} aria-current="page"{{end}}>Activity</a></nav>{{end}}
+
+{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
+
+{{define "adminnav"}}<nav class="tabs sub" aria-label="Administration"><a href="/-/admin/users"{{if eq . "users"}} aria-current="page"{{end}}>Users</a><a href="/-/admin/runners"{{if eq . "runners"}} aria-current="page"{{end}}>Runners</a><a href="/-/admin"{{if eq . "server"}} aria-current="page"{{end}}>Server</a></nav>{{end}}

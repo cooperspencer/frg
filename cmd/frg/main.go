@@ -25,6 +25,7 @@ import (
 	"github.com/cooperspencer/frg/internal/sshd"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/web"
+	"github.com/cooperspencer/frg/internal/webui"
 	"github.com/rs/zerolog"
 )
 
@@ -122,7 +123,7 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) 
 
 func main() {
 	legacyEnv()
-	sshd.Version = version
+	sshd.Version, webui.Version = version, version
 	args := compatArgs(os.Args[1:])
 	var c cli
 	parser, err := newParser(&c)

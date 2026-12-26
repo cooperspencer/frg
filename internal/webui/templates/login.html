@@ -10,8 +10,8 @@
   <button class="btn primary">Sign in as {{.As.Name}}</button>
 </form>
 {{else}}
-<p>Your SSH key is your account. Run this in a terminal and open the link it prints:</p>
-<div class="clone"><code>{{.SSH}} web-login</code><button type="button" class="btn" data-copy="{{.SSH}} web-login">Copy</button></div>
+<p>Your SSH key is your account. Connect to this server over SSH with the command <code>web-login</code>, as you do for git, and open the link it prints:</p>
+<pre class="cmd">ssh … web-login</pre>
 <form method="post" action="/-/login" class="form">
   <label>Or paste the link here<input name="code" autocomplete="off" spellcheck="false" required></label>
   <input type="hidden" name="next" value="{{.Next}}">

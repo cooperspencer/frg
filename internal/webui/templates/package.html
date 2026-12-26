@@ -1,0 +1,17 @@
+{{define "content"}}
+<div class="ih"><h1><span class="own">{{.Pkg.Owner}}/</span>{{.Pkg.Name}} <span class="pill">{{.Pkg.Type}}</span></h1>
+<p class="meta">{{with .Linked}}Belongs to <a href="{{path (printf "/%s" .FullName)}}">{{.FullName}}</a>, with the same permissions.{{else}}Private to {{.Pkg.Owner}}: there is no repository of the same name.{{end}} Updated {{template "time" .Pkg.UpdatedAt}}.</p></div>
+<section class="card pad">{{range .Usage}}<p class="meta">{{.Label}}</p><div class="clone"><code>{{.Text}}</code><button type="button" class="btn" data-copy="{{.Text}}">Copy</button></div>{{end}}</section>
+{{$c := eq .Pkg.Type "container"}}
+<h2>{{if $c}}Tags{{else}}Files{{end}}</h2>
+{{if .Rows}}<ul class="list">{{range $n, $x := .Rows}}<li class="row"><span class="grow"><span class="rn">{{if .File}}<a href="?file={{.Digest}}">{{.File}}</a>{{else}}{{.Version}}{{end}}</span>
+  <span class="meta">{{if .File}}{{.Version}} · {{end}}{{with .Kind}}{{.}} · {{end}}{{with .Channel}}{{.}} · {{end}}{{bytes .Size}}{{with .By}} · by {{.}}{{end}} · <code title="{{.Digest}}">{{digest .Digest}}</code></span></span><span class="when">{{template "time" .When}}</span>
+  {{if $.Write}}{{if .File}}{{template "confirm" dict "Key" (printf "f%d" $n) "To" $.Href "Do" "delete-version" "ID" .Version "File" .File "Label" "Delete" "Ask" (printf "Delete %s from version %s?" .File .Version)}}
+  {{template "confirm" dict "Key" (printf "v%d" $n) "To" $.Href "Do" "delete-version" "ID" .Version "Label" "Delete version" "Yes" "Delete" "Ask" (printf "Delete every file of version %s?" .Version)}}
+  {{else}}{{template "confirm" dict "Key" (printf "f%d" $n) "To" $.Href "Do" "delete-version" "ID" .Version "Label" "Delete" "Ask" (printf "Delete the tag %s?" .Version)}}{{end}}{{end}}</li>{{end}}</ul>
+{{else}}<p class="empty">Nothing in it.</p>{{end}}
+{{if and $c .Write}}<details class="edit"><summary class="btn">Delete by digest</summary><form method="post" class="form card pad"><input type="hidden" name="do" value="delete-version">
+  <label>Digest of an image without a tag<input name="id" required pattern="sha256:[a-f0-9]{64}" placeholder="sha256:…" autocomplete="off" spellcheck="false"></label><div class="acts"><button class="btn danger">Delete</button></div></form></details>{{end}}
+{{if .Own}}<section class="card pad danger-zone"><h2>Delete this package</h2><p class="meta">With everything in it.</p>
+  {{template "confirm" dict "Key" "del" "To" .Href "Do" "delete" "Label" "Delete package" "Ask" "This can't be undone." "Name" .Pkg.Name}}</section>{{end}}
+{{end}}

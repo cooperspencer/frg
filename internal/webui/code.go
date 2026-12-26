@@ -14,6 +14,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/heatmap"
+	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -65,7 +66,8 @@ func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
 		Repos []*store.Repo
 		Weeks [][]heatDay
 		Total int
-	}{page: u.page(r, o.Name), Owner: o}
+		Org   bool // the viewer is a member
+	}{page: u.page(r, o.Name), Owner: o, Org: o.IsOrg && u.F.CanViewOrg(ctx, viewer(r), o)}
 	for _, rp := range all {
 		if rp.OwnerID == o.ID {
 			data.Repos = append(data.Repos, rp)
@@ -426,13 +428,25 @@ func (u *UI) commit(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	apply, err := u.applyForm(r, p, g, p.Repo.DefaultBranch)
+	if err != nil {
+		return err
+	}
 	p.Title = c.Subject + " · " + p.Title
 	return u.render(w, 200, "commit", struct {
 		page
 		Commit *gitx.Commit
 		Runs   []*store.Run
 		Diff   []diffFile
-	}{p, c, runs, renderDiff(files)})
+		Apply  *applyForm
+	}{p, c, runs, renderDiff(files), apply})
+}
+
+type refRow struct {
+	gitx.Ref
+	Protected bool
+	Run       *store.Run // the latest pipeline of the branch
+	Release   *store.Release
 }
 
 func (u *UI) refs(w http.ResponseWriter, r *http.Request) error {
@@ -449,9 +463,47 @@ func (u *UI) refs(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return u.render(w, 200, "refs", struct {
+	d := struct {
 		page
-		Kind string
-		List []gitx.Ref
-	}{p, kind, refs})
+		Kind     string
+		List     []refRow
+		Branches []string
+	}{page: p, Kind: kind}
+	ctx := r.Context()
+	rules, err := u.F.Protections(ctx, p.Me, p.Repo.Repo)
+	if err != nil {
+		return err
+	}
+	rels, err := u.F.Store.Releases(ctx, p.Repo.ID)
+	if err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		x := refRow{Ref: ref}
+		if ref.IsTag {
+			i := slices.IndexFunc(rels, func(l *store.Release) bool { return l.Tag == ref.Name })
+			if i >= 0 {
+				x.Release = rels[i]
+			}
+		} else {
+			d.Branches = append(d.Branches, ref.Name)
+			_, x.Protected = protect.Effective(rules, ref.Name)
+			if runs, err := u.F.Store.RunsForSHA(ctx, p.Repo.ID, ref.SHA); err != nil {
+				return err
+			} else if len(runs) > 0 {
+				x.Run = runs[0]
+			}
+		}
+		d.List = append(d.List, x)
+	}
+	if kind == "tags" && p.Repo.CanPush() {
+		bs, err := g.Branches(ctx)
+		if err != nil {
+			return err
+		}
+		for _, b := range bs {
+			d.Branches = append(d.Branches, b.Name)
+		}
+	}
+	return u.render(w, 200, "refs", d)
 }

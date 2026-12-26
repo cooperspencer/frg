@@ -12,11 +12,17 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
 var funcs = template.FuncMap{
 	"dict":     dict,
+	"digest":   func(d string) string { return shortSHA(strings.TrimPrefix(d, "sha256:")) },
+	"expiry":   forge.ExpiryText,
+	"wikigit":  func(u string) string { return strings.TrimSuffix(u, ".git") + ".wiki.git" },
+	"interval": intervalText,
+	"plural64": func(n int64, what string) string { return plural(int(n), what) },
 	"event":    eventHTML,
 	"join":     strings.Join,
 	"ago":      ago,
@@ -50,6 +56,19 @@ func dict(kv ...any) (map[string]any, error) {
 		m[k] = kv[i+1]
 	}
 	return m, nil
+}
+
+// intervalText spells out forge.FormatInterval.
+func intervalText(s string) string {
+	n, err := strconv.Atoi(s[:max(len(s)-1, 0)])
+	unit := map[byte]string{'m': "minute", 'h': "hour", 'd': "day"}[s[max(len(s)-1, 0)]]
+	switch {
+	case err != nil || unit == "":
+		return s
+	case n == 1:
+		return unit
+	}
+	return plural(n, unit)
 }
 
 var eventRef = regexp.MustCompile(`#([0-9]+)`)

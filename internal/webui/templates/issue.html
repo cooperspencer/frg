@@ -13,8 +13,19 @@
   <a href="{{$url}}"{{if not .View}} aria-current="page"{{end}}>Conversation{{if .Comments}}<b>{{len .Comments}}</b>{{end}}</a>
   <a href="{{$url}}/commits"{{if eq .View "commits"}} aria-current="page"{{end}}>Commits{{with .Status}}<b>{{len .Commits}}</b>{{end}}</a>
   <a href="{{$url}}/files"{{if eq .View "files"}} aria-current="page"{{end}}>Files{{with .Status}}<b>{{len .Files}}</b>{{end}}</a>
+  {{if .Revisions}}<a href="{{$url}}/revisions"{{if eq .View "revisions"}} aria-current="page"{{end}}>Revisions<b>{{len .Revisions}}</b></a>{{end}}
 </nav>{{end}}
-{{if .View}}
+{{if eq .View "revisions"}}
+  <p class="meta">Every push to this pull request, newest first. Compare two to see what changed since you last looked.</p>
+  {{if gt (len .Revisions) 2}}<form class="bar"><label>From <select name="from">{{range .Revisions}}<option{{if and $.Inter (eq .N $.Inter.From.N)}} selected{{end}}>{{.N}}</option>{{end}}</select></label><label>to <select name="to">{{range .Revisions}}<option{{if and $.Inter (eq .N $.Inter.To.N)}} selected{{end}}>{{.N}}</option>{{end}}</select></label><button class="btn">Compare</button></form>{{end}}
+  <ul class="list">{{range .Revisions}}<li class="row"><b class="rn">{{.N}}</b><span class="grow"><code>{{sha .HeadSHA}}</code><span class="meta">{{with .Pusher}}pushed by {{.}} {{end}}{{template "time" .CreatedAt}} · based on <code>{{sha .BaseSHA}}</code></span></span>
+  {{if gt .N 1}}<a class="btn" href="?from={{add .N -1}}&amp;to={{.N}}">Changes since {{add .N -1}}</a>{{if gt .N 2}}<a class="btn" href="?from=1&amp;to={{.N}}">Since the first</a>{{end}}{{end}}</li>{{end}}</ul>
+  {{with .Inter}}<h2>Revision {{.From.N}} to {{.To.N}}</h2>
+  {{if .Rebased}}<p class="meta">Rebased from <code>{{sha .From.BaseSHA}}</code> to <code>{{sha .To.BaseSHA}}</code>.</p>{{end}}
+  <ul class="list">{{range .Rows}}<li class="row"><code class="sha">{{.Now.Short}}</code><span class="grow"><span class="ti">{{.Now.Subject}}</span>{{with .Was}}<span class="meta">was: {{.}}</span>{{end}}</span><span class="pill{{if eq .Status "new"}} ok{{else if eq .Status "dropped"}} bad{{end}}">{{.Status}}</span></li>{{else}}<li class="row none">No commits.</li>{{end}}</ul>
+  {{range .Rows}}{{if eq .Status "rewritten"}}<h2>What changed in “{{.Now.Subject}}”</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{template "diff" .Diff}}{{end}}{{end}}
+  <h2>The whole pull request</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{if .Diff}}{{template "diff" .Diff}}{{else}}<p class="empty">The contents are the same. Only the history changed.</p>{{end}}{{end}}
+{{else if .View}}
   {{if not .Status}}<p class="empty">The commits of this pull request are no longer available.</p>
   {{else if eq .View "commits"}}{{template "commits" .}}
   {{else}}
@@ -46,6 +57,7 @@
       {{if eq $i.PR.HeadRepoID .Repo.ID}}<label class="check"><input type="checkbox" name="delete" value="1"> Delete {{$i.PR.HeadBranch}}</label>{{end}}
       <span class="grow"></span><button class="btn good">Merge pull request</button></form>{{end}}
   </section>{{end}}
+  {{with .Apply}}{{template "apply" dict "Form" . "To" $url "What" "this pull request"}}{{end}}
   {{if .Me}}<form method="post" action="{{$url}}/comment" class="form card pad">
     {{template "editor" dict "Repo" .Repo.FullName "Label" "Leave a comment" "Rows" 5}}
     <div class="acts">{{if and .CanEdit (ne $i.State "merged")}}{{if eq $i.State "open"}}<button class="btn" name="state" value="closed">Close {{if $i.IsPR}}pull request{{else}}issue{{end}}</button>{{else}}<button class="btn" name="state" value="open">Reopen</button>{{end}}{{end}}
@@ -60,6 +72,7 @@
   <h2>Checks</h2>
   {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else}}<p class="none">No pipelines ran.</p>{{end}}
   {{end}}
+  {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}
   {{if .Lanes}}<h2>Board</h2><form method="post" action="{{$url}}/move" class="pair"><select name="column" aria-label="Column">{{range .Lanes}}<option value="{{.Column.ID}}"{{if eq .Column.ID $.Lane}} selected{{end}}>{{.Column.Name}}</option>{{end}}</select><button class="btn">Move</button></form>{{end}}
   <h2>Labels</h2>
   <p>{{range $i.Labels}}<span class="label {{hue .}}">{{.}}</span>{{else}}<span class="none">None.</span>{{end}}</p>

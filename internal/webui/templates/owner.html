@@ -1,6 +1,7 @@
 {{define "content"}}
 <div class="who">{{template "avatar" .Owner.Name}}<div><h1>{{.Owner.Name}}</h1>
-<p class="meta">{{with .Owner.FullName}}{{.}} · {{end}}{{if .Owner.IsOrg}}organization{{else}}joined {{template "time" .Owner.CreatedAt}}{{end}}</p></div></div>
+<p class="meta">{{with .Owner.FullName}}{{.}} · {{end}}{{if .Owner.IsOrg}}organization{{else}}joined {{template "time" .Owner.CreatedAt}}{{end}}</p></div>
+<div class="own-acts">{{if .Org}}<a class="btn" href="{{path (printf "/-/orgs/%s" .Owner.Name)}}">Manage</a>{{end}}{{if .Pkgs}}<a class="btn" href="/-/packages?owner={{.Owner.Name}}">Packages</a>{{end}}</div></div>
 {{if .Weeks}}<section class="card pad"><h2>{{plural .Total "contribution"}} in the last year</h2>
 <div class="scroll"><div class="heat">{{range .Weeks}}<div>{{range .}}<i class="h{{.Level}}" title="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
 <h2>Repositories</h2>

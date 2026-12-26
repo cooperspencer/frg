@@ -1,5 +1,5 @@
 {{define "content"}}
-<div class="bar"><h1>Sessions</h1></div>
+{{template "accnav" "sessions"}}
 <p class="meta">Browsers signed in to your account. A session ends when its SSH key is removed, after two weeks without use, and after 60 days at the latest.</p>
 <ul class="list">{{range .List}}<li class="row">
   <span class="grow"><span class="ti">{{or .UserAgent "Unknown browser"}}</span>

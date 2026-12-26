@@ -1,7 +1,8 @@
 // Package webui serves the optional web UI (web.enabled): server rendered
 // pages for repositories, issues, pull requests and pipelines. Visitors see
 // what anonymous clients may read; signing in (auth.go) shows the rest and
-// allows changes (actions.go). Every access decision is the forge package's.
+// allows everything the TUI and the SSH commands do. Every access decision is
+// the forge package's.
 package webui
 
 import (
@@ -32,6 +33,7 @@ var files embed.FS
 type UI struct {
 	F      *forge.Forge
 	mux    *http.ServeMux
+	sys    *http.ServeMux // /-/…, apart from /{owner}/{repo}/… or the patterns would conflict
 	pages  map[string]*template.Template
 	assets map[string]asset
 	ver    string // changes with the assets: they are cached forever
@@ -44,7 +46,7 @@ type asset struct {
 }
 
 func New(f *forge.Forge) *UI {
-	u := &UI{F: f, mux: http.NewServeMux(), pages: map[string]*template.Template{}, assets: map[string]asset{}}
+	u := &UI{F: f, mux: http.NewServeMux(), sys: http.NewServeMux(), pages: map[string]*template.Template{}, assets: map[string]asset{}}
 	css, js := mustRead("assets/app.css"), mustRead("assets/app.js")
 	u.assets["app.css"] = asset{"text/css; charset=utf-8", append([]byte(tui.ThemeCSS()), css...)}
 	u.assets["app.js"] = asset{"text/javascript; charset=utf-8", js}
@@ -86,8 +88,14 @@ func mustRead(name string) []byte {
 }
 
 func (u *UI) routes() {
+	on := func(pattern string) *http.ServeMux {
+		if strings.HasPrefix(pattern, "/-/") {
+			return u.sys
+		}
+		return u.mux
+	}
 	h := func(pattern string, fn func(http.ResponseWriter, *http.Request) error) {
-		u.mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
+		on(pattern).HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !u.F.Cfg.AnonymousRead && viewer(r) == nil {
 				http.Redirect(w, r, loginURL(r), http.StatusSeeOther)
 				return
@@ -99,7 +107,7 @@ func (u *UI) routes() {
 	}
 	// me: pages and actions that need someone signed in
 	me := func(method, pattern string, fn func(http.ResponseWriter, *http.Request) error) {
-		u.mux.HandleFunc(method+" "+pattern, func(w http.ResponseWriter, r *http.Request) {
+		on(pattern).HandleFunc(method+" "+pattern, func(w http.ResponseWriter, r *http.Request) {
 			if viewer(r) == nil {
 				http.Redirect(w, r, loginURL(r), http.StatusSeeOther)
 				return
@@ -111,12 +119,21 @@ func (u *UI) routes() {
 			}
 		})
 	}
-	u.mux.HandleFunc("GET /-/login", func(w http.ResponseWriter, r *http.Request) {
+	// admin: pages and actions of site admins
+	admin := func(method, pattern string, fn func(http.ResponseWriter, *http.Request) error) {
+		me(method, pattern, func(w http.ResponseWriter, r *http.Request) error {
+			if !viewer(r).SiteAdmin() {
+				return store.ErrNotFound
+			}
+			return fn(w, r)
+		})
+	}
+	u.sys.HandleFunc("GET /-/login", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.login(w, r); err != nil {
 			u.fail(w, r, err)
 		}
 	})
-	u.mux.HandleFunc("POST /-/login", func(w http.ResponseWriter, r *http.Request) {
+	u.sys.HandleFunc("POST /-/login", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.loginPost(w, r); err != nil {
 			u.fail(w, r, err)
 		}
@@ -129,6 +146,32 @@ func (u *UI) routes() {
 	me("GET", "/-/inbox", u.inbox)
 	me("POST", "/-/inbox/read", u.inboxRead)
 	me("POST", "/-/preview", u.preview)
+	me("GET", "/-/new/mirror", u.newMirror)
+	me("POST", "/-/new/mirror", u.newMirror)
+	for _, p := range []string{"/-/account", "/-/account/{section}"} {
+		me("GET", p, u.account)
+		me("POST", p, u.saveAccount)
+	}
+	me("GET", "/-/orgs", u.orgs)
+	me("POST", "/-/orgs", u.orgs)
+	me("GET", "/-/orgs/{org}", u.org)
+	me("POST", "/-/orgs/{org}", u.saveOrg)
+	admin("GET", "/-/admin", u.server)
+	admin("POST", "/-/admin", u.server)
+	admin("GET", "/-/admin/users", u.users)
+	admin("POST", "/-/admin/users", u.users)
+	admin("GET", "/-/admin/users/{user}", u.user)
+	admin("POST", "/-/admin/users/{user}", u.saveUser)
+	admin("GET", "/-/admin/runners", u.runners)
+	admin("POST", "/-/admin/runners", u.saveRunner)
+	h("/-/activity", u.activity)
+	if u.F.Cfg.Packages.Enabled {
+		h("/-/packages", u.packages)
+		h("/-/packages/{owner}/{type}/{name...}", u.pkg)
+		me("POST", "/-/packages/{owner}/{type}/{name...}", u.savePkg)
+		me("GET", "/-/signing-key/{owner}/{kind}", u.signingKey)
+		h("/{owner}/{repo}/packages", u.repoPackages)
+	}
 
 	h("/{$}", u.home)
 	h("/-/search", u.search)
@@ -169,13 +212,32 @@ func (u *UI) routes() {
 	me("POST", R+"/issues/{n}/{action}", u.issueAction)
 	me("POST", R+"/pulls/{n}/{action}", u.issueAction)
 	me("POST", R+"/runs", u.trigger)
+	h(R+"/runs/lint", u.lint)
+	h(R+"/runs/{n}/jobs/{id}/spec", u.spec)
+	h(R+"/activity", u.repoActivity)
+	for _, p := range []string{R + "/settings", R + "/settings/{section}"} {
+		me("GET", p, u.settings)
+		me("POST", p, u.saveSettings)
+	}
+	me("POST", R+"/branches", u.saveRefs)
+	me("POST", R+"/tags", u.saveRefs)
+	me("POST", R+"/commit/{sha}/{action}", u.commitAction)
+	me("GET", R+"/releases/new", u.newRelease)
+	me("POST", R+"/releases/new", u.newRelease)
+	me("POST", R+"/releases", u.deleteRelease)
+	me("POST", R+"/board", u.saveBoard)
+	me("POST", R+"/wiki", u.saveWiki)
+	me("POST", R+"/wiki/{page...}", u.saveWiki)
 	me("POST", R+"/runs/{n}/{action}", u.runAction)
-	u.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { u.fail(w, r, store.ErrNotFound) })
+	for _, m := range []*http.ServeMux{u.mux, u.sys} {
+		m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { u.fail(w, r, store.ErrNotFound) })
+	}
 }
 
 // repoPages are the path segments after owner/name that belong to the web UI.
 var repoPages = map[string]bool{"tree": true, "blob": true, "raw": true, "commits": true, "commit": true, "branches": true,
-	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "releases": true, "wiki": true, "fork": true, "watch": true}
+	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "releases": true, "wiki": true, "fork": true, "watch": true,
+	"settings": true, "packages": true, "activity": true}
 
 // Owns reports whether a request is certainly for a web page. Ask before
 // looking for git requests: those are recognised by names anywhere in the
@@ -196,7 +258,6 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "same-origin")
-	// not in the mux: it would conflict with /{owner}/{repo}/commits and others
 	if name, ok := strings.CutPrefix(r.URL.Path, "/-/assets/"); ok {
 		u.asset(w, r, name)
 		return
@@ -217,6 +278,10 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			u.failPost(w, r, err)
 			return
 		}
+	}
+	if strings.HasPrefix(r.URL.Path, "/-/") {
+		u.sys.ServeHTTP(w, r)
+		return
 	}
 	u.mux.ServeHTTP(w, r)
 }
@@ -244,8 +309,6 @@ const themeCookie = "frg_theme"
 // page is what the layout needs; every page's data embeds it.
 type page struct {
 	Site   string
-	SSH    string // the ssh command to connect
-	TUI    bool
 	Title  string
 	Theme  string
 	Themes []string
@@ -255,6 +318,8 @@ type page struct {
 	Me     *store.User // who is signed in
 	Unread int
 	Login  string // where to sign in and come back
+	Saved  bool   // the change just made worked
+	Pkgs   bool   // the package registry is on
 }
 
 type repoHead struct {
@@ -262,12 +327,19 @@ type repoHead struct {
 	Tab         string
 	Issues, PRs int
 	HasWiki     bool
-	SSHURL      string
+	SSHURL      string // only for signed-in users: strangers don't need to know where SSH listens
 	HTTPURL     string
 	Access      store.Access
 	Watching    bool
 	SignedIn    bool
+	Pull        *store.Mirror // what it follows, if it is a mirror
+	Packages    bool
 }
+
+func (h *repoHead) IsAdmin() bool { return h.SignedIn && h.Access >= store.AccessAdmin }
+
+// CanPush: mirrors only change with the repository they follow.
+func (h *repoHead) CanPush() bool { return h.CanWrite() && !h.Mirror }
 
 func (h *repoHead) CanWrite() bool { return h.SignedIn && h.Access >= store.AccessWrite }
 
@@ -286,8 +358,9 @@ func (u *UI) page(r *http.Request, title string) page {
 		}
 	}
 	t, _ := tui.ThemeByName(theme)
-	p := page{Me: me, Login: loginURL(r), Site: u.F.Cfg.Name, SSH: u.F.Cfg.SSHCommand(), TUI: u.F.Cfg.TUI.Enabled, Title: title,
-		Theme: t.Name, Themes: tui.ThemeNames(), Ver: u.ver}
+	p := page{Me: me, Login: loginURL(r), Site: u.F.Cfg.Name, Title: title,
+		Theme: t.Name, Themes: tui.ThemeNames(), Ver: u.ver,
+		Saved: r.URL.Query().Has("saved"), Pkgs: u.F.Cfg.Packages.Enabled}
 	if me != nil {
 		p.Unread = u.F.UnreadCount(r.Context(), me)
 	}
@@ -307,14 +380,17 @@ func (u *UI) render(w http.ResponseWriter, code int, name string, data any) erro
 	return nil
 }
 
+type errorPage struct {
+	page
+	Code int
+	Msg  string
+	Back string // the form that didn't work
+}
+
 var errCrossSite = errors.New("request from another site")
 
 func (u *UI) fail(w http.ResponseWriter, r *http.Request, err error) {
-	data := struct {
-		page
-		Code int
-		Msg  string
-	}{page: u.page(r, "Not found"), Code: http.StatusNotFound, Msg: "There is nothing here, or it isn't public."}
+	data := errorPage{page: u.page(r, "Not found"), Code: http.StatusNotFound, Msg: "There is nothing here, or it isn't public."}
 	switch {
 	case errors.Is(err, errCrossSite):
 		data.Title, data.Code, data.Msg = "Refused", http.StatusForbidden, "This request came from another site."
@@ -347,8 +423,9 @@ func (u *UI) repo(r *http.Request, tab, title string) (page, *gitx.Repo, error) 
 	}
 	p := u.page(r, title+full)
 	p.Repo = &repoHead{Repo: rp, Tab: tab, Access: acc, SignedIn: p.Me != nil, HasWiki: u.F.HasWiki(rp),
-		SSHURL: u.F.Cfg.SSHCloneURL(full), HTTPURL: u.F.Cfg.HTTPCloneURL(full)}
+		HTTPURL: u.F.Cfg.HTTPCloneURL(full), Pull: u.mirrorOf(ctx, rp), Packages: u.F.Cfg.Packages.Enabled}
 	if p.Me != nil {
+		p.Repo.SSHURL = u.F.Cfg.SSHCloneURL(full)
 		p.Repo.Watching = u.F.Store.IsWatching(ctx, p.Me.ID, rp.ID)
 	}
 	p.Repo.Issues, p.Repo.PRs, err = u.F.Store.CountOpen(ctx, rp.ID)

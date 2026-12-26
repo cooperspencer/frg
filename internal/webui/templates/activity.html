@@ -1,0 +1,4 @@
+{{define "content"}}
+{{if not .Repo}}{{template "homenav" dict "At" "activity" "Pkgs" .Pkgs}}{{end}}
+{{template "events" .Events}}
+{{end}}

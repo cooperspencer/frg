@@ -6,6 +6,8 @@
   <label class="grow">Name<input name="name" value="{{.Name}}" required maxlength="64" autocomplete="off" autofocus></label></div>
   <label>Description<input name="description" value="{{.Desc}}" placeholder="Optional"></label>
   <label class="check"><input type="checkbox" name="private" value="1"{{if .Private}} checked{{end}}> Private: only you and people you add can see it</label>
+  <label class="check"><input type="checkbox" name="lfs" value="1"{{if .LFS}} checked{{end}}> Store large files with Git LFS</label>
   <div><button class="btn primary">Create repository</button></div>
+  <p class="meta">Is it on another server already? <a href="/-/new/mirror">Mirror it</a> instead.</p>
 </form>
 {{end}}

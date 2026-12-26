@@ -294,19 +294,7 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(NewForm(ctx, "SSH key access", []*Field{
 				{Label: "Access", Options: keyAccessChoices, Value: cur, Hint: keyAccessHint},
 			}, func(v map[string]string) (tea.Cmd, error) {
-				if v["Access"] != store.KeyAccessFull {
-					ks, _ := f.Store.SSHKeys(c, ctx.User.ID)
-					full := 0
-					for _, sk := range ks {
-						if sk.AllowsTUI() && sk.ID != it.id {
-							full++
-						}
-					}
-					if full == 0 {
-						return nil, fmt.Errorf("cannot restrict your last full-access key")
-					}
-				}
-				if err := f.Store.SetSSHKeyAccess(c, ctx.User.ID, it.id, v["Access"]); err != nil {
+				if err := f.SetKeyAccess(c, ctx.User, it.id, v["Access"]); err != nil {
 					return nil, err
 				}
 				return tea.Sequence(pop, toast("key access: "+v["Access"])), nil
@@ -357,7 +345,7 @@ func accountTab(ctx *Ctx) *Tab {
 				return do(func() error {
 					switch it.kind {
 					case "key":
-						return f.Store.DeleteSSHKey(c, ctx.User.ID, it.id)
+						return f.DeleteKey(c, ctx.User, it.id)
 					case "gpg":
 						return f.DeleteGPGKey(c, ctx.User, it.id)
 					case "secret":
