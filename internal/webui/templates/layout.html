@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="{{.Theme}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} · {{.Site}}</title>
+<link rel="icon" href="/-/assets/icon.svg?v={{.Ver}}" type="image/svg+xml">
+<link rel="stylesheet" href="/-/assets/app.css?v={{.Ver}}">
+<script src="/-/assets/app.js?v={{.Ver}}" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="/"><span class="cursor" aria-hidden="true"></span>{{.Site}}</a>
+    <form class="search" action="/-/search" role="search">
+      <input type="search" name="q" value="{{.Query}}" placeholder="{{if .Repo}}Search code in {{.Repo.Name}}{{else}}Search code{{end}}" aria-label="Search code" data-hotkey="/">
+      {{if .Repo}}<input type="hidden" name="in" value="{{.Repo.FullName}}">{{end}}
+      <kbd aria-hidden="true">/</kbd>
+    </form>
+    <nav class="me" aria-label="Account">
+    {{if .Me}}
+      <a class="btn" href="/-/new">New repository</a>
+      <a class="inbox" href="/-/inbox">Inbox{{if .Unread}}<b>{{.Unread}}</b>{{end}}</a>
+      <details class="menu"><summary aria-label="Account menu">{{template "avatar" .Me.Name}}</summary>
+        <div><p>Signed in as <b>{{.Me.Name}}</b></p><a href="{{path (printf "/%s" .Me.Name)}}">Your profile</a><a href="/-/account">Settings</a><a href="/-/orgs">Organizations</a>{{if .Me.SiteAdmin}}<a href="/-/admin/users">Administration</a>{{end}}
+        <form method="post" action="/-/logout"><button>Sign out</button></form></div></details>
+    {{else}}<a class="btn" href="{{.Login}}">Sign in</a>{{end}}
+    </nav>
+  </div>
+</header>
+{{with .Repo}}{{template "repohead" .}}{{end}}
+<main class="wrap" id="main">
+{{if .Saved}}<p class="saved" role="status">Done.</p>{{end}}
+{{block "content" .}}{{end}}
+</main>
+<footer class="wrap foot">
+  <a href="/api/v1/docs">API</a>
+  <label><span>Theme</span>
+    <select data-theme-pick>{{range .Themes}}<option{{if eq . $.Theme}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+</footer>
+</body>
+</html>

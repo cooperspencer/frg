@@ -46,7 +46,7 @@ type repoDTO struct {
 	LFS           bool      `json:"lfs"`
 	Mirror        bool      `json:"mirror"`
 	OwnerOrg      bool      `json:"owner_org"`
-	SSHURL        string    `json:"ssh_url"`
+	SSHURL        string    `json:"ssh_url,omitempty"`
 	HTTPURL       string    `json:"http_url"`
 	HasWiki       bool      `json:"has_wiki"`
 	WikiSSHURL    string    `json:"wiki_ssh_url,omitempty"`
@@ -55,12 +55,19 @@ type repoDTO struct {
 	Updated       time.Time `json:"updated_at"`
 }
 
-func (s *Server) toRepo(r *store.Repo) repoDTO {
+// toRepo describes r to u. Only authenticated callers learn the SSH address.
+func (s *Server) toRepo(r *store.Repo, u *store.User) repoDTO {
 	d := repoDTO{FullName: r.FullName(), Owner: r.Owner, Name: r.Name, Description: r.Description, Private: r.Private,
 		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, Mirror: r.Mirror, OwnerOrg: r.OwnerIsOrg,
-		SSHURL: s.F.Cfg.SSHCloneURL(r.FullName()), HTTPURL: s.F.Cfg.HTTPCloneURL(r.FullName()), Created: r.CreatedAt, Updated: r.UpdatedAt}
+		HTTPURL: s.F.Cfg.HTTPCloneURL(r.FullName()), Created: r.CreatedAt, Updated: r.UpdatedAt}
 	if s.F.HasWiki(r) {
-		d.HasWiki, d.WikiSSHURL, d.WikiHTTPURL = true, s.F.Cfg.SSHCloneURL(r.FullName()+".wiki"), s.F.Cfg.HTTPCloneURL(r.FullName()+".wiki")
+		d.HasWiki, d.WikiHTTPURL = true, s.F.Cfg.HTTPCloneURL(r.FullName()+".wiki")
+	}
+	if u != nil {
+		d.SSHURL = s.F.Cfg.SSHCloneURL(r.FullName())
+		if d.HasWiki {
+			d.WikiSSHURL = s.F.Cfg.SSHCloneURL(r.FullName() + ".wiki")
+		}
 	}
 	return d
 }
@@ -390,7 +397,7 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 	out := []repoDTO{}
 	for _, rp := range keep[from:to] {
-		out = append(out, s.toRepo(rp))
+		out = append(out, s.toRepo(rp, u))
 	}
 	writeJSON(w, 200, out)
 	return nil
@@ -472,14 +479,14 @@ func (s *Server) createRepo(w http.ResponseWriter, r *http.Request, u *store.Use
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 201, s.toRepo(rp))
+		writeJSON(w, 201, s.toRepo(rp, u))
 		return nil
 	}
 	rp, err := s.F.CreateRepoWith(r.Context(), u, req.Owner, req.Name, req.Description, forge.RepoOptions{Private: req.Private, LFS: req.LFS})
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 201, s.toRepo(rp))
+	writeJSON(w, 201, s.toRepo(rp, u))
 	return nil
 }
 
@@ -488,7 +495,7 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, s.toRepo(rp))
+	writeJSON(w, 200, s.toRepo(rp, u))
 	return nil
 }
 
@@ -527,7 +534,7 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 			return err
 		}
 	}
-	writeJSON(w, 200, s.toRepo(rp))
+	writeJSON(w, 200, s.toRepo(rp, u))
 	return nil
 }
 
@@ -554,7 +561,7 @@ func (s *Server) forkRepo(w http.ResponseWriter, r *http.Request, u *store.User)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 201, s.toRepo(f))
+	writeJSON(w, 201, s.toRepo(f, u))
 	return nil
 }
 
@@ -627,6 +634,7 @@ type commitDTO struct {
 	Parents      []string                `json:"parents"`
 	Author       string                  `json:"author"`
 	Email        string                  `json:"email"`
+	Account      string                  `json:"account,omitempty"` // the author's account here
 	Date         time.Time               `json:"date"`
 	Subject      string                  `json:"subject"`
 	Body         string                  `json:"body"`
@@ -635,7 +643,7 @@ type commitDTO struct {
 }
 
 func toCommit(c *gitx.Commit) commitDTO {
-	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.When, c.Subject, c.Body, c.ChangeID, c.Verification}
+	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.Account, c.When, c.Subject, c.Body, c.ChangeID, c.Verification}
 }
 
 func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.User) error {

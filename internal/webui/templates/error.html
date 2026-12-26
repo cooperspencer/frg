@@ -1,0 +1,3 @@
+{{define "content"}}
+<div class="hero"><p class="big">{{.Code}}</p><h1>{{.Title}}</h1><p>{{.Msg}}</p><p>{{if and (eq .Code 404) (not .Me)}}<a class="btn primary" href="{{.Login}}">Sign in</a> {{end}}{{with .Back}}<a class="btn primary" href="{{.}}" data-back>Go back</a> {{end}}<a class="btn" href="/">All repositories</a></p></div>
+{{end}}

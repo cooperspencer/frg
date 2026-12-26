@@ -332,8 +332,8 @@ func (s *repoState) commitList(p string) *Tab {
 		for _, c := range cs {
 			c := c
 			subj := SanitizeLine(c.Subject)
-			rows = append(rows, Row{Cols: []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))},
-				Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Author, Data: &c})
+			rows = append(rows, Row{Cols: []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Who())), st.Faint.Render(ago(c.When))},
+				Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Account + " " + c.Author, Data: &c})
 		}
 		return rows
 	}
@@ -393,10 +393,14 @@ func (s *repoState) commitPage(c *gitx.Commit) Page {
 	if c.Body != "" {
 		b.WriteString("\n" + SanitizeText(c.Body) + "\n")
 	}
-	b.WriteString("\n" + st.Subtle.Render(fmt.Sprintf("%s <%s> · %s · %s", SanitizeLine(c.Author), SanitizeLine(c.AuthorEmail), c.When.Format("2006-01-02 15:04"), c.SHA)) + "\n")
 	if c.Verification == nil {
 		s.ctx.F.VerifyCommit(s.ctx.Ctx, c)
 	}
+	who := ""
+	if c.Account != "" {
+		who = c.Account + " · "
+	}
+	b.WriteString("\n" + st.Subtle.Render(fmt.Sprintf("%s%s <%s> · %s · %s", who, SanitizeLine(c.Author), SanitizeLine(c.AuthorEmail), c.When.Format("2006-01-02 15:04"), c.SHA)) + "\n")
 	if line := sigDetailLine(st, c.Verification); line != "" {
 		b.WriteString(line + "\n")
 	}
@@ -578,11 +582,7 @@ func (s *repoState) refKey(k string, ref gitx.Ref) (tea.Cmd, bool) {
 				if !ref.IsTag {
 					return f.DeleteBranch(c, s.ctx.User, s.repo, ref.Name) // checks protection
 				}
-				if err := s.git.DeleteRef(c, ref.Full); err != nil {
-					return err
-				}
-				f.RefChanged(c, s.ctx.User, s.repo, ref.Full, ref.SHA, gitx.ZeroSHA)
-				return nil
+				return f.DeleteTag(c, s.ctx.User, s.repo, ref.Name)
 			}, "deleted "+ref.Name, refreshCmd)
 		})), true
 	}
@@ -879,7 +879,7 @@ func (s *repoState) releasesTab() *Tab {
 					return toastErr(forgeForbidden), true
 				}
 				return push(NewConfirm(s.ctx, "Delete release "+r.Tag+"? (the tag is kept)", func() tea.Cmd {
-					return do(func() error { return f.Store.DeleteRelease(c, s.repo.ID, r.Tag) }, "release deleted", refreshCmd)
+					return do(func() error { return f.DeleteRelease(c, s.ctx.User, s.repo, r.Tag) }, "release deleted", refreshCmd)
 				})), true
 			}
 		}

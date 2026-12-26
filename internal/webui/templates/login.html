@@ -1,0 +1,23 @@
+{{define "content"}}
+<div class="narrow">
+<h1>Sign in</h1>
+{{with .Err}}<p class="alert">{{.}}</p>{{end}}
+{{if .As}}
+<form method="post" action="/-/login" class="form">
+  <p class="signas">{{template "letter" .As.Name}} <span>This link signs you in as <b>{{.As.Name}}</b>.</span></p>
+  <p class="meta">If that isn't you, close this page: someone sent you their own link.</p>
+  <input type="hidden" name="code" value="{{.Code}}"><input type="hidden" name="next" value="{{.Next}}">
+  <button class="btn primary">Sign in as {{.As.Name}}</button>
+</form>
+{{else}}
+{{if .Origin}}{{template "passkey" dict "To" "/-/login" "Origin" .Origin "Next" .Next "Step" "" "Primary" true}}{{end}}
+<p>Your SSH key is your account. Connect to this server over SSH with the command <code>web-login</code>, as you do for git, and open the link it prints:</p>
+<pre class="cmd">ssh … web-login</pre>
+<form method="post" action="/-/login" class="form">
+  <label>Or paste the link here<input name="code" autocomplete="off" spellcheck="false" required></label>
+  <input type="hidden" name="next" value="{{.Next}}">
+  <button class="btn primary">Sign in</button>
+</form>
+{{end}}
+</div>
+{{end}}

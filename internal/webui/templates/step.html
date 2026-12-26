@@ -1,0 +1,16 @@
+{{define "content"}}
+<div class="narrow">
+<h1>Confirm it's you</h1>
+{{with .Err}}<p class="alert" role="alert">{{.}}</p>{{end}}
+<p class="signas">{{template "avatar" .Who.Name}} <span>{{if .Verify}}This changes how <b>{{.Who.Name}}</b> is protected, so confirm it once more.{{else}}Signing in as <b>{{.Who.Name}}</b>. One more step.{{end}}</span></p>
+{{$to := "/-/login"}}{{if .Verify}}{{$to = "/-/verify"}}{{end}}
+{{if .Passkeys}}{{template "passkey" dict "To" $to "Origin" .Origin "Next" .Next "Step" .Step "Primary" true}}{{end}}
+<form method="post" action="{{$to}}" class="form card pad">
+  <input type="hidden" name="next" value="{{.Next}}">{{with .Step}}<input type="hidden" name="step" value="{{.}}">{{end}}
+  <label>{{if .App}}6-digit code from your authenticator app{{else}}Recovery code{{end}}<input name="code" required autocomplete="one-time-code"{{if .App}} inputmode="text" autofocus{{end}} autocapitalize="off" spellcheck="false" maxlength="40"></label>
+  {{if .App}}<p class="meta">Lost your device? Enter one of your recovery codes instead.</p>{{else}}<p class="meta">For when you don't have your passkey at hand.</p>{{end}}
+  <div class="acts"><button class="btn primary">Continue</button></div>
+</form>
+<p class="meta">Nothing left to confirm with? Connect over SSH and run <code>mfa reset</code>, or ask an administrator.</p>
+</div>
+{{end}}

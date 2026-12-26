@@ -89,10 +89,10 @@ func TestSSHUnknownKeys(t *testing.T) {
 		}
 	})
 
-	t.Run("fresh install accepts the first key so an admin can register", func(t *testing.T) {
+	t.Run("fresh install requires explicit bootstrap", func(t *testing.T) {
 		_, addr := startSSH(t, func(c *config.Config) { c.AnonymousRead, c.AllowRegistration = false, false })
-		if _, err := sshRun(addr, "version", unknown); err != nil {
-			t.Fatalf("fresh install rejected the first key: %v", err)
+		if _, err := sshRun(addr, "version", unknown); err == nil {
+			t.Fatal("fresh install accepted unknown key")
 		}
 	})
 

@@ -92,11 +92,18 @@ func TestPalette(t *testing.T) {
 
 	open()
 	v := ansi.Strip(app.View().Content)
-	for _, want := range []string{"New thing", "Others", "andy/api", "Pick a theme"} {
+	for _, want := range []string{"New thing", "Others", "Pick a theme"} {
 		if !strings.Contains(v, want) {
 			t.Errorf("palette without %q:\n%s", want, v)
 		}
 	}
+	// Only one repository fits before scrolling. Their update times can differ.
+	typ("api")
+	if !strings.Contains(ansi.Strip(app.View().Content), "andy/api") {
+		t.Fatal("missing filtered repository")
+	}
+	key(tea.KeyPressMsg{Code: tea.KeyEscape})
+	open()
 	typ("n")
 	if pressed != "" {
 		t.Fatal("keys typed into the palette must not reach the page")

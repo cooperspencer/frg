@@ -1,0 +1,17 @@
+{{define "content"}}
+{{$raw := path (printf "%s/raw/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}
+<div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}</div>
+<div class="card">
+  <header class="fh"><span class="meta">{{if .Lines}}{{plural (len .Lines) "line"}} · {{end}}{{bytes .Size}}{{if .LFS}} · Git LFS{{end}}</span><span class="grow"></span>
+    {{if .Markdown}}{{if .Plain}}<a class="btn" href="?">Rendered</a>{{else}}<a class="btn" href="?plain">Source</a>{{end}}{{end}}
+    <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a>
+    <a class="btn" href="{{$raw}}">Raw</a></header>
+  {{if eq .Kind "doc"}}<div class="md pad">{{.Doc}}</div>
+  {{else if eq .Kind "image"}}<div class="img"><img src="{{$raw}}" alt="{{base .Ref.Path}}"></div>
+  {{else if eq .Kind "binary"}}<p class="empty">Binary file. <a href="{{$raw}}">Download it</a></p>
+  {{else if eq .Kind "large"}}<p class="empty">This file is too large to show here. <a href="{{$raw}}">Open it raw</a></p>
+  {{else}}<div class="scroll"><table class="code">
+  {{range $i, $l := .Lines}}<tr id="L{{add $i 1}}"><td class="ln"><a href="#L{{add $i 1}}" data-n="{{add $i 1}}" aria-label="Line {{add $i 1}}"></a></td><td class="src">{{$l}}</td></tr>
+  {{end}}</table></div>{{end}}
+</div>
+{{end}}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/cooperspencer/frg/internal/sshd"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/web"
+	"github.com/cooperspencer/frg/internal/webui"
 	"github.com/rs/zerolog"
 )
 
@@ -50,10 +53,11 @@ func (serveCmd) Help() string {
 	return `Environment variables override config keys:
   FRG_NAME, FRG_THEME, FRG_DATA_DIR, FRG_SSH_LISTEN, FRG_SSH_PUBLIC_ADDR,
   FRG_SSH_IDLE_TIMEOUT, FRG_HTTP_LISTEN, FRG_HTTP_PUBLIC_URL,
-  FRG_ALLOW_REGISTRATION, FRG_ANONYMOUS_READ, FRG_INITIAL_ADMIN_KEYS,
+  FRG_TUI_ENABLED, FRG_WEB_ENABLED,
+  FRG_ALLOW_FIRST_ADMIN, FRG_ALLOW_REGISTRATION, FRG_ANONYMOUS_READ, FRG_INITIAL_ADMIN_KEYS,
   FRG_INITIAL_ADMIN_NAME,
   FRG_SECRET_KEY_FILE, FRG_SECRET_KEY, FRG_PACKAGES_ENABLED,
-  FRG_PACKAGES_MAX_BLOB_MB, FRG_CI_STALE_SECONDS, FRG_CI_MAX_ARTIFACT_MB,
+  FRG_PACKAGES_MAX_BLOB_MB, FRG_CI_RUNNER_REPOS, FRG_CI_STALE_SECONDS, FRG_CI_MAX_ARTIFACT_MB,
   FRG_CI_MAX_LOG_MB, FRG_MIRROR_ALLOW_LOOPBACK, FRG_MIRROR_ALLOW_PRIVATE,
   FRG_LFS_MAX_OBJECT_MB, FRG_LOG_FORMAT (pretty|json),
   FRG_LOG_LEVEL (debug|info|warn|error).
@@ -69,7 +73,7 @@ type runnerCmd struct {
 	Executor     string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
 	Docker       string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
 	Registry     string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket (e.g. /var/run/docker.sock) into jobs so they can build images; gives jobs root on this host."`
+	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires ci.runner_repos and gives jobs root on this host."`
 	Network      string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
 	Memory       string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
 	CPUs         string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
@@ -119,7 +123,7 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) 
 
 func main() {
 	legacyEnv()
-	sshd.Version = version
+	sshd.Version, webui.Version = version, version
 	args := compatArgs(os.Args[1:])
 	var c cli
 	parser, err := newParser(&c)
@@ -266,8 +270,16 @@ func (cmd *serveCmd) Run() error {
 	go func() { errc <- httpSrv.ListenAndServe() }()
 	log.Info().Str("version", version).Str("data", f.Cfg.DataDir).Str("ssh", f.Cfg.SSH.Listen).
 		Str("http", f.Cfg.HTTP.Listen).Str("connect", f.Cfg.SSHCommand()).Msg("frg started")
-	if n, _ := f.Store.CountUsers(ctx); n == 0 {
+	if n, _ := f.Store.CountUsers(ctx); n == 0 && f.Cfg.TUI.Enabled && f.Cfg.AllowFirstAdmin {
 		log.Warn().Msg("no users yet: the first SSH key to connect and register becomes the administrator")
+	} else if n == 0 {
+		log.Warn().Msg("no users yet: create the administrator with frg admin user create --admin NAME KEY")
+	}
+	if f.Cfg.AllowRegistration && !f.Cfg.TUI.Enabled {
+		log.Warn().Msg("allow_registration has no effect while the TUI is disabled: users sign up in the TUI")
+	}
+	if u, err := url.Parse(f.Cfg.HTTP.PublicURL); f.Cfg.Web.Enabled && err == nil && u.Scheme == "http" && !isLoopback(u.Hostname()) {
+		log.Warn().Msg("the web UI is served without TLS: sign-in links and sessions can be read on the way. Use a reverse proxy and an https http.public_url")
 	}
 
 	select {
@@ -373,4 +385,9 @@ func rekey(ctx context.Context, f *forge.Forge, oldFile string) int {
 	}
 	fmt.Printf("re-encrypted %d secret(s) under key %s\n", n, f.SecretKeyID())
 	return 0
+}
+
+func isLoopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }

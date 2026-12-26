@@ -1,0 +1,8 @@
+{{define "content"}}
+<div class="who">{{template "avatar" .Owner.Name}}<div><h1>{{.Owner.Name}}</h1>
+<p class="meta">{{with .Owner.FullName}}{{.}} · {{end}}{{if .Owner.IsOrg}}organization{{else}}joined {{template "time" .Owner.CreatedAt}}{{end}}</p></div>
+<div class="own-acts">{{if .Org}}<a class="btn" href="{{path (printf "/-/orgs/%s" .Owner.Name)}}">Manage</a>{{end}}{{if .Pkgs}}<a class="btn" href="/-/packages?owner={{.Owner.Name}}">Packages</a>{{end}}</div></div>
+{{with .Graph}}{{template "graph" .}}{{end}}
+<h2>Repositories{{if .Repos}} <span class="reptotal">{{len .Repos}}</span>{{end}}</h2>
+{{if .Repos}}{{template "repolist" .Repos}}{{else}}<p class="empty">No public repositories.</p>{{end}}
+{{end}}

@@ -179,7 +179,10 @@ func (s *Store) CreateUser(ctx context.Context, name string, admin, org bool) (*
 // first non-org user a site admin), and attaches their initial SSH key in one
 // transaction so concurrent signups cannot race for admin or bypass
 // allowRegistration.
-func (s *Store) RegisterUser(ctx context.Context, name, title, fingerprint, pubkey string, allowRegistration bool) (*User, error) {
+func (s *Store) RegisterUser(ctx context.Context, name string, keys []SSHKey, allowRegistration, allowFirstAdmin bool) (*User, error) {
+	if len(keys) == 0 {
+		return nil, errors.New("SSH key required")
+	}
 	if err := ValidUserName(name); err != nil {
 		return nil, err
 	}
@@ -191,6 +194,9 @@ func (s *Store) RegisterUser(ctx context.Context, name, title, fingerprint, pubk
 	var n int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_org=0`).Scan(&n); err != nil {
 		return nil, err
+	}
+	if n == 0 && !allowFirstAdmin {
+		return nil, errors.New("initial administrator must be provisioned locally")
 	}
 	if !allowRegistration && n > 0 {
 		return nil, fmt.Errorf("registration is disabled; ask an administrator to add your key")
@@ -204,12 +210,14 @@ func (s *Store) RegisterUser(ctx context.Context, name, title, fingerprint, pubk
 		return nil, err
 	}
 	uid, _ := res.LastInsertId()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys(user_id, title, fingerprint, public_key, created_at) VALUES (?,?,?,?,?)`,
-		uid, title, fingerprint, pubkey, ts); err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return nil, fmt.Errorf("key is already registered")
+	for _, key := range keys {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO ssh_keys(user_id, title, fingerprint, public_key, created_at) VALUES (?,?,?,?,?)`,
+			uid, key.Title, key.Fingerprint, key.PublicKey, ts); err != nil {
+			if strings.Contains(err.Error(), "UNIQUE") {
+				return nil, fmt.Errorf("key is already registered")
+			}
+			return nil, err
 		}
-		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -251,6 +259,31 @@ func (s *Store) UpdateUser(ctx context.Context, u *User) error {
 		return s.PruneWatches(ctx, 0, u.ID)
 	}
 	return nil
+}
+
+// AccountByEmail is the name of the user with an email address. Addresses are
+// not verified, so one that several users claim belongs to none of them.
+func (s *Store) AccountByEmail(ctx context.Context, email string) string {
+	if email = strings.TrimSpace(email); email == "" {
+		return ""
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND lower(trim(email))=lower(?) LIMIT 2`, email)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) != nil {
+			return ""
+		}
+		names = append(names, n)
+	}
+	if len(names) != 1 || rows.Err() != nil {
+		return ""
+	}
+	return names[0]
 }
 
 // UserTheme is the TUI theme the user picked, "" for the server's default.
@@ -445,6 +478,40 @@ func (s *Store) AddSSHKeyWithAccess(ctx context.Context, userID int64, title, fi
 		return fmt.Errorf("key is already registered")
 	}
 	return err
+}
+
+// ChangeOwnKey changes access or, for an empty access string, deletes a key.
+// Self-service changes must preserve a way to sign in.
+func (s *Store) ChangeOwnKey(ctx context.Context, userID, keyID int64, access string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var full bool
+	var others, otherFull int
+	err = tx.QueryRowContext(ctx, `SELECT access IN ('','full'),
+ (SELECT count(*) FROM ssh_keys WHERE user_id=k.user_id AND id<>k.id),
+ (SELECT count(*) FROM ssh_keys WHERE user_id=k.user_id AND id<>k.id AND access IN ('','full'))
+ FROM ssh_keys k WHERE user_id=? AND id=?`, userID, keyID).Scan(&full, &others, &otherFull)
+	if err != nil {
+		return notFound(err)
+	}
+	if access == "" && others == 0 {
+		return errors.New("refusing to remove your last key")
+	}
+	if access != KeyAccessFull && full && otherFull == 0 {
+		return errors.New("refusing to change your last full-access key")
+	}
+	if access == "" {
+		_, err = tx.ExecContext(ctx, `DELETE FROM ssh_keys WHERE id=? AND user_id=?`, keyID, userID)
+	} else {
+		_, err = tx.ExecContext(ctx, `UPDATE ssh_keys SET access=? WHERE id=? AND user_id=?`, access, keyID, userID)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetSSHKeyAccess(ctx context.Context, userID, keyID int64, access string) error {

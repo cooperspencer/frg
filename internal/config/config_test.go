@@ -92,3 +92,18 @@ func TestConfigFile(t *testing.T) {
 		t.Errorf("the example of `frg config`: %v", err)
 	}
 }
+
+func TestRunnerPolicy(t *testing.T) {
+	t.Setenv("FRG_ALLOW_FIRST_ADMIN", "true")
+	t.Setenv("FRG_CI_RUNNER_REPOS", `{"builder":["alice/app"]}`)
+	cfg, err := Load("")
+	if err != nil || !cfg.AllowFirstAdmin || strings.Join(cfg.CI.RunnerRepos["builder"], ",") != "alice/app" {
+		t.Fatalf("config: %v, %v", cfg, err)
+	}
+	for _, bad := range []string{"null", "oops", `{"builder":[]}`, `{"builder":["alice/*"]}`} {
+		t.Setenv("FRG_CI_RUNNER_REPOS", bad)
+		if _, err := Load(""); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

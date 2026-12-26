@@ -1,0 +1,18 @@
+{{define "content"}}
+{{template "adminnav" "runners"}}
+<div class="sheet">
+{{with .Command}}<section class="card pad fresh" role="status"><h2>Start the runner</h2><p>Run this on any machine with Docker. The token in it isn't shown again.</p><div class="clone"><code>{{.}}</code><button type="button" class="btn" data-copy="{{.}}">Copy</button></div></section>{{end}}
+{{range .Runners}}<section class="card pad mirror"><div class="bar"><span class="dot dot-{{if not .Enabled}}off{{else if .Online}}open{{else}}closed{{end}}"></span><b class="rn">{{.Name}}</b><span class="meta grow">{{if not .Enabled}}disabled{{else if .Online}}online{{else}}offline{{end}} · seen {{template "time" .LastSeen}}{{with .Version}} · {{.}}{{end}}</span>
+  <form method="post"><input type="hidden" name="do" value="{{if .Enabled}}disable{{else}}enable{{end}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form>
+  {{template "confirm" dict "Key" (printf "r%d" .ID) "To" "/-/admin/runners" "Do" "delete" "ID" .ID "Label" "Delete" "Ask" (printf "Delete the runner %s? It can't connect any more." .Name)}}</div>
+  <form method="post" class="form"><input type="hidden" name="do" value="labels"><input type="hidden" name="id" value="{{.ID}}">
+  <div class="pair"><label class="grow">Extra labels<input name="labels" value="{{join .Extra ", "}}" placeholder="gpu, big" autocomplete="off" spellcheck="false"></label><button class="btn">Save</button></div></form>
+  {{if .Reported}}<p class="meta">Its own labels: {{join .Reported ", "}}</p>{{end}}</section>
+{{else}}<p class="empty">No runners yet, so pipelines can't run.</p>{{end}}
+<form method="post" class="form card pad"><h2>New runner</h2><input type="hidden" name="do" value="create">
+  <label>Name<input name="name" required maxlength="64" placeholder="builder-1" autocomplete="off" spellcheck="false"></label>
+  <label>Labels<input name="labels" placeholder="gpu, big" autocomplete="off" spellcheck="false"></label>
+  <p class="meta">Jobs choose runners by label. A runner adds its system and architecture by itself.</p>
+  <div class="acts"><button class="btn primary">Create runner</button></div></form>
+</div>
+{{end}}

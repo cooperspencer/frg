@@ -1,0 +1,13 @@
+{{define "content"}}
+{{$at := printf "%s/wiki" (path .Repo.Path)}}{{if .Old}}{{$at = path (printf "%s/wiki/%s" .Repo.Path .Old)}}{{end}}
+<form method="post" action="{{$at}}" class="form">
+  <h1>{{if .Old}}Edit page{{else}}New page{{end}}</h1>
+  {{with .Err}}<p class="alert">{{.}}</p>{{end}}
+  <input type="hidden" name="do" value="save"><input type="hidden" name="head" value="{{.Head}}">
+  <label>Title<input name="name" value="{{.Name}}" required maxlength="200" placeholder="Getting Started, or guides/Setup" autocomplete="off"{{if not .Name}} autofocus{{end}}></label>
+  {{template "editor" dict "Repo" .Repo.FullName "Text" .Text "Label" "Content" "Rows" 24}}
+  <p class="meta">Link to other pages with <code>[[Page Name]]</code>.</p>
+  <label>What changed<input name="message" value="{{.Message}}" placeholder="Optional" autocomplete="off"></label>
+  <div class="acts"><a class="btn" href="{{$at}}">Cancel</a><button class="btn primary">Save page</button></div>
+</form>
+{{end}}

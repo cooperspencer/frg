@@ -1,0 +1,10 @@
+{{define "content"}}
+<form method="post" class="form">
+  <h1>New issue</h1>
+  {{with .Err}}<p class="alert">{{.}}</p>{{end}}
+  {{with .Column}}<input type="hidden" name="column" value="{{.}}">{{end}}
+  <label>Title<input name="title" value="{{.Subject}}" required autofocus autocomplete="off"></label>
+  {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the issue" "Rows" 12}}
+  <div class="acts"><button class="btn primary">Create issue</button></div>
+</form>
+{{end}}

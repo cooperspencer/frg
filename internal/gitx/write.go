@@ -119,6 +119,7 @@ func (r *Repo) WriteFiles(ctx context.Context, branch string, files map[string][
 type FileChange struct {
 	SHA    string
 	Author string
+	Email  string
 	When   time.Time
 }
 
@@ -128,7 +129,7 @@ func (r *Repo) LastChanges(ctx context.Context, rev string) (map[string]FileChan
 	if err := safe(rev); err != nil {
 		return nil, err
 	}
-	out, err := r.run(ctx, nil, "log", "--format=%x00%H%x1f%an%x1f%at", "--name-only", "--no-renames", "--end-of-options", rev, "--")
+	out, err := r.run(ctx, nil, "log", "--format=%x00%H%x1f%an%x1f%ae%x1f%at", "--name-only", "--no-renames", "--end-of-options", rev, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -136,11 +137,11 @@ func (r *Repo) LastChanges(ctx context.Context, rev string) (map[string]FileChan
 	for _, rec := range strings.Split(string(out), "\x00") {
 		lines := strings.Split(strings.TrimSpace(rec), "\n")
 		f := strings.Split(lines[0], "\x1f")
-		if len(f) != 3 {
+		if len(f) != 4 {
 			continue
 		}
-		ts, _ := strconv.ParseInt(f[2], 10, 64)
-		ch := FileChange{SHA: f[0], Author: f[1], When: time.Unix(ts, 0)}
+		ts, _ := strconv.ParseInt(f[3], 10, 64)
+		ch := FileChange{SHA: f[0], Author: f[1], Email: f[2], When: time.Unix(ts, 0)}
 		for _, p := range lines[1:] {
 			if p = strings.TrimSpace(p); p != "" {
 				if _, ok := res[p]; !ok {

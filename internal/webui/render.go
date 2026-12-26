@@ -1,0 +1,461 @@
+package webui
+
+import (
+	"bytes"
+	"fmt"
+	"html"
+	"html/template"
+	"net/url"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/tui"
+	"github.com/microcosm-cc/bluemonday"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	ghtml "github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/util"
+	xhtml "golang.org/x/net/html"
+)
+
+// ---------------------------------------------------------------- code
+
+// maxHighlight bounds how much code one page highlights; the rest is plain.
+const maxHighlight = 512 << 10
+
+var tokenClasses = map[chroma.TokenType]string{}
+
+func init() {
+	set := func(class string, types ...chroma.TokenType) {
+		for _, t := range types {
+			tokenClasses[t] = class
+		}
+	}
+	// the same grouping as the TUI (internal/tui/highlight.go)
+	set("s-kw", chroma.Keyword, chroma.KeywordNamespace, chroma.KeywordDeclaration, chroma.KeywordReserved,
+		chroma.CommentPreproc, chroma.CommentPreprocFile, chroma.OperatorWord, chroma.NameException)
+	set("s-typ", chroma.KeywordType, chroma.NameClass, chroma.NameBuiltin, chroma.NameBuiltinPseudo,
+		chroma.NameNamespace, chroma.NameEntity)
+	set("s-num", chroma.KeywordConstant, chroma.NameConstant, chroma.LiteralNumber, chroma.Literal,
+		chroma.NameAttribute, chroma.NameVariableMagic, chroma.LiteralStringSymbol)
+	set("s-str", chroma.LiteralString, chroma.LiteralStringEscape, chroma.LiteralStringRegex)
+	set("s-com", chroma.Comment, chroma.CommentHashbang, chroma.CommentSpecial)
+	set("s-fn", chroma.NameFunction, chroma.NameFunctionMagic, chroma.NameDecorator, chroma.NameLabel)
+	set("s-tag", chroma.NameTag)
+	set("s-hd", chroma.GenericHeading, chroma.GenericSubheading)
+	set("s-b", chroma.GenericStrong)
+	set("s-i", chroma.GenericEmph)
+	set("s-ins", chroma.GenericInserted)
+	set("s-del", chroma.GenericDeleted)
+}
+
+func tokenClass(t chroma.TokenType) string {
+	for _, k := range []chroma.TokenType{t, t.SubCategory(), t.Category()} {
+		if c, ok := tokenClasses[k]; ok {
+			return c
+		}
+	}
+	return ""
+}
+
+// highlightLines renders lines of code, each on its own: spans never cross
+// a line break. A nil lexer escapes only.
+func highlightLines(lx chroma.Lexer, lines []string) []template.HTML {
+	out := make([]template.HTML, len(lines))
+	plain := func() []template.HTML {
+		for i, l := range lines {
+			out[i] = template.HTML(html.EscapeString(l))
+		}
+		return out
+	}
+	if lx == nil || len(lines) == 0 {
+		return plain()
+	}
+	it, err := lx.Tokenise(nil, strings.Join(lines, "\n"))
+	if err != nil {
+		return plain()
+	}
+	var b strings.Builder
+	li := 0
+	for tok := it(); tok != chroma.EOF; tok = it() {
+		class := tokenClass(tok.Type)
+		for i, part := range strings.Split(tok.Value, "\n") {
+			if i > 0 {
+				if li < len(lines) {
+					out[li] = template.HTML(b.String())
+				}
+				b.Reset()
+				li++
+			}
+			if part == "" {
+				continue
+			}
+			if class == "" {
+				b.WriteString(html.EscapeString(part))
+			} else {
+				b.WriteString(`<span class="` + class + `">` + html.EscapeString(part) + `</span>`)
+			}
+		}
+	}
+	if li < len(lines) {
+		out[li] = template.HTML(b.String())
+	}
+	return out
+}
+
+func splitLines(s string) []string {
+	s = strings.TrimSuffix(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+	return strings.Split(s, "\n")
+}
+
+func highlightFile(name, code string) []template.HTML {
+	var lx chroma.Lexer
+	if len(code) <= maxHighlight {
+		lx = tui.LexerFor(name, code)
+	}
+	return highlightLines(lx, splitLines(code))
+}
+
+// ---------------------------------------------------------------- diffs
+
+const (
+	maxDiffLines     = 20000 // per page
+	maxDiffFileLines = 3000  // per file
+)
+
+type diffRow struct {
+	Kind     string // add | del | ctx | hunk | note
+	Old, New int    // line numbers, 0 = none
+	Code     template.HTML
+	Comments []comment // review comments on this line
+}
+
+type diffFile struct {
+	gitx.FileDiff
+	ID       string // anchor
+	Rows     []diffRow
+	Skipped  bool      // too large to show
+	Outdated []comment // review comments whose line isn't part of the diff
+}
+
+var hunkRe = regexp.MustCompile(`^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@`)
+
+func renderDiff(files []gitx.FileDiff) []diffFile {
+	out := make([]diffFile, 0, len(files))
+	lines, bytesLeft := maxDiffLines, maxHighlight
+	for i, f := range files {
+		d := diffFile{FileDiff: f, ID: fmt.Sprintf("f%d", i+1)}
+		n := strings.Count(f.Patch, "\n")
+		if n > maxDiffFileLines || n > lines {
+			d.Skipped = true
+		} else {
+			lines -= n
+			var lx chroma.Lexer
+			if len(f.Patch) <= bytesLeft {
+				lx = tui.LexerFor(f.NewPath, "")
+				bytesLeft -= len(f.Patch)
+			}
+			d.Rows = diffRows(lx, f.Patch)
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// diffRows highlights the old and the new side as a whole, so that tokens
+// spanning lines (comments, strings) come out right.
+func diffRows(lx chroma.Lexer, patch string) []diffRow {
+	if patch == "" {
+		return nil
+	}
+	raw := splitLines(patch)
+	var oldL, newL []string
+	for _, l := range raw {
+		switch {
+		case strings.HasPrefix(l, "+"):
+			newL = append(newL, l[1:])
+		case strings.HasPrefix(l, "-"):
+			oldL = append(oldL, l[1:])
+		case strings.HasPrefix(l, " "):
+			newL = append(newL, l[1:])
+		}
+	}
+	oldH, newH := highlightLines(lx, oldL), highlightLines(lx, newL)
+	rows := make([]diffRow, 0, len(raw))
+	var oi, ni, on, nn int
+	for _, l := range raw {
+		switch {
+		case strings.HasPrefix(l, "@@"):
+			if m := hunkRe.FindStringSubmatch(l); m != nil {
+				on, _ = strconv.Atoi(m[1])
+				nn, _ = strconv.Atoi(m[2])
+			}
+			rows = append(rows, diffRow{Kind: "hunk", Code: template.HTML(html.EscapeString(l))})
+		case strings.HasPrefix(l, "+"):
+			rows = append(rows, diffRow{Kind: "add", New: nn, Code: newH[ni]})
+			ni, nn = ni+1, nn+1
+		case strings.HasPrefix(l, "-"):
+			rows = append(rows, diffRow{Kind: "del", Old: on, Code: oldH[oi]})
+			oi, on = oi+1, on+1
+		case strings.HasPrefix(l, " "):
+			rows = append(rows, diffRow{Kind: "ctx", Old: on, New: nn, Code: newH[ni]})
+			ni, on, nn = ni+1, on+1, nn+1
+		default: // "\ No newline at end of file"
+			rows = append(rows, diffRow{Kind: "note", Code: template.HTML(html.EscapeString(l))})
+		}
+	}
+	return rows
+}
+
+// ---------------------------------------------------------------- Markdown
+
+// codeBlocks renders fenced code with the UI's own syntax classes.
+type codeBlocks struct{}
+
+func (codeBlocks) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	reg.Register(ast.KindFencedCodeBlock, func(w util.BufWriter, src []byte, n ast.Node, entering bool) (ast.WalkStatus, error) {
+		if !entering {
+			return ast.WalkContinue, nil
+		}
+		b := n.(*ast.FencedCodeBlock)
+		var code strings.Builder
+		for i := range b.Lines().Len() {
+			seg := b.Lines().At(i)
+			code.Write(seg.Value(src))
+		}
+		var lx chroma.Lexer
+		if lang := string(b.Language(src)); lang != "" && code.Len() <= maxHighlight {
+			if lx = lexers.Get(lang); lx != nil {
+				lx = chroma.Coalesce(lx)
+			}
+		}
+		w.WriteString("<pre><code>")
+		for i, l := range highlightLines(lx, splitLines(code.String())) {
+			if i > 0 {
+				w.WriteByte('\n')
+			}
+			w.WriteString(string(l))
+		}
+		w.WriteString("</code></pre>\n")
+		return ast.WalkSkipChildren, nil
+	})
+}
+
+func newMarkdown(opts ...renderer.Option) goldmark.Markdown {
+	// Raw HTML passes through here and is cleaned by the sanitizer below.
+	opts = append(opts, ghtml.WithUnsafe(), renderer.WithNodeRenderers(util.Prioritized(codeBlocks{}, 100)))
+	return goldmark.New(goldmark.WithExtensions(extension.GFM),
+		goldmark.WithParserOptions(parser.WithAutoHeadingID()), goldmark.WithRendererOptions(opts...))
+}
+
+var (
+	mdDocs     = newMarkdown()                      // files: line breaks are soft
+	mdComments = newMarkdown(ghtml.WithHardWraps()) // comments: line breaks count
+	sanitizer  = func() *bluemonday.Policy {
+		p := bluemonday.UGCPolicy()
+		p.AllowAttrs("class").Matching(regexp.MustCompile(`^s-[a-z]+$`)).OnElements("span")
+		p.AllowAttrs("align").Matching(regexp.MustCompile(`^(left|right|center)$`)).OnElements("p", "div", "h1", "h2", "h3", "img", "td", "th")
+		p.AllowAttrs("type").Matching(regexp.MustCompile(`^checkbox$`)).OnElements("input")
+		p.AllowAttrs("checked", "disabled").OnElements("input")
+		return p
+	}()
+)
+
+// linkBase says where the relative links of a Markdown document lead.
+type linkBase func(p string, image bool) string
+
+// repoLinks resolves links relative to dir in the tree at ref.
+func repoLinks(repo, ref, dir string) linkBase {
+	return func(p string, image bool) string {
+		isDir := strings.HasSuffix(p, "/")
+		if !strings.HasPrefix(p, "/") {
+			p = "/" + dir + "/" + p
+		}
+		p = strings.TrimPrefix(path.Clean(p), "/")
+		switch {
+		case image:
+			return "/" + repo + "/raw/" + ref + "/" + p
+		case p == "" || isDir:
+			return "/" + repo + "/tree/" + ref + "/" + p
+		}
+		return "/" + repo + "/blob/" + ref + "/" + p
+	}
+}
+
+// comments renders what people write in issues, reviews and releases of repo.
+func comments(src, repo string) template.HTML {
+	return markdown(mdComments, src, nil, repo)
+}
+
+// markdown renders src. #12 becomes a link to that issue or pull request of
+// repo ("" = none), base resolves relative links (nil = leave them).
+func markdown(md goldmark.Markdown, src string, base linkBase, repo string) template.HTML {
+	var b bytes.Buffer
+	if err := md.Convert([]byte(strings.ToValidUTF8(src, "\uFFFD")), &b); err != nil {
+		return template.HTML("<pre>" + html.EscapeString(src) + "</pre>")
+	}
+	clean := sanitizer.SanitizeBytes(b.Bytes())
+	return template.HTML(rewriteLinks(clean, base, repo))
+}
+
+// rewriteLinks points the relative href and src attributes of (already
+// sanitized) HTML into the repository, and links #12 in its text. Absolute
+// URLs and #anchors stay.
+func rewriteLinks(doc []byte, base linkBase, repo string) string {
+	var b strings.Builder
+	verbatim := 0 // inside of links and code
+	z := xhtml.NewTokenizer(bytes.NewReader(doc))
+	for {
+		tt := z.Next()
+		if tt == xhtml.ErrorToken {
+			return b.String()
+		}
+		raw := string(z.Raw())
+		if tt == xhtml.TextToken && verbatim == 0 && repo != "" {
+			// raw is escaped already; the pattern can't match inside of &#39;
+			b.WriteString(issueRef.ReplaceAllString(raw, `$1<a href="/`+repo+`/issues/$2">#$2</a>`))
+			continue
+		}
+		t := z.Token()
+		if t.Data == "a" || t.Data == "code" || t.Data == "pre" {
+			switch tt {
+			case xhtml.StartTagToken:
+				verbatim++
+			case xhtml.EndTagToken:
+				verbatim = max(0, verbatim-1)
+			}
+		}
+		if tt != xhtml.StartTagToken && tt != xhtml.SelfClosingTagToken {
+			b.WriteString(raw)
+			continue
+		}
+		changed := false
+		for i, a := range t.Attr {
+			if base == nil || a.Key != "href" && a.Key != "src" {
+				continue
+			}
+			u, err := url.Parse(a.Val)
+			if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" {
+				continue
+			}
+			nu := url.URL{Path: base(u.Path, a.Key == "src"), Fragment: u.Fragment}
+			t.Attr[i].Val, changed = nu.String(), true
+		}
+		if changed {
+			b.WriteString(t.String())
+		} else {
+			b.WriteString(raw)
+		}
+	}
+}
+
+var issueRef = regexp.MustCompile(`(^|[\s(\[,])#([0-9]{1,9})\b`)
+
+var wikiLinkRe = regexp.MustCompile(`\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]`)
+
+// wikiLinks turns [[Page]] and [[Page|text]] into Markdown links.
+func wikiLinks(src string) string {
+	return wikiLinkRe.ReplaceAllStringFunc(src, func(s string) string {
+		m := wikiLinkRe.FindStringSubmatch(s)
+		text := m[2]
+		if text == "" {
+			text = m[1]
+		}
+		return "[" + text + "](<" + strings.NewReplacer("<", "", ">", "").Replace(strings.TrimSpace(m[1])) + ">)"
+	})
+}
+
+func isMarkdown(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".md", ".markdown":
+		return true
+	}
+	return false
+}
+
+// ---------------------------------------------------------------- CI logs
+
+// ansiHTML renders a job log: SGR colours become spans, every other escape
+// sequence is dropped, and a carriage return restarts its line (progress bars).
+func ansiHTML(b []byte) template.HTML {
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	for i, l := range lines {
+		l = strings.TrimRight(l, "\r")
+		if j := strings.LastIndexByte(l, '\r'); j >= 0 {
+			l = l[j+1:]
+		}
+		lines[i] = l
+	}
+	s := tui.SanitizeSGR(strings.ToValidUTF8(strings.Join(lines, "\n"), "\uFFFD"))
+	var out strings.Builder
+	var fg string
+	var bold, dim bool
+	emit := func(t string) {
+		if t == "" {
+			return
+		}
+		var cl []string
+		if fg != "" {
+			cl = append(cl, fg)
+		}
+		if bold {
+			cl = append(cl, "a-b")
+		}
+		if dim {
+			cl = append(cl, "a-dim")
+		}
+		if len(cl) == 0 {
+			out.WriteString(html.EscapeString(t))
+			return
+		}
+		out.WriteString(`<span class="` + strings.Join(cl, " ") + `">` + html.EscapeString(t) + `</span>`)
+	}
+	for {
+		i := strings.Index(s, "\x1b[")
+		if i < 0 {
+			emit(s)
+			return template.HTML(out.String())
+		}
+		emit(s[:i])
+		s = s[i+2:]
+		j := strings.IndexByte(s, 'm')
+		if j < 0 {
+			return template.HTML(out.String())
+		}
+		ps := strings.FieldsFunc(s[:j], func(r rune) bool { return r == ';' || r == ':' })
+		s = s[j+1:]
+		if len(ps) == 0 {
+			ps = []string{"0"}
+		}
+	params:
+		for k := 0; k < len(ps); k++ {
+			n, _ := strconv.Atoi(ps[k])
+			switch {
+			case n == 0:
+				fg, bold, dim = "", false, false
+			case n == 1:
+				bold = true
+			case n == 2:
+				dim = true
+			case n == 22:
+				bold, dim = false, false
+			case n >= 30 && n <= 37:
+				fg = "a-" + strconv.Itoa(n-30)
+			case n >= 90 && n <= 97:
+				fg = "a-" + strconv.Itoa(n-90)
+			case n == 39:
+				fg = ""
+			case n == 38 || n == 48: // 256 and true colours: skip their arguments
+				break params
+			}
+		}
+	}
+}

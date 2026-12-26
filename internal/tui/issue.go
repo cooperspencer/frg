@@ -170,8 +170,8 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 					c := c
 					subj := SanitizeLine(c.Subject)
 					rows = append(rows, Row{
-						Cols:   []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Author)), st.Faint.Render(ago(c.When))},
-						Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Author,
+						Cols:   []string{st.Accent.Render(c.Short()), sigBadge(st, c.Verification), changeLabel(st, c.ChangeID) + subj, st.Subtle.Render(SanitizeLine(c.Who())), st.Faint.Render(ago(c.When))},
+						Filter: c.SHA + " " + c.ChangeID + " " + subj + " " + c.Account + " " + c.Author,
 						Data:   &c,
 					})
 				}

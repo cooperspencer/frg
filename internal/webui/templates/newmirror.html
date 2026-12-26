@@ -1,0 +1,12 @@
+{{define "content"}}
+<form method="post" class="form narrow">
+  <h1>New mirror</h1>
+  <p>A read-only copy of a repository on another server, kept up to date.</p>
+  {{with .Err}}<p class="alert">{{.}}</p>{{end}}
+  {{template "mirrorfields" .Form}}
+  <div class="pair"><label>Owner<select name="owner">{{range .Owners}}<option{{if eq . $.Owner}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label class="grow">Name<input name="name" value="{{.Name}}" maxlength="64" placeholder="Same as over there" autocomplete="off"></label></div>
+  <label class="check"><input type="checkbox" name="private" value="1"{{if .Private}} checked{{end}}> Private: only you and people you add can see it</label>
+  <div><button class="btn primary">Create mirror</button></div>
+</form>
+{{end}}

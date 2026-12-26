@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"strings"
 
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/sigverify"
@@ -79,7 +80,7 @@ func (f *Forge) LoadKeyring(ctx context.Context) (*sigverify.Keyring, error) {
 	return sigverify.NewKeyring(gpgRecs, sshRecs), nil
 }
 
-// VerifyCommits populates Verification on every commit in cs, loading the
+// VerifyCommits populates Verification and Account on every commit in cs, loading the
 // keyring once only if at least one commit carries a signature.
 func (f *Forge) VerifyCommits(ctx context.Context, cs []gitx.Commit) {
 	if len(cs) == 0 {
@@ -104,9 +105,10 @@ func (f *Forge) VerifyCommits(ctx context.Context, cs []gitx.Commit) {
 		v := sigverify.VerifyCommitSig(cs[i].Sig, kr)
 		cs[i].Verification = &v
 	}
+	f.nameAuthors(ctx, cs)
 }
 
-// VerifyCommit populates Verification on a single commit.
+// VerifyCommit populates Verification and Account on a single commit.
 func (f *Forge) VerifyCommit(ctx context.Context, c *gitx.Commit) {
 	if c == nil {
 		return
@@ -121,4 +123,55 @@ func (f *Forge) VerifyCommit(ctx context.Context, c *gitx.Commit) {
 	}
 	v := sigverify.VerifyCommitSig(c.Sig, kr)
 	c.Verification = &v
+	c.Account = f.authorAccount(ctx, c)
 }
+
+// nameAuthors finds the accounts of the commits' authors.
+func (f *Forge) nameAuthors(ctx context.Context, cs []gitx.Commit) {
+	known := map[string]string{}
+	for i := range cs {
+		c := &cs[i]
+		if signedByAuthor(c) {
+			c.Account = c.Verification.Signer
+			continue
+		}
+		acc, ok := known[c.AuthorEmail]
+		if !ok {
+			acc = f.accountByEmail(ctx, c.AuthorEmail)
+			known[c.AuthorEmail] = acc
+		}
+		c.Account = acc
+	}
+}
+
+func (f *Forge) authorAccount(ctx context.Context, c *gitx.Commit) string {
+	if signedByAuthor(c) {
+		return c.Verification.Signer
+	}
+	return f.accountByEmail(ctx, c.AuthorEmail)
+}
+
+// signedByAuthor: a verified signature is the committer's, which says who the
+// author is only if they are the same person.
+func signedByAuthor(c *gitx.Commit) bool {
+	return c.Verification != nil && c.Verification.Verified && strings.EqualFold(c.Sig.AuthorEmail, c.Sig.CommitterEmail)
+}
+
+// accountByEmail also knows the addresses that signature makes up for users
+// who haven't set one.
+func (f *Forge) accountByEmail(ctx context.Context, email string) string {
+	if acc := f.Store.AccountByEmail(ctx, email); acc != "" {
+		return acc
+	}
+	name, host, ok := strings.Cut(email, "@")
+	if !ok || name == "" || !strings.EqualFold(host, f.mailHost()) {
+		return ""
+	}
+	if u, err := f.Store.UserByName(ctx, name); err == nil && !u.IsOrg && u.Email == "" {
+		return u.Name
+	}
+	return ""
+}
+
+// mailHost is the domain of made-up addresses.
+func (f *Forge) mailHost() string { return strings.Split(f.Cfg.SSH.PublicAddr, ":")[0] }

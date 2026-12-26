@@ -118,7 +118,7 @@ func (s *Store) VisibleRepos(ctx context.Context, u *User) ([]*Repo, error) {
 			args = append(args, u.ID, u.ID, u.ID)
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY r.updated_at DESC`, args...)
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY r.updated_at DESC, r.id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}

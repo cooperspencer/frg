@@ -554,4 +554,64 @@ ALTER TABLE jobs_new RENAME TO jobs;
 CREATE INDEX jobs_run ON jobs(run_id);
 CREATE INDEX jobs_status ON jobs(status);
 `,
+
+	// 19: signing in to the web UI. A one-time code (ssh host web-login) opens a
+	// session; both belong to the SSH key that asked and end with it. method
+	// says how a session was opened, for further ways to sign in.
+	`
+CREATE TABLE web_logins (
+	code_hash  TEXT PRIMARY KEY,
+	ssh_key_id INTEGER NOT NULL REFERENCES ssh_keys(id) ON DELETE CASCADE,
+	expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE web_sessions (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_hash TEXT NOT NULL UNIQUE,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	ssh_key_id INTEGER REFERENCES ssh_keys(id) ON DELETE CASCADE,
+	method     TEXT NOT NULL,
+	user_agent TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	last_seen  INTEGER NOT NULL
+);
+CREATE INDEX web_sessions_user ON web_sessions(user_id);
+`,
+
+	// 20: profile pictures of users and organizations, already cut to size
+	`
+CREATE TABLE avatars (
+	user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	type    TEXT NOT NULL,
+	version TEXT NOT NULL,
+	data    BLOB NOT NULL
+);
+`,
+
+	// 21: second factors for the web UI, and passkeys that sign in by themselves
+	`
+CREATE TABLE web_mfa (
+	user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	handle    BLOB NOT NULL UNIQUE,       -- what passkeys call the user
+	totp      TEXT NOT NULL DEFAULT '',   -- encrypted secret of the authenticator app
+	totp_step INTEGER NOT NULL DEFAULT 0  -- the last code used: none works twice
+);
+CREATE TABLE passkeys (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	cred_id    BLOB NOT NULL UNIQUE,
+	name       TEXT NOT NULL,
+	data       TEXT NOT NULL,             -- JSON: public key, counter and flags
+	created_at INTEGER NOT NULL,
+	last_used  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX passkeys_user ON passkeys(user_id);
+CREATE TABLE recovery_codes (
+	user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	code_hash TEXT NOT NULL,
+	PRIMARY KEY (user_id, code_hash)
+);
+ALTER TABLE web_sessions ADD COLUMN passkey_id INTEGER REFERENCES passkeys(id) ON DELETE CASCADE;
+ALTER TABLE web_sessions ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0; -- when the second factor was last asked for
+`,
 }

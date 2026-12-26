@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/gitx"
@@ -16,6 +17,9 @@ import (
 // Orchestrator turns repository events into pipeline runs and advances job
 // state machines. It never executes anything itself.
 type Orchestrator struct {
+	// Serialize multi-step state transitions and publication of attempt files.
+	// Network reads (including uploads and long polling) stay outside this lock.
+	mu       sync.Mutex
 	Store    *store.Store
 	Logs     *LogStore
 	Broker   *Broker
@@ -185,6 +189,12 @@ func shortRef(ref string) string {
 // Advance recomputes blocked jobs and the overall run status. It is
 // idempotent and safe to call after any job transition.
 func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.advance(ctx, runID)
+}
+
+func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
 		return err
@@ -204,7 +214,9 @@ func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
 				continue
 			}
 			var spec JobSpec
-			json.Unmarshal([]byte(j.Spec), &spec)
+			if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
+				return err
+			}
 			ready, failed := true, false
 			for _, need := range j.Needs {
 				for _, dep := range byKey[need] {
@@ -222,8 +234,11 @@ func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
 			if failed && !spec.Always {
 				next = store.StatusSkipped
 			}
-			o.Store.SetJobStatus(ctx, j.ID, next)
-			changed = true
+			ok, err := o.Store.UnblockJob(ctx, j, next)
+			if err != nil {
+				return err
+			}
+			changed = changed || ok
 		}
 		if !changed || pass >= len(jobs) {
 			break
@@ -235,7 +250,9 @@ func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
 	}
 	status := aggregate(jobs)
 	if status != run.Status {
-		o.Store.SetRunStatus(ctx, runID, status, "")
+		if err := o.Store.SetRunStatus(ctx, runID, status, ""); err != nil {
+			return err
+		}
 		if store.IsTerminal(status) {
 			o.Store.RecordEvent(ctx, run.RepoID, 0, "pipeline", fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status))
 		}
@@ -290,31 +307,61 @@ func aggregate(jobs []*store.Job) string {
 	return store.StatusSuccess
 }
 
-// JobFinished is called by the runner API when a job completes.
-func (o *Orchestrator) JobFinished(ctx context.Context, jobID int64, status string, exitCode int) error {
-	if err := o.Store.FinishJob(ctx, jobID, status, exitCode); err != nil {
-		return err
-	}
-	j, err := o.Store.JobByID(ctx, jobID)
+// Claim excludes retries while the previous attempt's files are removed.
+func (o *Orchestrator) Claim(ctx context.Context, runnerID int64, labels, repos []string) (*store.Job, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.Store.ClaimJobForRepos(ctx, runnerID, labels, repos)
+}
+
+// PublishJobFile checks the assignment again after the request body has
+// arrived. Only the short local publication step runs under the lock.
+func (o *Orchestrator) PublishJobFile(ctx context.Context, job *store.Job, publish func() error) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	j, err := o.Store.JobByID(ctx, job.ID)
 	if err != nil {
 		return err
 	}
-	return o.Advance(ctx, j.RunID)
+	if j.Status != store.StatusRunning || j.RunnerID != job.RunnerID || j.Attempt != job.Attempt {
+		return store.ErrNotFound
+	}
+	return publish()
+}
+
+func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status string, exitCode int) error {
+	return o.finish(ctx, j, status, exitCode, false)
+}
+
+func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, stale bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := o.Store.FinishJob(ctx, j, status, exitCode, stale); err != nil {
+		return err
+	}
+	if stale {
+		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)))
+	}
+	return o.advance(ctx, j.RunID)
 }
 
 // Approve releases a run that is waiting for approval.
 func (o *Orchestrator) Approve(ctx context.Context, runID int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if err := o.Store.ApproveRun(ctx, runID); err != nil {
 		return err
 	}
-	return o.Advance(ctx, runID) // publishes, which also wakes waiting runners
+	return o.advance(ctx, runID) // publishes, which also wakes waiting runners
 }
 
 func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	if err := o.Store.CancelRun(ctx, runID); err != nil {
 		return err
 	}
-	return o.Advance(ctx, runID)
+	return o.advance(ctx, runID)
 }
 
 // RemoveJobFiles deletes a job's log and artifacts from disk.
@@ -328,6 +375,8 @@ func (o *Orchestrator) RemoveJobFiles(jobID int64) {
 // Rerun re-queues jobs of a finished run. failedOnly re-runs only failed jobs
 // and their (skipped) dependents.
 func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
 		return err
@@ -335,19 +384,22 @@ func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) 
 	if !store.IsTerminal(run.Status) {
 		return fmt.Errorf("run is still in progress")
 	}
-	jobs, _ := o.Store.Jobs(ctx, runID)
+	jobs, err := o.Store.Jobs(ctx, runID)
+	if err != nil {
+		return err
+	}
 	if len(jobs) == 0 {
 		return fmt.Errorf("run has no jobs (definition error?)")
+	}
+	if err := o.Store.ResetJobsForRetry(ctx, runID, failedOnly); err != nil {
+		return err
 	}
 	for _, j := range jobs {
 		if !failedOnly || (j.Status != store.StatusSuccess) {
 			o.RemoveJobFiles(j.ID)
 		}
 	}
-	if err := o.Store.ResetJobsForRetry(ctx, runID, failedOnly); err != nil {
-		return err
-	}
-	return o.Advance(ctx, runID)
+	return o.advance(ctx, runID)
 }
 
 // Reap fails running jobs whose runner stopped heartbeating. Run it periodically.
@@ -362,8 +414,9 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 		return
 	}
 	for _, j := range jobs {
-		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)))
-		o.JobFinished(ctx, j.ID, store.StatusError, -1)
+		if err := o.finish(ctx, j, store.StatusError, -1, true); err != nil && err != store.ErrNotFound {
+			o.Log.Error().Err(err).Int64("job", j.ID).Msg("reap")
+		}
 	}
 	// Sweep runs whose jobs were cancelled while blocked etc.
 	ids, _ := o.Store.ActiveRunIDs(ctx)

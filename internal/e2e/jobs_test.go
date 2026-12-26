@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/runner"
 	"github.com/cooperspencer/frg/internal/store"
@@ -281,4 +284,76 @@ func TestArtifactFailureFailsJob(t *testing.T) {
 	if b, _ := e.f.Logs.Read(jobs[0].ID); !strings.Contains(string(b), "already exists") {
 		t.Errorf("the log doesn't say why:\n%s", b)
 	}
+}
+
+func TestRunnerAttemptProtocol(t *testing.T) {
+	e := setup(t)
+	ctx := t.Context()
+	f := e.f
+	repo, err := f.CreateRepo(ctx, e.admin, "", "app", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := f.Store.CreateRunner(ctx, "agent", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: "ci", Trigger: "push"}, e.admin.ID, []store.NewJob{{Key: "build", Spec: "{}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(path, body string, want int, out any) {
+		t.Helper()
+		req, err := http.NewRequest("POST", e.srv.URL+"/api/v1/runner/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: got %d want %d", path, resp.StatusCode, want)
+		}
+		if out != nil {
+			if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	post("claim", "{}", 400, nil)
+	post("claim", `{"protocol":2,"labels":["docker-socket"]}`, 400, nil)
+	var p ci.JobPayload
+	post("claim", `{"protocol":2,"labels":["docker"]}`, 200, &p)
+	if p.Attempt != 1 {
+		t.Fatalf("first attempt: %d", p.Attempt)
+	}
+	base := fmt.Sprintf("jobs/%d/", p.JobID)
+	old, err := f.Store.JobByID(ctx, p.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post(base+"finish?attempt=1", `{"status":"failure"}`, 204, nil)
+	if err := f.CI.Rerun(ctx, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	post("claim", `{"protocol":2,"labels":["docker"]}`, 200, &p)
+	if p.Attempt != 2 || p.JobID != old.ID {
+		t.Fatalf("retry: %d %d", p.JobID, p.Attempt)
+	}
+	post(base+"log", "missing", 400, nil)
+	post(base+"log?attempt=1", "old", 400, nil)
+	post(base+"artifacts?attempt=1&name=old", "old", 400, nil)
+	post(base+"finish?attempt=1", `{"status":"success"}`, 400, nil)
+	var hb struct{ Cancel bool }
+	post(base+"heartbeat?attempt=1", "", 200, &hb)
+	if !hb.Cancel {
+		t.Fatal("old runner wasn't stopped")
+	}
+	if err := f.CI.PublishJobFile(ctx, old, func() error { t.Fatal("late upload accepted"); return nil }); err != store.ErrNotFound {
+		t.Fatal(err)
+	}
+	post(base+"finish?attempt=2", `{"status":"success"}`, 204, nil)
 }

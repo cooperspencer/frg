@@ -38,6 +38,10 @@ func setup(t *testing.T) *env {
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.CI.StaleSeconds = 30
+	cfg.CI.RunnerRepos = map[string][]string{
+		"test-shell":  {"admin/app", "admin/proj", "admin/slow", "admin/demo", "admin/nightly"},
+		"test-tier-a": {"admin/nib"}, "test-tier-b": {"admin/nib"}, "flaky": {"admin/app"},
+	}
 	log := zerolog.Nop()
 	if testing.Verbose() {
 		log = logging.New(logging.Options{Level: "debug"})
@@ -97,7 +101,7 @@ func git(t *testing.T, dir string, args ...string) string {
 }
 
 func (e *env) startRunner(t *testing.T, labels ...string) context.CancelFunc {
-	tok, err := e.f.Store.CreateRunner(context.Background(), fmt.Sprintf("r%d", time.Now().UnixNano()%100000), labels)
+	tok, err := e.f.Store.CreateRunner(context.Background(), "test-"+strings.Join(labels, "-"), labels)
 	if err != nil {
 		t.Fatal(err)
 	}

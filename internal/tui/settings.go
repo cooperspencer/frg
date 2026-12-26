@@ -103,14 +103,9 @@ func (s *repoState) settingsTab() *Tab {
 		case "c":
 			return push(NewForm(s.ctx, "Add collaborator", []*Field{{Label: "User"}, {Label: "Role", Options: []string{"read", "write", "admin"}, Value: "write"}},
 				func(v map[string]string) (tea.Cmd, error) {
-					u, err := f.Store.UserByName(c, v["User"])
-					if err != nil || u.IsOrg {
-						return nil, fmt.Errorf("unknown user %q", v["User"])
-					}
-					if err := f.Store.SetCollaborator(c, r.ID, u.ID, v["Role"]); err != nil {
+					if err := f.SetCollaborator(c, s.ctx.User, r, v["User"], v["Role"]); err != nil {
 						return nil, err
 					}
-					f.Store.RecordEvent(c, r.ID, s.ctx.User.ID, "access", fmt.Sprintf("%s granted %s %s access", s.ctx.User.Name, u.Name, v["Role"]))
 					return tea.Sequence(pop, toast("collaborator saved")), nil
 				})), true
 		case "s":
@@ -197,7 +192,7 @@ func (s *repoState) settingsTab() *Tab {
 						}
 						return err
 					}
-					return f.Store.RemoveCollaborator(c, r.ID, it.id)
+					return f.RemoveCollaborator(c, s.ctx.User, r, it.id)
 				}, "removed", refreshCmd)
 			})), true
 		case "R":

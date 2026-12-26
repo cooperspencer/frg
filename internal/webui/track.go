@@ -1,0 +1,449 @@
+package webui
+
+import (
+	"fmt"
+	"html"
+	"html/template"
+	"net/http"
+	"os"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/store"
+)
+
+func pathNum(r *http.Request) (int64, error) {
+	n, err := strconv.ParseInt(r.PathValue("n"), 10, 64)
+	if err != nil {
+		return 0, store.ErrNotFound
+	}
+	return n, nil
+}
+
+// ---------------------------------------------------------------- issues & pull requests
+
+func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
+	const per = 50
+	prs := strings.HasSuffix(r.URL.Path, "/pulls")
+	tab, title := "issues", "Issues"
+	if prs {
+		tab, title = "pulls", "Pull requests"
+	}
+	p, _, err := u.repo(r, tab, title)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	state := q.Get("state")
+	if state != "closed" && state != "all" {
+		state = "open"
+	}
+	f := store.IssueFilter{PRs: prs, State: state, Query: q.Get("q")}
+	if state == "all" {
+		f.State = ""
+	}
+	list, err := u.F.Store.ListIssues(r.Context(), p.Repo.ID, f)
+	if err != nil {
+		return err
+	}
+	n, total := pageNum(r), len(list)
+	from := min((n-1)*per, total)
+	to := min(from+per, total)
+	data := struct {
+		page
+		PRs        bool
+		State      string
+		States     []string
+		Filter     string
+		List       []*store.Issue
+		Total      int
+		Prev, Next string
+	}{page: p, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list[from:to], Total: total, Prev: pageLink(r, n-1)}
+	if to < total {
+		data.Next = pageLink(r, n+1)
+	}
+	return u.render(w, 200, "issues", data)
+}
+
+type comment struct {
+	store.Comment
+	HTML template.HTML
+}
+
+func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	isPR := strings.HasPrefix(strings.TrimPrefix(r.URL.Path, "/"+r.PathValue("owner")+"/"+r.PathValue("repo")), "/pulls/")
+	tab := "issues"
+	if isPR {
+		tab = "pulls"
+	}
+	view := r.PathValue("view")
+	if view != "" && view != "commits" && view != "files" && view != "revisions" {
+		return store.ErrNotFound
+	}
+	p, g, err := u.repo(r, tab, "")
+	if err != nil {
+		return err
+	}
+	n, err := pathNum(r)
+	if err != nil {
+		return err
+	}
+	i, err := u.F.Store.IssueByNumber(ctx, p.Repo.ID, n)
+	if err != nil {
+		return err
+	}
+	if i.IsPR != isPR { // issues and pull requests share their numbers
+		to := "issues"
+		if i.IsPR {
+			to = "pulls"
+		}
+		http.Redirect(w, r, escapePath(fmt.Sprintf("%s/%s/%d", p.Repo.Path(), to, n)), http.StatusFound)
+		return nil
+	}
+	cs, err := u.F.Store.Comments(ctx, i.ID)
+	if err != nil {
+		return err
+	}
+	p.Title = fmt.Sprintf("%s · #%d · %s", i.Title, i.Number, p.Title)
+	data := struct {
+		page
+		Issue    *store.Issue
+		View     string
+		Body     template.HTML
+		Comments []comment
+		Status   *forge.PRStatus // nil if the commits are gone
+		Days     []commitDay
+		Diff     []diffFile
+		CanEdit  bool // the author, or someone with write access
+		Reviewer bool // may approve or request changes
+		Blockers []string
+		Lanes    []forge.BoardLane
+		Lane     int64 // the column the issue is in
+
+		Revisions    []store.PRRevision
+		Inter        *interdiff
+		Below, Above []*store.Issue // the stack: pull requests this one builds on, and those built on it
+		Apply        *applyForm     // to revert or cherry-pick it
+	}{page: p, Issue: i, View: view, Body: comments(i.Body, p.Repo.FullName())}
+	for _, c := range cs {
+		data.Comments = append(data.Comments, comment{c, comments(c.Body, p.Repo.FullName())})
+	}
+	if p.Me != nil {
+		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()
+		data.Reviewer = i.IsPR && p.Me.ID != i.AuthorID && p.Repo.CanWrite()
+	}
+	if data.CanEdit && !i.IsPR {
+		b, err := u.F.Board(ctx, p.Me, p.Repo.Repo)
+		if err != nil {
+			return err
+		}
+		data.Lanes = b.Lanes
+		if li, _ := b.Find(i.Number); li >= 0 {
+			data.Lane = b.Lanes[li].Column.ID
+		}
+	}
+	if i.IsPR {
+		if data.Revisions, err = u.F.PRRevisions(ctx, p.Me, p.Repo.Repo, i); err != nil {
+			return err
+		}
+		data.Below, data.Above = u.F.PRStack(ctx, p.Repo.Repo, i)
+		if view == "revisions" {
+			if data.Inter, err = u.interdiffOf(r, p, i, len(data.Revisions)); err != nil {
+				return err
+			}
+			slices.Reverse(data.Revisions)
+		}
+		if i.PR.MergeSHA != "" && view == "" {
+			if data.Apply, err = u.applyForm(r, p, g, i.PR.BaseBranch); err != nil {
+				return err
+			}
+		}
+		if st, err := u.F.PRStatus(ctx, p.Repo.Repo, i); err == nil {
+			data.Status = st
+			if i.State == "open" && p.Repo.CanWrite() {
+				data.Blockers = u.F.MergeBlockers(ctx, p.Me, p.Repo.Repo, i, st)
+			}
+		} else {
+			u.F.Log.Debug().Err(err).Str("repo", p.Repo.FullName()).Int64("pr", i.Number).Msg("web ui: pull request status")
+		}
+	}
+	if data.Status != nil {
+		switch view {
+		case "commits":
+			data.Days = groupByDay(data.Status.Commits)
+		case "files":
+			data.Diff = renderDiff(data.Status.Files)
+			placeComments(data.Diff, data.Comments)
+		}
+	}
+	return u.render(w, 200, "issue", data)
+}
+
+// placeComments puts review comments below the line they are about, or on
+// top of the file when that line isn't shown.
+func placeComments(files []diffFile, cs []comment) {
+next:
+	for _, c := range cs {
+		if c.Path == "" {
+			continue
+		}
+		for i := range files {
+			f := &files[i]
+			if f.NewPath != c.Path {
+				continue
+			}
+			for j := range f.Rows {
+				if c.Line > 0 && f.Rows[j].New == c.Line {
+					f.Rows[j].Comments = append(f.Rows[j].Comments, c)
+					continue next
+				}
+			}
+			f.Outdated = append(f.Outdated, c)
+			continue next
+		}
+	}
+}
+
+func (u *UI) board(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "board", "Board")
+	if err != nil {
+		return err
+	}
+	b, err := u.F.Board(r.Context(), viewer(r), p.Repo.Repo)
+	if err != nil {
+		return err
+	}
+	return u.render(w, 200, "board", struct {
+		page
+		Board *forge.Board
+	}{p, b})
+}
+
+// ---------------------------------------------------------------- pipelines
+
+func (u *UI) runs(w http.ResponseWriter, r *http.Request) error {
+	p, g, err := u.repo(r, "runs", "Pipelines")
+	if err != nil {
+		return err
+	}
+	rs, err := u.F.Store.Runs(r.Context(), p.Repo.ID, 300)
+	if err != nil {
+		return err
+	}
+	live := false
+	for _, x := range rs {
+		live = live || !store.IsTerminal(x.Status)
+	}
+	var branches []string // to run a pipeline on
+	if p.Repo.CanWrite() {
+		refs, err := g.RefMap(r.Context())
+		if err != nil {
+			return err
+		}
+		branches = listRefs(refs).Branches
+	}
+	return u.render(w, 200, "runs", struct {
+		page
+		Runs     []*store.Run
+		Live     bool
+		Branches []string
+	}{p, rs, live, branches})
+}
+
+const maxLogShown = 512 << 10
+
+func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, _, err := u.repo(r, "runs", "")
+	if err != nil {
+		return err
+	}
+	n, err := pathNum(r)
+	if err != nil {
+		return err
+	}
+	run, err := u.F.Store.RunByNumber(ctx, p.Repo.ID, n)
+	if err != nil {
+		return err
+	}
+	jobs, err := u.F.Store.Jobs(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	arts, err := u.F.Store.RunArtifacts(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	p.Title = fmt.Sprintf("%s #%d · %s", run.Pipeline, run.Number, p.Title)
+	data := struct {
+		page
+		Run       *store.Run
+		Jobs      []*store.Job
+		Job       *store.Job
+		Log       template.HTML
+		LogNote   string
+		Cut       bool
+		Artifacts []store.Artifact
+		ArtNote   string
+		Live      bool
+	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
+	if len(arts) > 0 {
+		data.ArtNote = u.F.ExpiredNote(run, "artifact")
+	}
+	if data.Job != nil {
+		b, err := u.F.Logs.Read(data.Job.ID)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		if len(b) > maxLogShown {
+			b, data.Cut = b[len(b)-maxLogShown:], true
+			if i := strings.IndexByte(string(b), '\n'); i >= 0 {
+				b = b[i+1:]
+			}
+		}
+		data.Log = ansiHTML(b)
+		if len(b) == 0 {
+			data.LogNote = "No output."
+			if x := u.F.ExpiredNote(run, "log"); x != "" {
+				data.LogNote = x
+			} else if !store.IsTerminal(data.Job.Status) {
+				data.LogNote = "Waiting for output…"
+			}
+		}
+	}
+	return u.render(w, 200, "run", data)
+}
+
+// pickJob is the job asked for, else the first failed, else the first
+// running, else the first one.
+func pickJob(jobs []*store.Job, id string) *store.Job {
+	for _, want := range []func(*store.Job) bool{
+		func(j *store.Job) bool { return strconv.FormatInt(j.ID, 10) == id },
+		func(j *store.Job) bool { return j.Status == store.StatusFailure || j.Status == store.StatusError },
+		func(j *store.Job) bool { return j.Status == store.StatusRunning },
+		func(*store.Job) bool { return true },
+	} {
+		for _, j := range jobs {
+			if want(j) {
+				return j
+			}
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- releases
+
+func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "releases", "Releases")
+	if err != nil {
+		return err
+	}
+	rs, err := u.F.Store.Releases(r.Context(), p.Repo.ID)
+	if err != nil {
+		return err
+	}
+	type release struct {
+		*store.Release
+		HTML template.HTML
+	}
+	var list []release
+	for _, x := range rs {
+		list = append(list, release{x, comments(x.Notes, p.Repo.FullName())})
+	}
+	return u.render(w, 200, "releases", struct {
+		page
+		List []release
+	}{p, list})
+}
+
+// ---------------------------------------------------------------- search
+
+type searchFile struct {
+	Repo, Ref, Path string
+	Lines           []searchLine
+}
+
+type searchLine struct {
+	N    int
+	HTML template.HTML
+}
+
+func (u *UI) search(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	in := r.URL.Query().Get("in")
+	data := struct {
+		page
+		In    string
+		Err   string
+		Res   *forge.CodeResult
+		Files []*searchFile
+	}{page: u.page(r, "Search"), In: in}
+	data.Query = q
+	var scope *store.Repo
+	if in != "" {
+		rp, _, err := u.F.ResolveRepo(ctx, viewer(r), in, store.AccessRead)
+		if err != nil {
+			return store.ErrNotFound
+		}
+		scope = rp
+	}
+	if q != "" {
+		cq, err := forge.ParseCodeQuery(q)
+		if err != nil {
+			data.Err = err.Error()
+			return u.render(w, 200, "search", data)
+		}
+		if data.Res, err = u.F.SearchCode(ctx, viewer(r), scope, cq); err != nil {
+			return err
+		}
+		re := cq.Matcher()
+		for _, m := range data.Res.Matches {
+			full := m.Repo.FullName()
+			var f *searchFile
+			if n := len(data.Files); n > 0 && data.Files[n-1].Repo == full && data.Files[n-1].Path == m.Path {
+				f = data.Files[n-1]
+			} else {
+				f = &searchFile{Repo: full, Ref: m.Ref, Path: m.Path}
+				data.Files = append(data.Files, f)
+			}
+			f.Lines = append(f.Lines, searchLine{m.Line, mark(re, m.Text)})
+		}
+	}
+	return u.render(w, 200, "search", data)
+}
+
+// mark escapes a line and highlights the matches in it.
+func mark(re *regexp.Regexp, s string) template.HTML {
+	var b strings.Builder
+	at := 0
+	for _, m := range re.FindAllStringIndex(s, -1) {
+		if m[0] == m[1] {
+			continue
+		}
+		b.WriteString(html.EscapeString(s[at:m[0]]) + "<mark>" + html.EscapeString(s[m[0]:m[1]]) + "</mark>")
+		at = m[1]
+	}
+	b.WriteString(html.EscapeString(s[at:]))
+	return template.HTML(b.String())
+}
+
+func shortRef(ref string) string {
+	for _, p := range []string{"refs/heads/", "refs/tags/"} {
+		if s, ok := strings.CutPrefix(ref, p); ok {
+			return s
+		}
+	}
+	return ref
+}
+
+func shortSHA(s string) string {
+	c := gitx.Commit{SHA: s}
+	return c.Short()
+}

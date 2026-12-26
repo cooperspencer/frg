@@ -1,0 +1,371 @@
+package webui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/protect"
+	"github.com/cooperspencer/frg/internal/store"
+)
+
+// Repository settings, for its admins. Every form posts "do" (what to do) and
+// mostly "id" (with what).
+
+// line reads a one-line field; a form can send line breaks in it anyway.
+func line(r *http.Request, name string) string {
+	return strings.TrimSpace(strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) {
+			return ' '
+		}
+		return c
+	}, r.PostFormValue(name)))
+}
+
+// text reads a field with several lines.
+func text(r *http.Request, name string) string {
+	return strings.ReplaceAll(r.PostFormValue(name), "\r\n", "\n")
+}
+
+func ticked(r *http.Request, name string) bool { return r.PostFormValue(name) != "" }
+
+func formID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	if err != nil {
+		return 0, store.ErrNotFound
+	}
+	return id, nil
+}
+
+// confirmed checks the name typed before something is deleted for good.
+func confirmed(r *http.Request, names ...string) error {
+	if !slices.Contains(names, line(r, "confirm")) {
+		return errors.New("the name you typed doesn't match, so nothing was deleted")
+	}
+	return nil
+}
+
+// saved goes to a page that says so.
+func saved(w http.ResponseWriter, r *http.Request, to string) error {
+	return see(w, r, escapePath(to)+"?saved")
+}
+
+// adminRepo resolves a repository the viewer may administer.
+func (u *UI) adminRepo(r *http.Request) (page, *gitx.Repo, error) {
+	p, g, err := u.repo(r, "settings", "Settings")
+	if err == nil && !p.Repo.IsAdmin() {
+		err = forge.ErrForbidden
+	}
+	return p, g, err
+}
+
+var intervals = []string{"10m", "1h", "8h", "1d"}
+
+type mirrorForm struct {
+	*store.Mirror
+	Every     string
+	Intervals []string
+}
+
+func newMirrorForm(m *store.Mirror) mirrorForm {
+	f := mirrorForm{Mirror: m, Every: forge.FormatInterval(m.Interval), Intervals: intervals}
+	if m.Direction == forge.MirrorPush {
+		f.Intervals = append([]string{"0"}, f.Intervals...)
+	}
+	if !slices.Contains(f.Intervals, f.Every) {
+		f.Intervals = append(slices.Clone(f.Intervals), f.Every)
+	}
+	return f
+}
+
+// Pull: whether the repository follows the remote.
+func (f mirrorForm) Pull() bool { return f.Direction == forge.MirrorPull }
+
+func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, g, err := u.adminRepo(r)
+	if err != nil {
+		return err
+	}
+	rp := p.Repo.Repo
+	d := struct {
+		page
+		Section   string
+		Branches  []string
+		LFSFiles  int
+		LFSSize   int64
+		Collabs   []store.Collaborator
+		Rules     []protect.Rule
+		NewRule   protect.Rule
+		Secrets   []forge.SecretInfo // the repository's
+		Inherited []forge.SecretInfo // its owner's
+		Mirrors   []mirrorForm
+		NewMirror mirrorForm
+	}{page: p, Section: r.PathValue("section"), NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}}
+	switch d.Section {
+	case "":
+		refs, err := g.RefMap(ctx)
+		if err != nil {
+			return err
+		}
+		d.Branches = listRefs(refs).Branches
+		if d.LFSFiles, d.LFSSize, err = u.F.Store.LFSUsage(ctx, rp.ID); err != nil {
+			return err
+		}
+	case "access":
+		if d.Collabs, err = u.F.Store.Collaborators(ctx, rp.ID); err != nil {
+			return err
+		}
+	case "branches":
+		if d.Rules, err = u.F.Protections(ctx, p.Me, rp); err != nil {
+			return err
+		}
+	case "secrets":
+		all, err := u.F.RepoSecrets(ctx, p.Me, rp)
+		if err != nil {
+			return err
+		}
+		for _, s := range all {
+			if s.Owner == "" {
+				d.Secrets = append(d.Secrets, s)
+			} else {
+				d.Inherited = append(d.Inherited, s)
+			}
+		}
+	case "mirrors":
+		ms, err := u.F.Mirrors(ctx, p.Me, rp)
+		if err != nil {
+			return err
+		}
+		for _, m := range ms {
+			d.Mirrors = append(d.Mirrors, newMirrorForm(m))
+		}
+		d.NewMirror = newMirrorForm(&store.Mirror{Direction: forge.MirrorPush})
+	default:
+		return store.ErrNotFound
+	}
+	return u.render(w, 200, "settings", d)
+}
+
+func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
+	p, g, err := u.adminRepo(r)
+	if err != nil {
+		return err
+	}
+	at := p.Repo.Path() + "/settings"
+	section, do := r.PathValue("section"), r.PostFormValue("do")
+	switch section {
+	case "":
+		switch do {
+		case "save":
+			err = u.saveRepo(r, p.Repo.Repo, g)
+		case "rename":
+			err = u.F.RenameRepo(r.Context(), p.Me, p.Repo.Repo, line(r, "name"))
+			at = p.Repo.Path() + "/settings"
+		case "delete":
+			if err = confirmed(r, p.Repo.Name, p.Repo.FullName()); err == nil {
+				err = u.F.DeleteRepo(r.Context(), p.Me, p.Repo.Repo)
+			}
+			if err == nil {
+				return see(w, r, "/")
+			}
+		default:
+			err = store.ErrNotFound
+		}
+	case "access":
+		err = u.saveAccess(r, p, do)
+	case "branches":
+		err = u.saveRule(r, p, do)
+	case "secrets":
+		switch do {
+		case "set":
+			err = u.F.SetRepoSecret(r.Context(), p.Me, p.Repo.Repo, line(r, "name"), text(r, "value"))
+		case "remove":
+			err = u.F.DeleteRepoSecret(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"))
+		default:
+			err = store.ErrNotFound
+		}
+	case "mirrors":
+		err = u.saveMirror(r, p, do)
+	default:
+		err = store.ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if section != "" {
+		at += "/" + section
+	}
+	return saved(w, r, at)
+}
+
+func (u *UI) saveRepo(r *http.Request, rp *store.Repo, g *gitx.Repo) error {
+	c := *rp
+	c.Description, c.DefaultBranch = line(r, "description"), line(r, "branch")
+	c.Private, c.LFS = ticked(r, "private"), ticked(r, "lfs")
+	if _, err := g.ResolveRef(r.Context(), "refs/heads/"+c.DefaultBranch); err != nil && !g.IsEmpty(r.Context()) {
+		return fmt.Errorf("branch %q does not exist", c.DefaultBranch)
+	}
+	return u.F.UpdateRepo(r.Context(), viewer(r), &c)
+}
+
+func (u *UI) saveAccess(r *http.Request, p page, do string) error {
+	switch do {
+	case "set":
+		return u.F.SetCollaborator(r.Context(), p.Me, p.Repo.Repo, line(r, "user"), r.PostFormValue("role"))
+	case "remove":
+		id, err := formID(r)
+		if err != nil {
+			return err
+		}
+		return u.F.RemoveCollaborator(r.Context(), p.Me, p.Repo.Repo, id)
+	}
+	return store.ErrNotFound
+}
+
+func (u *UI) saveRule(r *http.Request, p page, do string) error {
+	old := r.PostFormValue("id") // the rule's pattern
+	switch do {
+	case "set":
+		rule := protect.Rule{Pattern: line(r, "pattern"), Push: r.PostFormValue("push"), Checks: strings.Split(line(r, "checks"), ","),
+			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"),
+			RequireSigned: ticked(r, "signed"), AdminBypass: ticked(r, "bypass")}
+		if n := line(r, "approvals"); n != "" {
+			var err error
+			if rule.Approvals, err = strconv.Atoi(n); err != nil {
+				return errors.New("required approvals must be a number")
+			}
+		}
+		if err := rule.Validate(); err != nil {
+			return err
+		}
+		if err := u.F.SetProtection(r.Context(), p.Me, p.Repo.Repo, rule); err != nil {
+			return err
+		}
+		if old == "" || old == rule.Pattern {
+			return nil
+		}
+		return u.F.RemoveProtection(r.Context(), p.Me, p.Repo.Repo, old)
+	case "remove":
+		return u.F.RemoveProtection(r.Context(), p.Me, p.Repo.Repo, old)
+	}
+	return store.ErrNotFound
+}
+
+func mirrorOptions(r *http.Request) (forge.MirrorOptions, error) {
+	d, err := forge.ParseInterval(line(r, "interval"))
+	return forge.MirrorOptions{URL: line(r, "url"), Username: line(r, "username"), Password: line(r, "password"),
+		Interval: d, RunCI: ticked(r, "ci")}, err
+}
+
+func (u *UI) saveMirror(r *http.Request, p page, do string) error {
+	ctx, rp := r.Context(), p.Repo.Repo
+	if do == "add" {
+		o, err := mirrorOptions(r)
+		if err == nil {
+			_, err = u.F.AddPushMirror(ctx, p.Me, rp, o)
+		}
+		return err
+	}
+	id, err := formID(r)
+	if err != nil {
+		return err
+	}
+	switch do {
+	case "save":
+		o, err := mirrorOptions(r)
+		if err != nil {
+			return err
+		}
+		return u.F.UpdateMirror(ctx, p.Me, rp, id, o)
+	case "sync":
+		return u.F.SyncMirrorNow(ctx, p.Me, rp, id)
+	case "remove":
+		return u.F.RemoveMirror(ctx, p.Me, rp, id)
+	}
+	return store.ErrNotFound
+}
+
+type newMirrorPage struct {
+	page
+	Owners           []string
+	Owner, Name, Err string
+	Private          bool
+	Form             mirrorForm
+}
+
+// newMirror creates a repository that follows another one.
+func (u *UI) newMirror(w http.ResponseWriter, r *http.Request) error {
+	own, err := u.owners(r)
+	if err != nil {
+		return err
+	}
+	d := newMirrorPage{page: u.page(r, "New mirror"), Owners: own, Private: true}
+	m := &store.Mirror{Direction: forge.MirrorPull, Interval: forge.DefaultMirrorInterval}
+	if r.Method == http.MethodPost {
+		d.Owner, d.Name, d.Private = line(r, "owner"), line(r, "name"), ticked(r, "private")
+		o, err := mirrorOptions(r)
+		if err == nil {
+			var rp *store.Repo
+			if rp, err = u.F.CreatePullMirror(r.Context(), d.Me, d.Owner, d.Name, "", d.Private, o); err == nil {
+				return see(w, r, escapePath("/"+rp.FullName()))
+			}
+		}
+		d.Err = err.Error()
+		m.URL, m.Username, m.Interval, m.RunCI = o.URL, o.Username, o.Interval, o.RunCI
+	}
+	d.Form = newMirrorForm(m)
+	code := 200
+	if d.Err != "" {
+		code = http.StatusUnprocessableEntity
+	}
+	return u.render(w, code, "newmirror", d)
+}
+
+// ---------------------------------------------------------------- activity
+
+func (u *UI) repoActivity(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "activity", "Activity")
+	if err != nil {
+		return err
+	}
+	evs, err := u.F.Store.RepoEvents(r.Context(), p.Repo.ID, 300)
+	if err != nil {
+		return err
+	}
+	return u.renderEvents(w, p, evs)
+}
+
+func (u *UI) activity(w http.ResponseWriter, r *http.Request) error {
+	evs, err := u.F.Feed(r.Context(), viewer(r), 200)
+	if err != nil {
+		return err
+	}
+	return u.renderEvents(w, u.page(r, "Activity"), evs)
+}
+
+func (u *UI) renderEvents(w http.ResponseWriter, p page, evs []store.Event) error {
+	return u.render(w, 200, "activity", struct {
+		page
+		Events []store.Event
+	}{p, evs})
+}
+
+// mirrorOf describes where a mirror comes from, for its header.
+func (u *UI) mirrorOf(ctx context.Context, rp *store.Repo) *store.Mirror {
+	if !rp.Mirror {
+		return nil
+	}
+	m, err := u.F.Store.PullMirror(ctx, rp.ID)
+	if err != nil {
+		return nil
+	}
+	return m
+}

@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -51,10 +52,19 @@ func (f *Forge) HasWiki(r *store.Repo) bool {
 
 // EnsureWiki creates the wiki repository if it doesn't exist yet.
 func (f *Forge) EnsureWiki(ctx context.Context, r *store.Repo) error {
+	f.renameMu.Lock()
+	defer f.renameMu.Unlock()
+	current, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if current.FullName() != r.FullName() || current.OwnerID != r.OwnerID {
+		return store.ErrNotFound
+	}
 	if f.wikiExists(r) {
 		return nil
 	}
-	_, err := gitx.Init(ctx, f.WikiPath(r), WikiBranch)
+	_, err = gitx.Init(ctx, f.WikiPath(r), WikiBranch)
 	return err
 }
 
@@ -91,7 +101,7 @@ func WikiName(file string) string {
 type WikiPage struct {
 	Name    string // display name
 	Path    string // file in the wiki repository
-	Author  string // last editor
+	Author  string // last editor: their account, or the name in the commit
 	Updated time.Time
 	SHA     string // last commit touching the page
 }
@@ -124,12 +134,18 @@ func (f *Forge) WikiPages(ctx context.Context, actor *store.User, r *store.Repo)
 	}
 	changes, _ := g.LastChanges(ctx, "refs/heads/"+WikiBranch)
 	var out []WikiPage
+	known := map[string]string{}
 	for _, p := range files {
 		if !strings.HasSuffix(strings.ToLower(p), ".md") {
 			continue
 		}
 		ch := changes[p]
-		out = append(out, WikiPage{Name: WikiName(p), Path: p, Author: ch.Author, Updated: ch.When, SHA: ch.SHA})
+		acc, ok := known[ch.Email]
+		if !ok {
+			acc = f.accountByEmail(ctx, ch.Email)
+			known[ch.Email] = acc
+		}
+		out = append(out, WikiPage{Name: WikiName(p), Path: p, Author: cmp.Or(acc, ch.Author), Updated: ch.When, SHA: ch.SHA})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		hi, hj := strings.EqualFold(out[i].Name, WikiHome), strings.EqualFold(out[j].Name, WikiHome)
@@ -202,7 +218,7 @@ type WikiEdit struct {
 func (f *Forge) signature(actor *store.User) gitx.Signature {
 	email := actor.Email
 	if email == "" {
-		email = actor.Name + "@" + strings.Split(f.Cfg.SSH.PublicAddr, ":")[0]
+		email = actor.Name + "@" + f.mailHost()
 	}
 	name := actor.FullName
 	if name == "" {
@@ -291,7 +307,9 @@ func (f *Forge) WikiHistory(ctx context.Context, actor *store.User, r *store.Rep
 	if err != nil {
 		return nil, err
 	}
-	return f.wikiGit(r).Log(ctx, "refs/heads/"+WikiBranch, 0, 200, p.Path)
+	cs, err := f.wikiGit(r).Log(ctx, "refs/heads/"+WikiBranch, 0, 200, p.Path)
+	f.nameAuthors(ctx, cs)
+	return cs, err
 }
 
 // WikiPostPush runs after a git push to the wiki (no CI, just an event).

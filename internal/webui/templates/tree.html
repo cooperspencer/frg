@@ -1,0 +1,43 @@
+{{define "content"}}
+{{if not .Ref.Name}}
+<div class="hero"><h2>This repository is empty</h2><p>Push something to it:</p>
+<pre>git remote add origin {{or .Repo.SSHURL .Repo.HTTPURL}}
+git push -u origin {{.Repo.DefaultBranch}}</pre></div>
+{{else}}
+{{$base := printf "%s/" .Repo.Path}}
+<div class="cols">
+<div class="maincol">
+  <div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}<span class="grow"></span>
+    <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a></div>
+  <div class="card">
+    {{with .Last}}<a class="row last" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">{{template "author" .}}
+      <span class="grow one"><b title="{{.Author}}">{{.Who}}</b> {{.Subject}}</span>{{template "verified" .}}<code class="sha">{{.Short}}</code><span class="when">{{template "time" .When}}</span></a>{{end}}
+    <table class="files-t"><tbody>
+    {{range .Entries}}
+      {{$p := .Name}}{{if $.Ref.Path}}{{$p = printf "%s/%s" $.Ref.Path .Name}}{{end}}
+      <tr>
+      {{if .IsDir}}<td class="ic dir" aria-label="directory"></td><td><a href="{{path (printf "%s/tree/%s/%s" $.Repo.Path $.Ref.Name $p)}}">{{.Name}}</a></td><td></td>
+      {{else if eq .Type "commit"}}<td class="ic sub" aria-label="submodule"></td><td>{{.Name}} <code class="sha">@ {{sha .SHA}}</code></td><td></td>
+      {{else}}<td class="ic" aria-label="file"></td><td><a href="{{path (printf "%s/blob/%s/%s" $.Repo.Path $.Ref.Name $p)}}">{{.Name}}</a></td><td class="num">{{bytes .Size}}</td>{{end}}
+      </tr>
+    {{end}}
+    </tbody></table>
+  </div>
+  {{if .Readme}}<article class="card"><header class="fh"><code>{{.ReadmeName}}</code></header><div class="md pad">{{.Readme}}</div></article>{{end}}
+</div>
+{{if not .Ref.Path}}
+<aside class="side">
+  {{with .Repo.Description}}<p class="about">{{.}}</p>{{end}}
+  <h2>Clone</h2>
+  {{if .Repo.SSHURL}}<div class="clone"><code>{{.Repo.SSHURL}}</code><button type="button" class="btn" data-copy="{{.Repo.SSHURL}}" aria-label="Copy SSH clone URL">Copy</button></div>{{end}}
+  <div class="clone"><code>{{.Repo.HTTPURL}}</code><button type="button" class="btn" data-copy="{{.Repo.HTTPURL}}" aria-label="Copy HTTP clone URL">Copy</button></div>
+  <ul class="facts">
+    <li><a href="{{path .Repo.Path}}/branches">{{plural (len .Refs.Branches) "branch"}}</a></li>
+    <li><a href="{{path .Repo.Path}}/tags">{{plural (len .Refs.Tags) "tag"}}</a></li>
+    {{with .Release}}<li><a href="{{path $.Repo.Path}}/releases">Latest release: <b>{{.Tag}}</b></a> <span class="meta">{{template "time" .CreatedAt}}</span></li>{{end}}
+  </ul>
+</aside>
+{{end}}
+</div>
+{{end}}
+{{end}}

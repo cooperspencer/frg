@@ -1,0 +1,19 @@
+{{define "content"}}
+<h1>New pull request</h1>
+{{with .Err}}<p class="alert">{{.}}</p>{{end}}
+<form class="bar cmp">
+  <label>Into <select name="base" data-submit>{{range .Bases}}<option{{if eq . $.Base}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>from <select name="head" data-submit><option value="">Choose a branch</option>{{range .Heads}}<option value="{{.Value}}"{{if eq .Value $.Head}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+  <button class="btn">Compare</button>
+</form>
+{{with .Note}}<p class="empty">{{.}}</p>{{end}}
+{{if .Ready}}
+<form method="post" class="form card pad">
+  <input type="hidden" name="base" value="{{.Base}}"><input type="hidden" name="head" value="{{.Head}}">
+  <label>Title<input name="title" value="{{.Subject}}" required autocomplete="off"></label>
+  {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the change"}}
+  <div class="acts"><button class="btn primary">Create pull request</button></div>
+</form>
+{{if .Days}}{{template "commits" .}}{{template "filelist" .Diff}}{{template "diff" .Diff}}{{end}}
+{{else if not .Note}}<p class="empty">Choose the branch with your changes to compare it with <code>{{.Base}}</code>.</p>{{end}}
+{{end}}

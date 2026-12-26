@@ -1,0 +1,9 @@
+{{define "content"}}
+<form method="post" class="form narrow">
+  <h1>Fork {{.Repo.FullName}}</h1>
+  {{if .Owners}}<p>Creates your own copy, to change it and send a pull request.</p>
+  <label>Owner<select name="owner">{{range .Owners}}<option>{{.}}</option>{{end}}</select></label>
+  <div><button class="btn primary">Create fork</button></div>
+  {{else}}<p>You already own this repository, so there is no account left to fork it to.</p>{{end}}
+</form>
+{{end}}

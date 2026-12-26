@@ -1,0 +1,4 @@
+{{define "content"}}
+{{if .Ref.Name}}<div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}</div>{{end}}
+{{if .Days}}{{template "commits" .}}{{template "pager" .}}{{else}}<p class="empty">No commits.</p>{{end}}
+{{end}}

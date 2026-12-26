@@ -29,6 +29,7 @@ func genPubKey(t *testing.T) gossh.PublicKey {
 func TestRegisterAtomicFirstUserAdmin(t *testing.T) {
 	t.Run("closed registration allows only one first admin under concurrency", func(t *testing.T) {
 		f := newTestMirrorForge(t)
+		f.Cfg.AllowFirstAdmin = true
 		f.Cfg.AllowRegistration = false
 		ctx := context.Background()
 
@@ -63,6 +64,7 @@ func TestRegisterAtomicFirstUserAdmin(t *testing.T) {
 
 	t.Run("open registration grants admin to exactly one first user under concurrency", func(t *testing.T) {
 		f := newTestMirrorForge(t)
+		f.Cfg.AllowFirstAdmin = true
 		f.Cfg.AllowRegistration = true
 		ctx := context.Background()
 
@@ -231,5 +233,73 @@ func TestRenameRepoRollbackAndCaseOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(f.RepoPath(r)); err != nil {
 		t.Errorf("renamed repo dir missing: %v", err)
+	}
+}
+
+func TestBootstrapRequiresConsentAndRollsBack(t *testing.T) {
+	f := newTestMirrorForge(t)
+	ctx := t.Context()
+	pk := genPubKey(t)
+	for _, open := range []bool{false, true} {
+		f.Cfg.AllowRegistration = open
+		if _, err := f.Register(ctx, "alice", pk); err == nil {
+			t.Fatal("unprovisioned server allowed admin signup")
+		}
+	}
+	key := string(gossh.MarshalAuthorizedKey(pk))
+	for _, bad := range []string{"bad", key} {
+		f.Cfg.InitialAdminKeys = []string{key, bad}
+		if err := f.bootstrap(ctx); err == nil {
+			t.Fatal("accepted invalid or duplicate key")
+		}
+		if n, err := f.Store.CountUsers(ctx); err != nil || n != 0 {
+			t.Fatalf("partial admin: %d %v", n, err)
+		}
+	}
+	f.Cfg.InitialAdminKeys = []string{key, string(gossh.MarshalAuthorizedKey(genPubKey(t)))}
+	if err := f.bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+	u, err := f.UserForKey(ctx, pk)
+	if err != nil || !u.IsAdmin {
+		t.Fatalf("missing admin: %v", err)
+	}
+	keys, err := f.Store.SSHKeys(ctx, u.ID)
+	if err != nil || len(keys) != 2 {
+		t.Fatalf("keys: %v %v", keys, err)
+	}
+	done := make(chan error, 2)
+	go func() { done <- f.DeleteKey(ctx, u, keys[0].ID) }()
+	go func() { done <- f.SetKeyAccess(ctx, u, keys[1].ID, store.KeyAccessGit) }()
+	a, b := <-done, <-done
+	if (a == nil) == (b == nil) {
+		t.Fatalf("want exactly one change: %v, %v", a, b)
+	}
+	keys, err = f.Store.SSHKeys(ctx, u.ID)
+	if err != nil || len(keys) == 0 || !keys[0].AllowsTUI() {
+		t.Fatalf("lost login key: %v %v", keys, err)
+	}
+}
+
+func TestRefuseOrphanedRepositoryPaths(t *testing.T) {
+	f, u, r := pushForge(t)
+	ctx := t.Context()
+	orphan := &store.Repo{Owner: u.Name, Name: "old"}
+	for _, path := range []string{f.RepoPath(orphan), f.WikiPath(orphan)} {
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.CreateRepo(ctx, u, "", "old", "", false); err == nil {
+			t.Fatal("reused old directory", path)
+		}
+		if err := f.RenameRepo(ctx, u, r, "old"); err == nil {
+			t.Fatal("renamed over old directory", path)
+		}
+		if _, err := f.Store.RepoByName(ctx, u.Name, "old"); err != store.ErrNotFound {
+			t.Fatalf("unexpected row: %v", err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

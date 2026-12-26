@@ -1,6 +1,7 @@
 // Package web serves git over smart HTTP, the JSON REST API (/api/v1) and
-// the runner protocol (/api/v1/runner). There is deliberately no HTML UI:
-// the TUI is the interface; HTTP exists for git clients, scripts and runners.
+// the runner protocol (/api/v1/runner), and hands browsers over to the
+// optional web UI (internal/webui, web.enabled). The TUI is the main
+// interface; HTTP exists for git clients, scripts and runners.
 package web
 
 import (
@@ -21,16 +22,21 @@ import (
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
+	"github.com/cooperspencer/frg/internal/webui"
 	"github.com/rs/zerolog"
 )
 
 type Server struct {
 	F   *forge.Forge
 	srv *http.Server
+	ui  *webui.UI // nil unless web.enabled
 }
 
 func New(f *forge.Forge) *Server {
 	s := &Server{F: f}
+	if f.Cfg.Web.Enabled {
+		s.ui = webui.New(f)
+	}
 	mux := http.NewServeMux()
 	s.routes(mux)
 	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(mux), ReadHeaderTimeout: 15 * time.Second}
@@ -296,6 +302,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 			http.Error(w, "invalid path", http.StatusBadRequest)
 			return
 		}
+		if s.ui != nil && webui.Owns(r) {
+			s.ui.ServeHTTP(w, r)
+			return
+		}
 		if repo, rest, ok := isLFSRequest(r.URL.Path); ok {
 			s.serveLFS(w, r, repo, rest)
 			return
@@ -304,15 +314,25 @@ func (s *Server) routes(mux *http.ServeMux) {
 			s.serveGit(w, r, repo, rest)
 			return
 		}
+		if s.ui != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			s.ui.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/" {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			fmt.Fprintf(w, "%s\n\nThis forge is terminal-first. Connect with:\n\n    %s\n\nAPI: %s/api/v1  (docs: /api/v1/docs)\n",
-				s.F.Cfg.Name, s.F.Cfg.SSHCommand(), s.F.Cfg.HTTP.PublicURL)
+			// strangers don't need to know where SSH listens
+			fmt.Fprintf(w, "%s\n\nAPI: %s/api/v1  (docs: /api/v1/docs)\n", s.F.Cfg.Name, s.F.Cfg.HTTP.PublicURL)
 			return
 		}
 		http.NotFound(w, r)
 	})
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if !s.F.HooksReady() {
+			http.Error(w, "branch protection unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte("ok\n"))
+	})
 	mux.HandleFunc("GET /api/v1/docs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Write([]byte(APIDocs))

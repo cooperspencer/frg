@@ -28,6 +28,7 @@ and secrets — without a browser.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
 - **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits.
 - **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
+- **Web UI, if you want one** — everything the terminal does, in the browser, in the same themes. Off by default; the TUI can be switched off too.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
 
 ## Screenshots
@@ -60,22 +61,24 @@ The images are recorded with [vhs](https://github.com/charmbracelet/vhs) against
 ```sh
 go build -o frg ./cmd/frg        # needs Go ≥ 1.26 and git ≥ 2.38 on the server
 
-./frg serve                        # SSH :23231, HTTP :23232, data in ./data
-ssh -p 23231 localhost               # first key to connect registers and becomes admin
+FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
+# In another terminal
+ssh -p 23231 localhost
 ```
 
-Or bootstrap the admin non-interactively:
+The server listens on SSH port 23231 and HTTP port 23232 and stores data in `./data`.
+On first start it creates `admin` with the public key above. Alternatively, provision the
+account locally before starting the server.
 
 ```sh
-FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
-# or, against the data dir directly:
-./frg admin user create --admin alice "$(cat ~/.ssh/id_ed25519.pub)"
+./frg admin user create --admin admin "$(cat ~/.ssh/id_ed25519.pub)"
+./frg serve
 ```
 
 Push an existing project (pushing to a repo that doesn't exist creates it, private by default):
 
 ```sh
-git remote add frg ssh://localhost:23231/alice/myproject.git
+git remote add frg ssh://localhost:23231/admin/myproject.git
 git push frg main
 ```
 
@@ -131,10 +134,66 @@ Screens and their main actions:
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
 
+## Web UI
+
+Off by default. Turn it on with `web.enabled: true` (`FRG_WEB_ENABLED=true`) and open the HTTP address
+in a browser: `https://git.example.com/acme/api` shows a repository, and a pasted clone URL works too.
+
+- Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
+  requests (conversation, commits, files with review comments, checks), the board, pipelines with
+  live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+- Profile pictures for users and organizations, under *Settings*. The server cuts them to 256 × 256 and removes
+  photo metadata such as the location; nothing is fetched from Gravatar.
+- Commits show the account of their author, here and in the TUI: whose verified signature it is, or who has
+  the author's email address in their profile (if exactly one account does). Otherwise, the name in the commit.
+- Your contribution graph of the last year on the start page, and everyone's on their profile.
+- The same themes as the TUI, picked at the bottom of the page and remembered in a cookie. `default` follows
+  the browser's light or dark mode; `theme:` in the config sets the default.
+- **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within
+  5 minutes. Without signing in, visitors see what anonymous clients may read; with
+  `anonymous_read: false` that is only the sign-in page.
+- **Passkeys and two-step sign-in**, under *Settings → Two-step sign-in*:
+  - A passkey (fingerprint, face, screen lock or security key) signs you in directly, without a terminal. The
+    device must check who you are, so it counts as two factors. Passkeys need `http.public_url` to be an https
+    address with a host name, and belong to that name: if you change it, they have to be added again.
+  - An authenticator app (6-digit codes) works everywhere. Its secret is stored encrypted, like CI secrets.
+  - With either set up, the link from `web-login` asks for it as well. After ten wrong codes, none are accepted
+    for 15 minutes.
+  - You get ten recovery codes, each good for one sign-in. If those are lost too, `mfa reset` over SSH removes
+    the second factor and signs out your browsers. Site admins can do it for others: `mfa reset NAME`, on the
+    user's page under *Administration*, or `frg admin mfa reset NAME`.
+  - Changing any of this, adding SSH keys and creating API tokens ask for the second factor again if the last
+    time was more than 15 minutes ago. For site admins, so do creating users, granting admin rights, and adding
+    keys or resetting the second factor for others.
+  - It protects the web UI only. SSH, git and API tokens work as before, and your SSH key can reset all of it.
+- Signed in, you can create and fork repositories; open, edit, label, comment on and close issues;
+  move cards on the board; open, review (also line by line), approve and merge pull requests; run,
+  approve, cancel and rerun pipelines; and read your inbox. The rules are those of the TUI and the
+  API, branch protection included.
+- *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
+  session also ends when the SSH key or passkey it was opened with is removed, when that SSH key loses
+  `full` access, after two weeks without use, and after 60 days at the latest.
+- The SSH address is shown only to signed-in users, on every page and in the API (`ssh_url`). Tell your
+  users where to connect; the sign-in page doesn't.
+- Everything else the TUI and the SSH commands do is there too: branches, tags, releases, revert and
+  cherry-pick, wiki editing with history, board columns, packages, pull request revisions and stacks;
+  *Settings* of a repository (people, protected branches, secrets, mirrors); *Settings* in the account
+  menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
+  *Administration* (users, runners, package cleanup).
+- Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
+- Part of the binary, and works without JavaScript, except for passkeys, previews, line comments and dragging cards. Images in READMEs that point to other sites are
+  loaded from there by the visitor's browser.
+
+To run without the TUI, set `tui.enabled: false` (`FRG_TUI_ENABLED=false`). `ssh host` then prints a
+short hint; git and every SSH command keep working. Users sign up in the TUI, so without it create
+them with `frg admin user create` or `ssh host user create`; `allow_registration` has no effect.
+
 ## SSH command line
 
 ```sh
 ssh -p 23231 host help
+ssh -p 23231 host web-login                                      # a link that signs you in to the web UI
+ssh -p 23231 host mfa reset                                      # remove your second factor there, after losing a device
 ssh -p 23231 host repo create --private -d "API server" acme/api
 ssh -p 23231 host 'issue create -t "Crash on start" -b "Steps: …" acme/api'
 ssh -p 23231 host 'issue move acme/api 12 "In progress"'
@@ -188,7 +247,7 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   at `runner create` or later with `ssh host runner labels NAME gpu,big` (`--add gpu`, `--rm big`,
   `--clear`; without changes it shows both sets), Home › Runners › `L`, or
   `PATCH /api/v1/runners/{name}`. Server-side labels take effect on the runner's next poll, no
-  restart needed. Jobs without `runs-on` go to any runner.
+  restart needed. Jobs without `runs-on` go to any eligible runner.
 - **Executors**: `--executor docker` (default) runs each job in a container, using Docker or Podman
   (detected automatically; force one with `--docker podman`). Job containers use Docker's default
   Linux capabilities (with `no-new-privileges`) so package managers (`apt-get`, `apk`, `dnf`, …)
@@ -200,6 +259,30 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 - Use `https://` for `--server` when the runner is outside a trusted network: the runner token,
   clone tokens and secrets travel over this connection.
 - To run it as a service, see [`deploy/frg-runner.service`](deploy/frg-runner.service).
+
+### Runner access and upgrades
+
+Set `ci.runner_repos` **on the server** to restrict a runner to specific repositories.
+Every shell runner and every runner with a Docker socket needs an entry. Other container
+runners can serve any repository unless listed. Use the runner name from `runner create`.
+
+```yaml
+ci:
+  runner_repos:
+    builder-1: [acme/api, acme/web]
+    release: [acme/api]
+```
+
+The equivalent environment variable is
+`FRG_CI_RUNNER_REPOS='{"builder-1":["acme/api","acme/web"],"release":["acme/api"]}'`.
+The variable replaces the whole map. Repository names are matched case-insensitively.
+Update the list before renaming or reusing a runner or repository name. Only list repositories
+whose writers you trust. Approved fork PRs still run on eligible shell runners.
+
+**Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
+configure their repository lists, upgrade the server, then start the updated runners. Older
+runners cannot claim jobs. Each job update now includes its attempt number so delayed updates
+from an earlier run are discarded.
 
 ## Pipelines
 
@@ -277,9 +360,9 @@ Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGE
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
 **Building images.** Jobs normally have no Docker. Start a runner with
-`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) to mount the host's Docker
-into its jobs; it gets the label `docker-socket`, so such jobs say `runs-on: docker-socket` and use
-e.g. `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
+`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and configure its
+`ci.runner_repos` entry. Only jobs explicitly requesting `runs-on: docker-socket` on this
+runner get the host socket. They can use `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
 machine — only enable it on runners for code you trust. Jobs from fork pull requests never get it.
 
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
@@ -668,10 +751,13 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CONFIG` | config file path (instead of `-c`) |
 | `FRG_NAME`, `FRG_DATA_DIR` | `name`, `data_dir` |
 | `FRG_THEME` | `theme` — the TUI theme for users who haven't picked one |
+| `FRG_TUI_ENABLED`, `FRG_WEB_ENABLED` | `tui.enabled` (default `true`), `web.enabled` (default `false`) — see [Web UI](#web-ui) |
 | `FRG_SSH_LISTEN`, `FRG_HTTP_LISTEN` | `ssh.listen`, `http.listen` — where the server binds, e.g. `:23231` |
 | `FRG_SSH_PUBLIC_ADDR`, `FRG_HTTP_PUBLIC_URL` | `ssh.public_addr`, `http.public_url` — what users see in clone URLs |
 | `FRG_SSH_IDLE_TIMEOUT` | `ssh.idle_timeout` (seconds) |
 | `FRG_ALLOW_REGISTRATION`, `FRG_ANONYMOUS_READ` | `allow_registration`, `anonymous_read` |
+| `FRG_ALLOW_FIRST_ADMIN` | `allow_first_admin` (default `false`) enables first-admin signup over SSH |
+| `FRG_CI_RUNNER_REPOS` | `ci.runner_repos` (JSON map for the environment variable) |
 | `FRG_INITIAL_ADMIN_KEYS`, `FRG_INITIAL_ADMIN_NAME` | `initial_admin_keys` (one key per line), `initial_admin_name` |
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
 | `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
@@ -709,9 +795,11 @@ allow_registration: false  # the default
 ```
 
 The SSH server then refuses unregistered keys at login ("Permission denied (publickey)"), and HTTP
-(git, API, registry, packages) requires a token for everything. A fresh install with no users still
-accepts the first key so the admin can register; or create the admin up front with
-`FRG_INITIAL_ADMIN_KEYS` / `frg admin user create`. Add people with `ssh host user create`.
+(git, API, registry, packages) requires a token for everything. Provision the first admin with
+`FRG_INITIAL_ADMIN_KEYS` or `frg admin user create --admin`. Add people with `ssh host user create`.
+Enabling regular registration alone never permits initial admin signup. For isolated setup only,
+`FRG_ALLOW_FIRST_ADMIN=true` lets the first person to register through the SSH TUI become admin.
+Disable it after setup.
 
 **Renaming.** Users can rename themselves (`ssh host user rename NEW`, Account tab → `R`, or
 `PATCH /api/v1/users/{name}`); site admins can rename anyone and org owners their org. Repositories,
@@ -765,6 +853,12 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
   under `volumes: frg-data:` in `deploy/docker-compose.yml`.
 
 ## Security notes
+
+- The data directory must support executable Git hooks. If the branch protection hook is
+  unavailable, `/healthz` returns HTTP 503 and pushes to repositories with protection rules
+  are refused. Restore hook execution and restart the server.
+- If repository cleanup fails, inspect the leftover repository and wiki directories under
+  `data/repos` before reusing the name. Creation, forks and renames refuse existing paths.
 
 - Terminate TLS for the HTTP port with a reverse proxy (Caddy, nginx) in production; tokens travel in headers.
 - CI secrets are encrypted in the database. The key comes from `FRG_SECRET_KEY`, else

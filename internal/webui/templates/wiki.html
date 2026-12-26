@@ -1,0 +1,17 @@
+{{define "content"}}
+{{$w := printf "%s/wiki" (path .Repo.Path)}}
+{{if .Missing}}<div class="hero"><h2>“{{.Missing}}” doesn't exist yet</h2><p>Something links to it, but nobody has written it.</p><a class="btn primary" href="{{path (printf "%s/wiki/%s" .Repo.Path .Missing)}}?new">Write this page</a></div>
+{{else if .Cur}}{{$at := path (printf "%s/wiki/%s" .Repo.Path .Cur.Path)}}<div class="cols wikic"><div class="maincol">
+{{if .Repo.CanWrite}}<div class="bar"><a class="btn primary" href="{{$at}}?edit">Edit</a>{{if .History}}<a class="btn" href="{{$at}}">Page</a>{{else}}<a class="btn" href="{{$at}}?history">History</a>{{end}}<span class="grow"></span>
+  {{template "confirm" dict "Key" "del" "To" $at "Do" "delete" "Label" "Delete" "Ask" (printf "Delete the page %s? It stays in the wiki's git history." .Cur.Name)}}<a class="btn" href="{{$w}}?new">New page</a></div>
+{{else}}<div class="bar">{{if .History}}<a class="btn" href="{{$at}}">Page</a>{{else}}<a class="btn" href="{{$at}}?history">History</a>{{end}}</div>{{end}}
+{{if .History}}<h1>History of {{.Cur.Name}}</h1><ul class="list">{{range .Commits}}<li><a class="row" href="{{$at}}?rev={{.SHA}}">{{template "author" .}}<span class="grow"><span class="ti">{{.Subject}}</span><span class="meta"><span title="{{.Author}}">{{.Who}}</span> · {{template "time" .When}}</span></span><code class="sha">{{.Short}}</code></a></li>{{end}}</ul>
+{{else}}{{if .Rev}}<p class="alert info">This is an old version, <code>{{sha .Rev}}</code>. <a href="{{$at}}">Show the current one</a></p>{{end}}
+<article class="card"><header class="fh"><h1>{{.Cur.Name}}</h1><span class="grow"></span>{{if not .Rev}}<span class="meta">{{with .Cur.Author}}{{.}} · {{end}}{{template "time" .Cur.Updated}}</span>{{end}}</header><div class="md pad">{{.HTML}}</div></article>{{end}}</div>
+<aside class="side"><h2>Pages</h2><nav class="jobs">{{range .Pages}}<a href="{{path (printf "%s/wiki/%s" $.Repo.Path .Path)}}"{{if eq .Path $.Cur.Path}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}</nav>
+<details class="edit"><summary class="btn">Clone the wiki</summary><p class="meta">It is a git repository of its own.</p>
+{{with .Repo.SSHURL}}<div class="clone"><code>{{wikigit .}}</code><button type="button" class="btn" data-copy="{{wikigit .}}">Copy</button></div>{{end}}
+<div class="clone"><code>{{wikigit .Repo.HTTPURL}}</code><button type="button" class="btn" data-copy="{{wikigit .Repo.HTTPURL}}">Copy</button></div></details></aside></div>
+{{else if .Repo.CanWrite}}<div class="hero"><h2>No pages yet</h2><p>A page called Home is shown first.</p><a class="btn primary" href="{{$w}}/Home?new">Write the first page</a></div>
+{{else}}<p class="empty">The wiki has no pages yet.</p>{{end}}
+{{end}}

@@ -1,0 +1,14 @@
+{{define "content"}}
+{{template "homenav" dict "At" "repos" "Pkgs" .Pkgs}}
+<div class="cols">
+<div class="maincol">
+{{with .Graph}}{{template "graph" .}}{{end}}
+<div class="bar"><h1>Repositories{{if .Repos}} <span class="reptotal">{{len .Repos}}</span>{{end}}</h1>{{if and .Me .Repos}}<a class="meta" href="{{path (printf "/%s" .Me.Name)}}">{{.Mine}} of them yours</a>{{end}}<span class="grow"></span>
+  {{if .Repos}}<input type="search" class="filter" placeholder="Filter" aria-label="Filter repositories" data-filter>{{end}}</div>
+{{if .Repos}}{{template "repolist" .Repos}}<p class="empty" data-filter-empty hidden>No repository matches.</p>
+{{else if .Me}}<div class="hero"><h2>No repositories yet</h2><p>Create one here, or push a project: that creates it too.</p><a class="btn primary" href="/-/new">New repository</a></div>
+{{else}}<div class="hero"><h2>No public repositories</h2><p>Sign in to see the ones you have access to.</p><a class="btn primary" href="{{.Login}}">Sign in</a></div>{{end}}
+</div>
+{{if .Feed}}<aside class="side"><h2>Activity</h2><ul class="feed">{{range .Feed}}<li>{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a> · {{template "time" .CreatedAt}}</span></li>{{end}}</ul><p class="meta"><a href="/-/activity">All activity</a></p></aside>{{end}}
+</div>
+{{end}}

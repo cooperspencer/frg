@@ -43,7 +43,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    /api/v1/repos                        repositories visible to you; ?owner=user-or-org, ?q=text
                                                 (name or description), ?page=&limit= (X-Total-Count)
                                                 each has owner_org, ssh_url, http_url, has_wiki and,
-                                                with a wiki, wiki_ssh_url / wiki_http_url
+                                                with a wiki, wiki_ssh_url / wiki_http_url (the ssh
+                                                ones only for authenticated callers)
     POST   /api/v1/repos                        {owner?, name, description?, private?, lfs?}
                                                 with "mirror": {url, username?, password?, interval?,
                                                 run_ci?} it creates a read-only pull mirror
@@ -54,7 +55,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    .../branches | .../tags
     POST   .../branches                         {name, from?}   from: branch, tag or commit (default branch)
     POST   .../tags                             {name, target?, message?}   message: annotated tag
-    GET    .../commits?ref=&path=&limit=&skip=  each includes GPG/SSH signature verification
+    GET    .../commits?ref=&path=&limit=&skip=  each with the author's account, if known, and signature verification
     GET    .../commits/{sha}                    commit (with verification) + per-file patches
     POST   .../commits/{sha}/revert             {branch?, pull_request?}  undo a commit with a new one
                                                 (pull_request: on a new branch, with a PR)
@@ -210,13 +211,14 @@ Packages named like one of the owner's repositories use its permissions;
 others are private to the owner.
 
 ## Runner protocol
-Runners authenticate with their own token (Bearer fgr_...).
+Runners authenticate with their own token (Bearer fgr_...). Send protocol 2 on
+claims. Include the returned attempt number on each job request.
 
-    POST /api/v1/runner/claim                 {labels, version, wait} -> 200 job | 204
-    POST /api/v1/runner/jobs/{id}/log         raw bytes
-    POST /api/v1/runner/jobs/{id}/heartbeat   -> {cancel}
-    POST /api/v1/runner/jobs/{id}/finish      {status, exit_code}
-    POST /api/v1/runner/jobs/{id}/artifacts?name=
+    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait} -> 200 job | 204
+    POST /api/v1/runner/jobs/{id}/log?attempt=N         raw bytes
+    POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
+    POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}
+    POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
 
 ## Git
     git clone http(s)://<host>/<owner>/<repo>.git

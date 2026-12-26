@@ -1,0 +1,10 @@
+{{define "content"}}
+{{template "accnav" "orgs"}}
+<div class="sheet">
+<p class="meta">Organizations own repositories together.</p>
+{{if .Orgs}}<ul class="list">{{range .Orgs}}<li><a class="row" href="{{path (printf "/-/orgs/%s" .Name)}}">{{template "avatar" .Name}}<span class="grow ti">{{.Name}}</span><span class="meta">{{with .Role}}{{.}} · {{end}}{{plural .Members "member"}}</span></a></li>{{end}}</ul>{{else}}<p class="empty">You aren't in an organization.</p>{{end}}
+<form method="post" class="form card pad"><h2>New organization</h2>
+  <label>Name<input name="name" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+  <div class="acts"><button class="btn primary">Create</button></div></form>
+</div>
+{{end}}

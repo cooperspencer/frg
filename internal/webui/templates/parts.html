@@ -1,0 +1,246 @@
+{{define "repohead"}}
+<div class="rhead">
+  <div class="wrap">
+    <h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
+      {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
+    <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
+      <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div>
+    {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
+    {{with .Pull}}<p class="fork">mirror of {{.URL}} · read-only · {{if .LastError}}<span class="bad-t">last sync failed</span>{{else if gt .LastSync.Unix 0}}synced {{template "time" .LastSync}}{{else}}first sync is running{{end}}</p>{{end}}
+    <nav class="tabs" aria-label="Repository">
+      <a href="{{path .Path}}"{{if eq .Tab "code"}} aria-current="page"{{end}}>Code</a>
+      <a href="{{path .Path}}/issues"{{if eq .Tab "issues"}} aria-current="page"{{end}}>Issues{{if .Issues}}<b>{{.Issues}}</b>{{end}}</a>
+      <a href="{{path .Path}}/pulls"{{if eq .Tab "pulls"}} aria-current="page"{{end}}>Pull requests{{if .PRs}}<b>{{.PRs}}</b>{{end}}</a>
+      <a href="{{path .Path}}/board"{{if eq .Tab "board"}} aria-current="page"{{end}}>Board</a>
+      <a href="{{path .Path}}/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Pipelines</a>
+      <a href="{{path .Path}}/releases"{{if eq .Tab "releases"}} aria-current="page"{{end}}>Releases</a>
+      {{if or .HasWiki .CanWrite}}<a href="{{path .Path}}/wiki"{{if eq .Tab "wiki"}} aria-current="page"{{end}}>Wiki</a>{{end}}
+      {{if .Packages}}<a href="{{path .Path}}/packages"{{if eq .Tab "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}
+      <a href="{{path .Path}}/activity"{{if eq .Tab "activity"}} aria-current="page"{{end}}>Activity</a>
+      {{if .IsAdmin}}<a href="{{path .Path}}/settings"{{if eq .Tab "settings"}} aria-current="page"{{end}}>Settings</a>{{end}}
+    </nav>
+  </div>
+</div>
+{{end}}
+
+{{define "time"}}<time datetime="{{iso .}}" title="{{date .}}">{{ago .}}</time>{{end}}
+
+{{define "letter"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+{{define "avatar"}}{{with picture .}}<img class="av" src="{{.}}" alt="" loading="lazy">{{else}}{{template "letter" .}}{{end}}{{end}}
+{{define "author"}}{{if .Account}}{{template "avatar" .Account}}{{else}}{{template "letter" .Author}}{{end}}{{end}}
+
+{{define "status"}}<span class="st st-{{.}}"><i aria-hidden="true"></i>{{.}}</span>{{end}}
+
+{{define "state"}}<span class="state state-{{.State}}">{{.State}}</span>{{end}}
+
+{{define "verified"}}{{with .Verification}}{{if .Verified}}<span class="ver" title="Signed{{with .Signer}} by {{.}}{{end}}">Verified</span>{{end}}{{end}}{{end}}
+
+{{define "repolist"}}
+<ul class="list repos" data-filter-list>
+{{range .}}
+  <li data-filter-text="{{lower .FullName}} {{lower .Description}}">
+    <a class="row" href="{{path (printf "/%s" .FullName)}}">
+      <span class="grow">
+        <span class="rn"><span class="own">{{.Owner}}/</span>{{.Name}}</span>
+        {{if .ForkOf}}<span class="pill">fork</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}
+        {{with .Description}}<span class="desc">{{.}}</span>{{end}}
+      </span>
+      <span class="when">{{template "time" .UpdatedAt}}</span>
+    </a>
+  </li>
+{{end}}
+</ul>
+{{end}}
+
+{{define "refmenu"}}
+<select class="refs" aria-label="Branch or tag" data-nav>
+  {{if eq .Ref.Kind "commit"}}<option selected>{{sha .Ref.Name}}</option>{{end}}
+  <optgroup label="Branches">
+    {{range .Refs.Branches}}<option value="{{path (printf "%s/%s/%s/%s" $.Repo.Path $.View . $.Ref.Path)}}"{{if and (eq $.Ref.Kind "branch") (eq . $.Ref.Name)}} selected{{end}}>{{.}}</option>{{end}}
+  </optgroup>
+  {{if .Refs.Tags}}<optgroup label="Tags">
+    {{range .Refs.Tags}}<option value="{{path (printf "%s/%s/%s/%s" $.Repo.Path $.View . $.Ref.Path)}}"{{if and (eq $.Ref.Kind "tag") (eq . $.Ref.Name)}} selected{{end}}>{{.}}</option>{{end}}
+  </optgroup>{{end}}
+</select>
+{{end}}
+
+{{define "crumbs"}}
+<nav class="crumbs" aria-label="Path">{{range $i, $c := .Crumbs}}{{if $i}}<span>/</span>{{end}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{end}}</nav>
+{{end}}
+
+{{define "commits"}}
+{{range .Days}}
+<h2 class="day">{{.Day}}</h2>
+<ul class="list">
+  {{range .Commits}}
+  <li><a class="row" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">
+    {{template "author" .}}
+    <span class="grow"><span class="ti">{{.Subject}}</span><span class="meta"><span title="{{.Author}}">{{.Who}}</span> · {{template "time" .When}}</span></span>
+    {{template "verified" .}}<code class="sha">{{.Short}}</code>
+  </a></li>
+  {{end}}
+</ul>
+{{end}}
+{{end}}
+
+{{define "pager"}}
+{{if or .Prev .Next}}<nav class="pager" aria-label="Pages">
+  {{if .Prev}}<a class="btn" rel="prev" href="{{.Prev}}">Newer</a>{{end}}
+  {{if .Next}}<a class="btn" rel="next" href="{{.Next}}">Older</a>{{end}}
+</nav>{{end}}
+{{end}}
+
+{{define "comment"}}
+<article class="card cm{{with .Review}} cm-{{.}}{{end}}" id="c{{.ID}}">
+  <header>{{template "avatar" .Author}}<b>{{.Author}}</b>
+    <span class="meta">{{if eq .Review "approve"}}approved{{else if eq .Review "changes"}}requested changes{{else if .Review}}reviewed{{else}}commented{{end}}
+    {{template "time" .CreatedAt}}{{if .Path}} on <code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{end}}</span></header>
+  {{if .Body}}<div class="md">{{.HTML}}</div>{{end}}
+</article>
+{{end}}
+
+{{define "diff"}}
+<div class="diffs">
+{{range .}}
+<details class="card file" id="{{.ID}}" data-file="{{.NewPath}}" open>
+  <summary><code class="fn">{{if and (eq .Status "R") (ne .OldPath .NewPath)}}{{.OldPath}} → {{end}}{{.NewPath}}</code>
+    {{if eq .Status "A"}}<span class="pill ok">new</span>{{else if eq .Status "D"}}<span class="pill bad">deleted</span>{{else if eq .Status "R"}}<span class="pill">renamed</span>{{end}}
+    <span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></summary>
+  {{range .Outdated}}{{template "comment" .}}{{end}}
+  {{if .Binary}}<p class="empty">Binary file.</p>
+  {{else if .Skipped}}<p class="empty">This diff is too large to show here. Fetch the branch to see it.</p>
+  {{else if not .Rows}}<p class="empty">No changes to the content.</p>
+  {{else}}<div class="scroll"><table class="code diff">
+    {{range .Rows}}<tr class="{{.Kind}}"{{if .New}} data-line="{{.New}}"{{end}}><td class="ln"{{if .Old}} data-n="{{.Old}}"{{end}}></td><td class="ln"{{if .New}} data-n="{{.New}}"{{end}}></td><td class="sg"></td><td class="src">{{.Code}}</td></tr>
+    {{range .Comments}}<tr class="cmrow"><td colspan="4">{{template "comment" .}}</td></tr>{{end}}{{end}}
+  </table></div>{{end}}
+</details>
+{{end}}
+</div>
+{{end}}
+
+{{define "filelist"}}
+<details class="card files"{{if lt (len .) 30}} open{{end}}><summary>{{plural (len .) "changed file"}}</summary>
+<ul>{{range .}}<li><a href="#{{.ID}}"><code>{{.NewPath}}</code><span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></a></li>{{end}}</ul>
+</details>
+{{end}}
+
+{{define "editor"}}
+<div class="ed" data-editor{{with .Repo}} data-repo="{{.}}"{{end}}>
+  <div class="edtabs" hidden><button type="button" data-write aria-pressed="true">Write</button><button type="button" data-preview aria-pressed="false">Preview</button></div>
+  <textarea name="body" rows="{{or .Rows 7}}" aria-label="{{.Label}}" placeholder="{{.Label}}. Markdown works here."{{if .Required}} required{{end}}>{{.Text}}</textarea>
+  <div class="md edpre" hidden></div>
+</div>
+{{end}}
+
+{{/* A button that asks before it does something: Key (unique on the page), To, Do, ID, Label, Ask, Yes,
+     and Name if it has to be typed. A native popover, so it needs no script. */}}
+{{define "confirm"}}<button type="button" class="btn{{if .Name}} bad{{end}}" popovertarget="p-{{.Key}}"{{with .Aria}} aria-label="{{.}}"{{end}}>{{.Label}}</button>
+<form method="post" action="{{.To}}" class="form pop" id="p-{{.Key}}" popover>
+  <p>{{.Ask}}</p>
+  <input type="hidden" name="do" value="{{.Do}}"><input type="hidden" name="id" value="{{.ID}}">{{with .File}}<input type="hidden" name="file" value="{{.}}">{{end}}
+  {{with .Name}}<label><span>Type <code>{{.}}</code> to confirm</span><input name="confirm" required autocomplete="off" spellcheck="false"></label>{{end}}
+  <div class="acts"><button type="button" class="btn" popovertarget="p-{{.Key}}" popovertargetaction="hide">Cancel</button><button class="btn danger">{{or .Yes .Label}}</button></div>
+</form>{{end}}
+
+{{/* a button that asks for a passkey; app.js shows it where that works: To, Origin, Next, Step, Primary */}}
+{{define "passkey"}}<form method="post" action="{{.To}}" class="form" data-passkey="get" data-origin="{{.Origin}}" hidden>
+  <input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="ticket"><input type="hidden" name="credential">{{with .Step}}<input type="hidden" name="step" value="{{.}}">{{end}}
+  <button class="btn{{if .Primary}} primary{{end}} wide">{{if .Step}}Use a passkey{{else if eq .To "/-/verify"}}Use a passkey{{else}}Sign in with a passkey{{end}}</button>
+  <p class="alert" role="alert" data-passkey-err hidden></p>
+</form>{{end}}
+
+{{define "keyaccess"}}<select name="access" aria-label="Access">
+  <option value="full"{{if or (eq . "") (eq . "full")}} selected{{end}}>Everything: sign in, commands and git</option>
+  <option value="git"{{if eq . "git"}} selected{{end}}>Git only: pull and push</option>
+  <option value="git-read"{{if eq . "git-read"}} selected{{end}}>Git only: pull</option></select>{{end}}
+
+{{/* CI secrets: List, To, Hint */}}
+{{define "secrets"}}
+{{$to := .To}}<p class="meta">{{.Hint}} Values are stored encrypted and can't be read again. Only jobs that list a secret under <code>secrets:</code> receive it.</p>
+{{if .List}}<ul class="list">{{range $n, $s := .List}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">set {{template "time" .UpdatedAt}}</span></span>
+  {{template "confirm" dict "Key" (printf "sec%d" $n) "To" $to "Do" "remove" "ID" .Name "Label" "Remove" "Ask" (printf "Remove the secret %s? Jobs that need it will fail." .Name)}}</li>{{end}}</ul>
+{{else}}<p class="empty">No secrets yet.</p>{{end}}
+<form method="post" action="{{$to}}" class="form card pad"><h3>Set a secret</h3><input type="hidden" name="do" value="set">
+  <label>Name<input name="name" required maxlength="100" placeholder="DEPLOY_TOKEN" autocomplete="off" spellcheck="false"></label>
+  <label>Value<textarea name="value" rows="3" required autocomplete="off" spellcheck="false"></textarea></label>
+  <p class="meta">A secret that exists already gets the new value.</p>
+  <div class="acts"><button class="btn primary">Save secret</button></div></form>
+{{end}}
+
+{{/* keys that sign Linux packages: Owner, To */}}
+{{define "signing"}}
+<p class="meta">Linux packages of {{.Owner}} are signed with these keys, so that package managers can check them.</p>
+<ul class="list">
+  <li class="row"><span class="grow"><span class="ti">OpenPGP</span><span class="meta">Debian and RPM</span></span><a class="btn" href="{{path (printf "/-/signing-key/%s/pgp" .Owner)}}">Show public key</a>
+    {{template "confirm" dict "Key" "pgp" "To" .To "Do" "rotate" "ID" "pgp" "Label" "Replace" "Ask" "Replace the OpenPGP key? Every machine that installs these packages has to trust the new key first."}}</li>
+  <li class="row"><span class="grow"><span class="ti">RSA</span><span class="meta">Alpine</span></span><a class="btn" href="{{path (printf "/-/signing-key/%s/rsa" .Owner)}}">Show public key</a>
+    {{template "confirm" dict "Key" "rsa" "To" .To "Do" "rotate" "ID" "rsa" "Label" "Replace" "Ask" "Replace the RSA key? Every machine that installs these packages has to trust the new key first."}}</li>
+</ul>
+{{end}}
+
+{{/* revert and cherry-pick: Form (applyForm), To, What */}}
+{{define "apply"}}
+<div class="bar">
+{{with .Form}}
+<details class="edit"><summary class="btn">Revert</summary><form method="post" action="{{$.To}}/revert" class="form card pad">
+  <p>Undoes {{$.What}} with a new commit.</p>
+  <div class="pair"><label>On branch<select name="branch">{{range .Branches}}<option{{if eq . $.Form.Revert}} selected{{end}}>{{.}}</option>{{end}}</select></label>
+  <label>How<select name="how"><option value="direct">Commit to the branch</option><option value="pr"{{if .PR}} selected{{end}}>Open a pull request</option></select></label></div>
+  <div class="acts"><button class="btn primary">Revert</button></div></form></details>
+<details class="edit"><summary class="btn">Cherry-pick</summary><form method="post" action="{{$.To}}/cherry-pick" class="form card pad">
+  <p>Applies {{$.What}} to another branch.</p>
+  <div class="pair"><label>To branch<select name="branch" required><option value="">Choose a branch</option>{{range .Branches}}<option>{{.}}</option>{{end}}</select></label>
+  <label>How<select name="how"><option value="direct">Commit to the branch</option><option value="pr">Open a pull request</option></select></label></div>
+  <div class="acts"><button class="btn primary">Cherry-pick</button></div></form></details>
+{{end}}</div>
+{{end}}
+
+{{/* a mirror's address and login: mirrorForm */}}
+{{define "mirrorfields"}}
+<label>Address of the other repository<input name="url" value="{{.URL}}" required placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git" autocomplete="off" spellcheck="false"></label>
+<div class="pair"><label class="grow">User name<input name="username" value="{{.Username}}" placeholder="Only for https" autocomplete="off" spellcheck="false"></label>
+<label class="grow">Password or token<input type="password" name="password" placeholder="{{if .Secret}}Leave empty to keep it{{else}}Only for https{{end}}" autocomplete="new-password"></label></div>
+<label>Sync<select name="interval">{{range .Intervals}}<option value="{{.}}"{{if eq . $.Every}} selected{{end}}>{{if eq . "0"}}only after pushes{{else}}{{if not $.Pull}}after pushes and {{end}}every {{interval .}}{{end}}</option>{{end}}</select></label>
+{{if .Pull}}<label class="check"><input type="checkbox" name="ci" value="1"{{if .RunCI}} checked{{end}}> Run pipelines for mirrored commits</label>{{end}}
+{{end}}
+
+{{/* a branch protection rule: Rule, To, Old */}}
+{{define "rule"}}{{$r := .Rule}}
+<form method="post" action="{{.To}}" class="form card pad"><input type="hidden" name="do" value="set"><input type="hidden" name="id" value="{{.Old}}">
+  <label>Branch<input name="pattern" value="{{$r.Pattern}}" required placeholder="main or release/*" autocomplete="off" spellcheck="false"></label>
+  <label>Who may push to it directly<select name="push"><option value="write"{{if eq $r.Push "write"}} selected{{end}}>Everyone with write access</option><option value="admin"{{if eq $r.Push "admin"}} selected{{end}}>Admins only</option><option value="none"{{if eq $r.Push "none"}} selected{{end}}>Nobody: changes need a pull request</option></select></label>
+  <div class="pair"><label>Approvals to merge<input type="number" name="approvals" min="0" max="20" value="{{$r.Approvals}}"></label>
+  <label class="grow">Pipelines that must pass<input name="checks" value="{{join $r.Checks ", "}}" placeholder="Names, separated by commas; * for all of them" autocomplete="off"></label></div>
+  <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
+  <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
+  <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow force pushes</label>
+  <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting the branch</label>
+  <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>
+  <div class="acts"><button class="btn primary">{{if .Old}}Save{{else}}Protect branch{{end}}</button></div></form>
+{{end}}
+
+{{define "events"}}
+{{if .}}<ul class="list">{{range .}}<li class="row"><span class="grow">{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>
+{{else}}<p class="empty">Nothing has happened yet.</p>{{end}}
+{{end}}
+
+{{define "homenav"}}<nav class="tabs sub" aria-label="Overview"><a href="/"{{if eq .At "repos"}} aria-current="page"{{end}}>Repositories</a>{{if .Pkgs}}<a href="/-/packages"{{if eq .At "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}<a href="/-/activity"{{if eq .At "activity"}} aria-current="page"{{end}}>Activity</a></nav>{{end}}
+
+{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/security"{{if eq . "security"}} aria-current="page"{{end}}>Two-step sign-in</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
+
+{{define "adminnav"}}<nav class="tabs sub" aria-label="Administration"><a href="/-/admin/users"{{if eq . "users"}} aria-current="page"{{end}}>Users</a><a href="/-/admin/runners"{{if eq . "runners"}} aria-current="page"{{end}}>Runners</a><a href="/-/admin"{{if eq . "server"}} aria-current="page"{{end}}>Server</a></nav>{{end}}
+
+{{/* activityGraph */}}
+{{define "graph"}}<section class="card pad graph"><header><h2>{{.Summary}}</h2>
+  <span class="meta grow">{{if gt .Streak 1}}{{.Streak}}-day streak · {{end}}{{if .Total}}busiest {{.Busiest.Format "Jan 2"}} ({{.Most}}){{end}}</span>
+  <span class="meta legend">Less {{range .Levels}}<i class="h{{.}}"></i>{{end}} More</span></header>
+<div class="heatbox" tabindex="0" role="group" aria-label="Contributions per day"><div class="heat"><div class="wd"><span>Mon</span><span>Wed</span><span>Fri</span></div>
+{{- range .Weeks}}<div><b>{{.Month}}</b>{{range .Days}}<i class="h{{.Level}}" title="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
+
+{{/* profile picture: Name, Next (the page to come back to) */}}
+{{define "picform"}}<section class="card pad picform">{{template "avatar" .Name}}<div class="grow"><h2>Picture</h2>
+  <form method="post" enctype="multipart/form-data" action="{{path (printf "/-/picture/%s" .Name)}}" class="form"><input type="hidden" name="next" value="{{.Next}}">
+    <label><span class="meta">JPEG, PNG, GIF or WebP, up to 10 MB. The middle is cut out as a square, and details like the place of a photo are removed.</span>
+    <input type="file" name="picture" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Picture" required></label>
+    <div class="acts">{{if picture .Name}}<button class="btn" name="do" value="remove" formnovalidate>Remove</button>{{end}}<button class="btn primary" name="do" value="set">Save picture</button></div></form></div></section>{{end}}

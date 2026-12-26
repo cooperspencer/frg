@@ -1,0 +1,25 @@
+{{define "content"}}
+{{template "accnav" "orgs"}}{{$to := path (printf "/-/orgs/%s" .Org.Name)}}
+<div class="sheet">
+<div class="bar">{{template "avatar" .Org.Name}}<h1>{{.Org.Name}}</h1><span class="grow"></span><a class="btn" href="{{path (printf "/%s" .Org.Name)}}">Repositories</a></div>
+<h2>Members</h2>
+{{if .Members}}<ul class="list">{{range .Members}}<li class="row">{{template "avatar" .User.Name}}<a class="grow ti" href="{{path (printf "/%s" .User.Name)}}">{{.User.Name}}</a>
+  {{if $.Manage}}<form method="post" class="pair"><input type="hidden" name="do" value="member"><input type="hidden" name="user" value="{{.User.Name}}"><select name="role" aria-label="Role of {{.User.Name}}"><option value="member"{{if eq .Role "member"}} selected{{end}}>Member</option><option value="owner"{{if eq .Role "owner"}} selected{{end}}>Owner</option></select><button class="btn">Change</button></form>
+  {{template "confirm" dict "Key" (printf "u%d" .User.ID) "To" $to "Do" "member-remove" "ID" .User.ID "Label" "Remove" "Ask" (printf "Remove %s from %s?" .User.Name $.Org.Name)}}{{else}}<span class="meta">{{.Role}}</span>{{end}}</li>{{end}}</ul>{{else}}<p class="empty">No members.</p>{{end}}
+{{if .Manage}}
+<form method="post" class="form card pad"><h3>Add a member</h3><input type="hidden" name="do" value="member">
+  <div class="pair"><label class="grow">User name<input name="user" required autocomplete="off" spellcheck="false"></label>
+  <label>Role<select name="role"><option value="member">Member</option><option value="owner">Owner</option></select></label></div>
+  <p class="meta">Members can use the organization's repositories and create new ones. Owners also manage members and secrets.</p>
+  <div class="acts"><button class="btn primary">Add</button></div></form>
+<h2>Secrets</h2>
+{{template "secrets" dict "List" .Secrets "To" $to "Hint" "For the pipelines of all repositories here. A repository's own secret with the same name wins."}}
+{{if .Pkgs}}<h2>Package signing keys</h2>{{template "signing" dict "Owner" .Org.Name "To" $to}}{{end}}
+{{template "picform" dict "Name" .Org.Name "Next" (printf "/-/orgs/%s" .Org.Name)}}
+<form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
+  <p class="meta">Clone addresses and image names under {{.Org.Name}}/ change with it, and the old ones stop working.</p>
+  <label>New name<input name="name" value="{{.Org.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
+  <div class="acts"><button class="btn">Rename</button></div></form>
+{{else}}<p class="meta">Owners manage members, secrets and the name.</p>{{end}}
+</div>
+{{end}}

@@ -131,7 +131,22 @@ func TestPushWithoutHooks(t *testing.T) {
 	if err := tryHook(broken); err == nil {
 		t.Error("tryHook accepted a hook that can't run")
 	}
+	if err := f.SetProtection(t.Context(), admin, r, protect.Rule{Pattern: "main", Push: protect.PushNone}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.Cfg.Path("hooks", "pre-receive")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.BeginPush(t.Context(), admin, r, f.Git(r), false); err == nil {
+		t.Fatal("protected push accepted without hook")
+	}
 	f.hooksOK = false
+	if _, err := f.BeginPush(t.Context(), admin, r, f.Git(r), false); err == nil {
+		t.Fatal("protected push accepted after installation failure")
+	}
+	if err := f.RemoveProtection(t.Context(), admin, r, "main"); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 	g := f.Git(r)
 	p, err := f.BeginPush(ctx, admin, r, g, false)

@@ -327,7 +327,7 @@ func (x *repoLogCmd) Run(c *CLI) error {
 				sig = " [unverified]"
 			}
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s%s\n", cm.Short(), ts(cm.When), cm.Author, cm.Subject, sig)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s%s\n", cm.Short(), ts(cm.When), cm.Who(), cm.Subject, sig)
 	}
 	return w.Flush()
 }
@@ -349,6 +349,9 @@ func (x *repoShowCmd) Run(c *CLI) error {
 	}
 	c.F.VerifyCommit(c.Ctx, cm)
 	fmt.Fprintf(c.Out, "commit %s\nAuthor: %s <%s>\nDate:   %s\n", cm.SHA, cm.Author, cm.AuthorEmail, ts(cm.When))
+	if cm.Account != "" {
+		fmt.Fprintf(c.Out, "Account: %s\n", cm.Account)
+	}
 	if cm.ChangeID != "" {
 		fmt.Fprintf(c.Out, "Change: %s\n", cm.ChangeID)
 	}

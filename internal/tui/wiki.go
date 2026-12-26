@@ -221,7 +221,7 @@ func wikiHistory(ctx *Ctx, r *store.Repo, name string) Page {
 		}
 		var rows []Row
 		for _, cm := range cs {
-			rows = append(rows, Row{Cols: []string{st.Faint.Render(cm.Short()), cm.Subject, st.Subtle.Render(cm.Author), st.Faint.Render(ago(cm.When))}, Filter: cm.Subject + " " + cm.Author, Data: cm})
+			rows = append(rows, Row{Cols: []string{st.Faint.Render(cm.Short()), cm.Subject, st.Subtle.Render(cm.Who()), st.Faint.Render(ago(cm.When))}, Filter: cm.Subject + " " + cm.Author, Data: cm})
 		}
 		return rows
 	}
@@ -238,7 +238,7 @@ func wikiHistory(ctx *Ctx, r *store.Repo, name string) Page {
 		tp := NewTextPage(ctx, fmt.Sprintf("%s @ %s", name, cm.Short()), "")
 		tp.renderW = func(w int) string {
 			head := " " + st.Title.Render(name) + "  " + st.StatusRun.Render("old version") + "  " +
-				st.Faint.Render(fmt.Sprintf("%s · %s · %s", cm.Short(), cm.Author, ago(cm.When)))
+				st.Faint.Render(fmt.Sprintf("%s · %s · %s", cm.Short(), cm.Who(), ago(cm.When)))
 			return head + "\n" + st.Faint.Render(strings.Repeat("─", w)) + "\n\n" + indent(st.Markdown(body, min(w-2, 100)), " ")
 		}
 		return push(tp), true

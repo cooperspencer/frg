@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/cooperspencer/frg/internal/ci"
 )
 
 // TestDockerExecutorIsolatesHostEnv verifies that untrusted job environment
@@ -314,5 +316,21 @@ func TestShellExecutorWorkspaceEnv(t *testing.T) {
 	want := dir + "|" + dir
 	if out.String() != want {
 		t.Errorf("workspace env = %q, want %q", out.String(), want)
+	}
+}
+
+func TestSocketRequiresExplicitRequest(t *testing.T) {
+	r := &Runner{cfg: Config{DockerSocket: "/socket"}}
+	spec := ci.JobSpec{Labels: []string{"docker"}}
+	if r.socketForJob(spec) != "" {
+		t.Fatal("ordinary job got socket")
+	}
+	spec.Labels = append(spec.Labels, "docker-socket")
+	if r.socketForJob(spec) != "/socket" {
+		t.Fatal("explicit request denied")
+	}
+	spec.Fork = true
+	if r.socketForJob(spec) != "" {
+		t.Fatal("fork got socket")
 	}
 }

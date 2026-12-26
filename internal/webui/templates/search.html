@@ -1,0 +1,10 @@
+{{define "content"}}
+<h1>Search{{with .In}} in <a href="{{path (printf "/%s" .)}}">{{.}}</a>{{end}}</h1>
+{{if .In}}<p class="meta"><a href="/-/search?q={{.Query}}">Search all repositories instead</a></p>{{end}}
+{{if .Err}}<p class="alert">{{.Err}}</p>
+{{else if not .Res}}<p class="empty">Type what you are looking for. <code>path:*.go</code> and <code>repo:api</code> narrow it down, <code>/regex/</code> searches by pattern.</p>
+{{else if not .Files}}<p class="empty">Nothing matches “{{.Query}}”.</p>
+{{else}}<p class="meta">{{len .Res.Matches}}{{if .Res.Truncated}}+{{end}} matching lines in {{plural (len .Files) "file"}}{{if .Res.Truncated}}. There are more: refine the search{{end}}</p>
+{{range .Files}}{{$href := path (printf "/%s/blob/%s/%s" .Repo .Ref .Path)}}<section class="card"><header class="fh"><a href="{{$href}}?plain"><span class="own">{{.Repo}}</span> <code>{{.Path}}</code></a></header>
+<div class="scroll"><table class="code">{{range .Lines}}<tr><td class="ln"><a href="{{$href}}?plain#L{{.N}}" data-n="{{.N}}" aria-label="Line {{.N}}"></a></td><td class="src">{{.HTML}}</td></tr>{{end}}</table></div></section>{{end}}{{end}}
+{{end}}

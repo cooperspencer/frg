@@ -1,0 +1,17 @@
+{{define "content"}}
+{{$what := "issues"}}{{if .PRs}}{{$what = "pull requests"}}{{end}}
+<div class="bar">
+  <nav class="seg" aria-label="State">{{range $s := .States}}<a href="?state={{$s}}{{with $.Filter}}&amp;q={{.}}{{end}}"{{if eq $s $.State}} aria-current="page"{{end}}>{{$s}}</a>{{end}}</nav>
+  <span class="grow"></span>
+  <form><input type="hidden" name="state" value="{{.State}}"><input type="search" class="filter" name="q" value="{{.Filter}}" placeholder="Search {{$what}}" aria-label="Search {{$what}}"></form>
+  <a class="btn primary" href="{{path (printf "%s/%s/new" .Repo.Path .Repo.Tab)}}">New {{if .PRs}}pull request{{else}}issue{{end}}</a>
+</div>
+{{if .List}}<ul class="list">{{range .List}}
+<li><a class="row" href="{{path (printf "%s/%s/%d" $.Repo.Path $.Repo.Tab .Number)}}">
+  <span class="dot dot-{{.State}}" title="{{.State}}"></span>
+  <span class="grow"><span class="ti">{{.Title}}</span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}
+  <span class="meta">#{{.Number}} opened {{template "time" .CreatedAt}} by {{.Author}}{{with .PR}} · <code>{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</span></span>
+  {{if .Comments}}<span class="when">{{plural .Comments "comment"}}</span>{{end}}
+</a></li>{{end}}</ul>{{template "pager" .}}
+{{else}}<p class="empty">No {{if ne .State "all"}}{{.State}} {{end}}{{$what}}{{with .Filter}} match “{{.}}”{{end}}.</p>{{end}}
+{{end}}
