@@ -283,7 +283,13 @@ func TestJobTokenPackages(t *testing.T) {
 	if code := put(job, attempt, "/api/packages/admin/generic/other/1/f"); code != 403 {
 		t.Errorf("job push to another repo's package: %d", code)
 	}
-	f.Store.FinishJob(ctx, job, store.StatusFailure, 1)
+	current, err := f.Store.JobByID(ctx, job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.FinishJob(ctx, current, store.StatusFailure, 1, false); err != nil {
+		t.Fatal(err)
+	}
 	if code := put(job, attempt, "/api/packages/admin/generic/app/2/f"); code != 401 {
 		t.Errorf("job token after the job finished: %d", code)
 	}
@@ -302,7 +308,9 @@ func TestJobTokenPackages(t *testing.T) {
 	if code := put(retried.ID, retried.Attempt, "/api/packages/admin/generic/app/2/f"); code != 201 {
 		t.Errorf("attempt-2 token rejected during attempt 2: %d", code)
 	}
-	f.Store.FinishJob(ctx, retried.ID, store.StatusSuccess, 0)
+	if err := f.Store.FinishJob(ctx, retried, store.StatusSuccess, 0, false); err != nil {
+		t.Fatal(err)
+	}
 
 	forkJob, forkAttempt, _ := start(true)
 	if code := put(forkJob, forkAttempt, "/api/packages/admin/generic/app/3/f"); code != 403 {
@@ -343,7 +351,7 @@ func TestRunnerLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim := func() int {
-		b, _ := json.Marshal(map[string]any{"labels": []string{"docker", "linux"}, "version": "v1"})
+		b, _ := json.Marshal(map[string]any{"labels": []string{"docker", "linux"}, "version": "v1", "protocol": 2})
 		req, _ := http.NewRequest("POST", e.srv.URL+"/api/v1/runner/claim", bytes.NewReader(b))
 		req.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := http.DefaultClient.Do(req)

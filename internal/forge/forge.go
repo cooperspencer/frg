@@ -50,7 +50,7 @@ type Forge struct {
 	uploadMu     sync.Mutex             // guards uploadLocks
 	uploadLocks  map[string]*uploadLock // per-upload UUID serialization
 	sched        scheduleCache          // scheduled pipelines
-	renameMu     sync.Mutex             // user renames move repository directories
+	renameMu     sync.Mutex             // serialize repository path creation, deletion and renames
 	lfsMu        sync.Mutex             // LFS uploads vs. LFS garbage collection
 	mirrors      mirrorRunner           // mirror sync scheduling
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
@@ -74,6 +74,12 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	if err != nil {
 		return nil, err
 	}
+	ready := false
+	defer func() {
+		if !ready {
+			st.Close()
+		}
+	}()
 	logs, err := ci.NewLogStore(cfg.Path("logs"))
 	if err != nil {
 		return nil, err
@@ -100,10 +106,11 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, fmt.Errorf("migrating secrets: %w", err)
 	}
 	if err := f.installHooks(); err != nil {
-		log.Error().Err(err).Str("dir", cfg.Path("hooks")).Msg("git hooks don't work: pushes to protected branches may not be checked, and simultaneous pushes can start pipelines twice; is the data directory mounted noexec?")
+		log.Error().Err(err).Str("dir", cfg.Path("hooks")).Msg("git hooks don't work: pushes to protected repositories are disabled. Simultaneous pushes can start pipelines twice. Is the data directory mounted noexec?")
 	} else {
 		f.hooksOK = true
 	}
+	ready = true
 	return f, nil
 }
 
@@ -127,21 +134,27 @@ func loadSecret(path string) ([]byte, error) {
 
 // bootstrap creates the initial admin from configured keys on an empty install.
 func (f *Forge) bootstrap(ctx context.Context) error {
-	if n, _ := f.Store.CountUsers(ctx); n > 0 || len(f.Cfg.InitialAdminKeys) == 0 {
+	if len(f.Cfg.InitialAdminKeys) == 0 {
 		return nil
+	}
+	if n, err := f.Store.CountUsers(ctx); err != nil || n > 0 {
+		return err
 	}
 	name := f.Cfg.InitialAdminName
 	if name == "" {
 		name = "admin"
 	}
-	u, err := f.Store.CreateUser(ctx, name, true, false)
-	if err != nil {
-		return fmt.Errorf("initial admin: %w", err)
-	}
-	for _, k := range f.Cfg.InitialAdminKeys {
-		if err := f.AddKey(ctx, u, k); err != nil {
+	var keys []store.SSHKey
+	for _, line := range f.Cfg.InitialAdminKeys {
+		pk, comment, err := ParseKey(line)
+		if err != nil {
 			return fmt.Errorf("initial admin key: %w", err)
 		}
+		keys = append(keys, store.SSHKey{Title: comment, Fingerprint: Fingerprint(pk), PublicKey: strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk)))})
+	}
+	u, err := f.Store.RegisterUser(ctx, name, keys, false, true)
+	if err != nil {
+		return fmt.Errorf("initial admin: %w", err)
 	}
 	f.Log.Info().Str("name", u.Name).Msg("created initial admin user")
 	return nil
@@ -231,6 +244,14 @@ func (f *Forge) AuthKey(ctx context.Context, pk gossh.PublicKey) (*store.User, *
 	return f.Store.UserAndKeyByFingerprint(ctx, Fingerprint(pk))
 }
 
+// CanRegister controls the signup prompt. RegisterUser checks again in its transaction.
+func (f *Forge) CanRegister(users int) bool {
+	if users == 0 {
+		return f.Cfg.AllowFirstAdmin
+	}
+	return f.Cfg.AllowRegistration
+}
+
 // Register creates an account bound to pk (self-service signup).
 func (f *Forge) Register(ctx context.Context, name string, pk gossh.PublicKey) (*store.User, error) {
 	if pk == nil {
@@ -241,7 +262,8 @@ func (f *Forge) Register(ctx context.Context, name string, pk gossh.PublicKey) (
 	if err != nil {
 		return nil, err
 	}
-	return f.Store.RegisterUser(ctx, name, comment, Fingerprint(parsed), line, f.Cfg.AllowRegistration)
+	key := store.SSHKey{Title: comment, Fingerprint: Fingerprint(parsed), PublicKey: line}
+	return f.Store.RegisterUser(ctx, name, []store.SSHKey{key}, f.Cfg.AllowRegistration, f.Cfg.AllowFirstAdmin)
 }
 
 func requireAdmin(u *store.User) error {
@@ -313,11 +335,11 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
+	var cleanup error
 	for _, p := range paths {
-		os.RemoveAll(p)
+		cleanup = errors.Join(cleanup, os.RemoveAll(p))
 	}
-	os.Remove(filepath.Join(f.Cfg.Path("repos"), target.Name))
-	return nil
+	return cleanup
 }
 
 func (f *Forge) CreateOrg(ctx context.Context, actor *store.User, name string) (*store.User, error) {
@@ -482,6 +504,23 @@ type RepoOptions struct {
 	LFS     bool // accept Git LFS uploads
 }
 
+// Never let a new repository inherit a previous repository or wiki left
+// behind by failed cleanup. Check before making the database row visible.
+func (f *Forge) unusedRepoPaths(owner, name string) error {
+	if err := store.ValidName(name); err != nil {
+		return err
+	}
+	dst := &store.Repo{Owner: owner, Name: name}
+	for _, path := range []string{f.RepoPath(dst), f.WikiPath(dst)} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("repository %q already exists on disk", name)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName, name, desc string, opt RepoOptions) (*store.Repo, error) {
 	private := opt.Private
 	if actor == nil {
@@ -490,12 +529,17 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 	if ownerName == "" {
 		ownerName = actor.Name
 	}
+	f.renameMu.Lock()
+	defer f.renameMu.Unlock()
 	owner, err := f.Store.UserByName(ctx, ownerName)
 	if err != nil {
 		return nil, fmt.Errorf("owner %q: %w", ownerName, err)
 	}
 	if !f.Store.CanCreateIn(ctx, actor, owner) {
 		return nil, ErrForbidden
+	}
+	if err := f.unusedRepoPaths(owner.Name, name); err != nil {
+		return nil, err
 	}
 	r, err := f.Store.CreateRepo(ctx, owner.ID, name, desc, private, 0, "main")
 	if err != nil {
@@ -523,12 +567,17 @@ func (f *Forge) Fork(ctx context.Context, actor *store.User, src *store.Repo, ow
 	if ownerName == "" {
 		ownerName = actor.Name
 	}
+	f.renameMu.Lock()
+	defer f.renameMu.Unlock()
 	owner, err := f.Store.UserByName(ctx, ownerName)
 	if err != nil {
 		return nil, err
 	}
 	if !f.Store.CanCreateIn(ctx, actor, owner) {
 		return nil, ErrForbidden
+	}
+	if err := f.unusedRepoPaths(owner.Name, src.Name); err != nil {
+		return nil, err
 	}
 	r, err := f.Store.CreateRepo(ctx, owner.ID, src.Name, src.Description, src.Private, src.ID, src.DefaultBranch)
 	if err != nil {
@@ -555,7 +604,16 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
-	path, wiki := f.RepoPath(r), f.WikiPath(r)
+	f.renameMu.Lock()
+	defer f.renameMu.Unlock()
+	current, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if current.FullName() != r.FullName() || current.OwnerID != r.OwnerID {
+		return store.ErrNotFound
+	}
+	path, wiki := f.RepoPath(current), f.WikiPath(current)
 	jobs, err := f.Store.RepoJobIDs(ctx, r.ID)
 	if err != nil {
 		return err
@@ -567,8 +625,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
-	os.RemoveAll(wiki)
-	return os.RemoveAll(path)
+	return errors.Join(os.RemoveAll(wiki), os.RemoveAll(path))
 }
 
 func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
@@ -588,8 +645,8 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 	newPath, newWiki := f.RepoPath(&dst), f.WikiPath(&dst)
 	moveDir := old != newPath // case-only rename keeps the same lowercase directory
 	if moveDir {
-		if _, err := os.Stat(newPath); err == nil {
-			return fmt.Errorf("cannot rename: %s already exists on disk", newPath)
+		if err := f.unusedRepoPaths(dst.Owner, name); err != nil {
+			return err
 		}
 	}
 	if err := f.Store.RenameRepo(ctx, r.ID, name); err != nil {

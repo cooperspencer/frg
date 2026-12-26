@@ -23,9 +23,9 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/ulikunitz/xz v0.5.18
 	github.com/yuin/goldmark v1.8.8
-	golang.org/x/crypto v0.59.0
-	golang.org/x/image v0.39.0
-	golang.org/x/net v0.62.0
+	golang.org/x/crypto v0.60.0
+	golang.org/x/image v0.45.0
+	golang.org/x/net v0.64.0
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.38.0
 	rsc.io/qr v0.2.0

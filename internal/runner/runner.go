@@ -21,6 +21,7 @@ import (
 	stdpath "path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -174,8 +175,8 @@ func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, co
 
 // uploadArtifact sends one artifact. Uploads may be large: the job's own
 // timeout limits them, not the short one for other requests.
-func (r *Runner) uploadArtifact(ctx context.Context, jobID int64, name string, body io.Reader) error {
-	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?name=%s", jobID, urlQueryEscape(name))
+func (r *Runner) uploadArtifact(ctx context.Context, p *ci.JobPayload, name string, body io.Reader) error {
+	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?attempt=%d&name=%s", p.JobID, p.Attempt, urlQueryEscape(name))
 	_, err := r.doWith(&http.Client{Transport: r.http.Transport}, ctx, "POST", path, body, "application/octet-stream", nil)
 	return err
 }
@@ -241,12 +242,15 @@ func retry(ctx context.Context, fn func() (int, error)) error {
 
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 	var p ci.JobPayload
-	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true}, &p)
+	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true}, &p)
 	if err != nil {
 		return nil, err
 	}
 	if code == http.StatusNoContent {
 		return nil, nil
+	}
+	if p.Attempt < 1 {
+		return nil, errors.New("server does not support job attempts; upgrade the server")
 	}
 	return &p, nil
 }
@@ -258,6 +262,7 @@ func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 type logShipper struct {
 	r       *Runner
 	jobID   int64
+	attempt int
 	mu      sync.Mutex
 	buf     bytes.Buffer
 	flushMu sync.Mutex
@@ -331,8 +336,8 @@ func maskStreaming(data string, masks []string, final bool) (emit, keep string) 
 	return data[:len(data)-keepLen], data[len(data)-keepLen:]
 }
 
-func newLogShipper(r *Runner, jobID int64, secrets map[string]string) *logShipper {
-	l := &logShipper{r: r, jobID: jobID, mask: buildMaskPatterns(secrets), done: make(chan struct{})}
+func newLogShipper(r *Runner, p *ci.JobPayload, secrets map[string]string) *logShipper {
+	l := &logShipper{r: r, jobID: p.JobID, attempt: p.Attempt, mask: buildMaskPatterns(secrets), done: make(chan struct{})}
 	l.wg.Add(1)
 	go l.loop()
 	return l
@@ -405,7 +410,7 @@ func (l *logShipper) send() (int, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log", l.jobID), strings.NewReader(body), "text/plain", nil)
+	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log?attempt=%d", l.jobID, l.attempt), strings.NewReader(body), "text/plain", nil)
 	if err == nil {
 		l.unsent, l.lost = "", false
 	}
@@ -456,7 +461,7 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	for k, v := range p.Secrets {
 		masked[k] = v
 	}
-	out := newLogShipper(r, p.JobID, masked)
+	out := newLogShipper(r, p, masked)
 	timeout := p.Spec.Timeout
 	if timeout <= 0 {
 		timeout = time.Hour
@@ -480,7 +485,7 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 			case <-t.C:
 				var resp struct{ Cancel bool }
 				hctx, hc := context.WithTimeout(context.Background(), 10*time.Second)
-				_, err := r.postJSON(hctx, fmt.Sprintf("/api/v1/runner/jobs/%d/heartbeat", p.JobID), nil, &resp)
+				_, err := r.postJSON(hctx, fmt.Sprintf("/api/v1/runner/jobs/%d/heartbeat?attempt=%d", p.JobID, p.Attempt), nil, &resp)
 				hc()
 				if err != nil {
 					fails++
@@ -531,11 +536,19 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	defer context.AfterFunc(parent, func() { time.AfterFunc(30*time.Second, fc) })()
 	out.Close(fctx)
 	if err := retry(fctx, func() (int, error) {
-		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish", p.JobID), map[string]any{"status": status, "exit_code": exit}, nil)
+		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish?attempt=%d", p.JobID, p.Attempt), map[string]any{"status": status, "exit_code": exit}, nil)
 	}); err != nil {
 		log.Error().Err(err).Msg("report finish")
 	}
 	log.Info().Str("status", status).Int("exit", exit).Msg("job finished")
+}
+
+// socketForJob requires both operator configuration and an explicit request.
+func (r *Runner) socketForJob(spec ci.JobSpec) string {
+	if spec.Fork || !slices.Contains(spec.Labels, "docker-socket") {
+		return ""
+	}
+	return r.cfg.DockerSocket
 }
 
 // runJob prepares the workspace, runs every step and collects artifacts.
@@ -604,13 +617,11 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 			capDrop:   r.cfg.CapDrop,
 			capAdd:    r.cfg.CapAdd,
 		}
-		if r.cfg.DockerSocket != "" {
-			if p.Spec.Fork {
-				out.Printf("%s[frg] pull request from a fork: the Docker socket is not available%s\n", cDim, cReset)
-			} else {
-				d.socket = r.cfg.DockerSocket
-				out.Printf("%s[frg] the host's Docker daemon is available at /var/run/docker.sock%s\n", cDim, cReset)
-			}
+		d.socket = r.socketForJob(p.Spec)
+		if d.socket != "" {
+			out.Printf("%s[frg] the host's Docker daemon is available at /var/run/docker.sock%s\n", cDim, cReset)
+		} else if p.Spec.Fork && r.cfg.DockerSocket != "" {
+			out.Printf("%s[frg] pull request from a fork: the Docker socket is not available%s\n", cDim, cReset)
 		}
 		ex = d
 	}
@@ -842,7 +853,7 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 			defer wg.Done()
 			pw.CloseWithError(tarDir(pw, root, rel))
 		}()
-		err := r.uploadArtifact(ctx, p.JobID, name, pr)
+		err := r.uploadArtifact(ctx, p, name, pr)
 		pr.Close()
 		wg.Wait()
 		if err != nil {
@@ -866,7 +877,7 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
 		return true
 	}
-	if err := r.uploadArtifact(ctx, p.JobID, name, f); err != nil {
+	if err := r.uploadArtifact(ctx, p, name, f); err != nil {
 		fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
 		return false
 	}

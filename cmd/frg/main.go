@@ -54,10 +54,10 @@ func (serveCmd) Help() string {
   FRG_NAME, FRG_THEME, FRG_DATA_DIR, FRG_SSH_LISTEN, FRG_SSH_PUBLIC_ADDR,
   FRG_SSH_IDLE_TIMEOUT, FRG_HTTP_LISTEN, FRG_HTTP_PUBLIC_URL,
   FRG_TUI_ENABLED, FRG_WEB_ENABLED,
-  FRG_ALLOW_REGISTRATION, FRG_ANONYMOUS_READ, FRG_INITIAL_ADMIN_KEYS,
+  FRG_ALLOW_FIRST_ADMIN, FRG_ALLOW_REGISTRATION, FRG_ANONYMOUS_READ, FRG_INITIAL_ADMIN_KEYS,
   FRG_INITIAL_ADMIN_NAME,
   FRG_SECRET_KEY_FILE, FRG_SECRET_KEY, FRG_PACKAGES_ENABLED,
-  FRG_PACKAGES_MAX_BLOB_MB, FRG_CI_STALE_SECONDS, FRG_CI_MAX_ARTIFACT_MB,
+  FRG_PACKAGES_MAX_BLOB_MB, FRG_CI_RUNNER_REPOS, FRG_CI_STALE_SECONDS, FRG_CI_MAX_ARTIFACT_MB,
   FRG_CI_MAX_LOG_MB, FRG_MIRROR_ALLOW_LOOPBACK, FRG_MIRROR_ALLOW_PRIVATE,
   FRG_LFS_MAX_OBJECT_MB, FRG_LOG_FORMAT (pretty|json),
   FRG_LOG_LEVEL (debug|info|warn|error).
@@ -73,7 +73,7 @@ type runnerCmd struct {
 	Executor     string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
 	Docker       string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
 	Registry     string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket (e.g. /var/run/docker.sock) into jobs so they can build images; gives jobs root on this host."`
+	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires ci.runner_repos and gives jobs root on this host."`
 	Network      string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
 	Memory       string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
 	CPUs         string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
@@ -270,7 +270,7 @@ func (cmd *serveCmd) Run() error {
 	go func() { errc <- httpSrv.ListenAndServe() }()
 	log.Info().Str("version", version).Str("data", f.Cfg.DataDir).Str("ssh", f.Cfg.SSH.Listen).
 		Str("http", f.Cfg.HTTP.Listen).Str("connect", f.Cfg.SSHCommand()).Msg("frg started")
-	if n, _ := f.Store.CountUsers(ctx); n == 0 && f.Cfg.TUI.Enabled {
+	if n, _ := f.Store.CountUsers(ctx); n == 0 && f.Cfg.TUI.Enabled && f.Cfg.AllowFirstAdmin {
 		log.Warn().Msg("no users yet: the first SSH key to connect and register becomes the administrator")
 	} else if n == 0 {
 		log.Warn().Msg("no users yet: create the administrator with frg admin user create --admin NAME KEY")

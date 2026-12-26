@@ -17,9 +17,10 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-// Runner protocol (all requests carry `Authorization: Bearer <runner token>`):
+// Runner protocol 2. Authenticate with a runner bearer token and include
+// ?attempt=N on each job request, using the attempt from the claim response.
 //
-//	POST /api/v1/runner/claim              {labels, version} -> 200 JobPayload | 204 no work
+//	POST /api/v1/runner/claim              {protocol: 2, labels, version} -> 200 JobPayload | 204 no work
 //	POST /api/v1/runner/jobs/{id}/log      raw bytes appended to the job log
 //	POST /api/v1/runner/jobs/{id}/heartbeat -> {"cancel": bool}
 //	POST /api/v1/runner/jobs/{id}/finish   {status, exit_code}
@@ -53,12 +54,16 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
 	var req struct {
-		Labels  []string `json:"labels"`
-		Version string   `json:"version"`
-		Wait    bool     `json:"wait"`
+		Protocol int      `json:"protocol"`
+		Labels   []string `json:"labels"`
+		Version  string   `json:"version"`
+		Wait     bool     `json:"wait"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
+	}
+	if req.Protocol != ci.RunnerProtocol {
+		return errors.New("incompatible runner protocol; upgrade server and runner together")
 	}
 	labels := req.Labels
 	if labels == nil {
@@ -81,12 +86,12 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	poll := time.NewTicker(3 * time.Second)
 	defer poll.Stop()
 	for {
-		j, err := s.F.Store.ClaimJob(r.Context(), rn.ID, labels)
+		j, err := s.F.CI.Claim(r.Context(), rn.ID, labels, s.F.Cfg.CI.RunnerRepos[rn.Name])
 		if err == nil {
 			p, err := s.payload(r.Context(), j)
 			if err != nil {
 				s.F.Logs.Append(j.ID, []byte("[frg] failed to prepare job: "+err.Error()+"\n"))
-				s.F.CI.JobFinished(r.Context(), j.ID, store.StatusError, -1)
+				s.F.CI.JobFinished(r.Context(), j, store.StatusError, -1)
 				return err
 			}
 			s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[2m[frg] job picked up by runner %s at %s\x1b[0m\n", rn.Name, time.Now().Format(time.RFC3339))))
@@ -172,7 +177,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 	}
 	env["FORGE"] = "true"
 	return &ci.JobPayload{
-		JobID: j.ID, RunID: run.ID, RunNumber: run.Number, Repo: repo.FullName(),
+		Attempt: j.Attempt, JobID: j.ID, RunID: run.ID, RunNumber: run.Number, Repo: repo.FullName(),
 		CloneURL: s.F.Cfg.HTTPCloneURL(repo.FullName()), CloneUser: "frg-job", CloneToken: s.F.JobToken(j.ID, j.Attempt), LFS: repo.LFS,
 		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets, Env: env,
 	}, nil
@@ -191,7 +196,7 @@ func (s *Server) ownJob(r *http.Request, rn *store.Runner) (*store.Job, error) {
 	if j.RunnerID != rn.ID {
 		return nil, fmt.Errorf("job %d is not assigned to this runner", id)
 	}
-	if j.Status != store.StatusRunning {
+	if j.Status != store.StatusRunning || r.URL.Query().Get("attempt") != strconv.Itoa(j.Attempt) {
 		return j, errJobNotRunning
 	}
 	return j, nil
@@ -208,7 +213,7 @@ func (s *Server) appendLog(w http.ResponseWriter, r *http.Request, rn *store.Run
 	if err != nil {
 		return err
 	}
-	if err := s.F.Logs.Append(j.ID, b); err != nil {
+	if err := s.F.CI.PublishJobFile(r.Context(), j, func() error { return s.F.Logs.Append(j.ID, b) }); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -226,7 +231,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn *store.Run
 		return err
 	}
 	s.F.Store.RunnerSeen(r.Context(), rn.ID, rn.Version, nil)
-	cancel, err := s.F.Store.Heartbeat(r.Context(), j.ID)
+	cancel, err := s.F.Store.Heartbeat(r.Context(), j)
 	if err != nil {
 		return err
 	}
@@ -251,7 +256,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 	default:
 		return fmt.Errorf("invalid status %q", req.Status)
 	}
-	if err := s.F.CI.JobFinished(r.Context(), j.ID, req.Status, req.ExitCode); err != nil {
+	if err := s.F.CI.JobFinished(r.Context(), j, req.Status, req.ExitCode); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -267,34 +272,46 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, rn *stor
 	if name == "" || name == "." || name == ".." || name == "/" || strings.ContainsAny(name, "/\\") {
 		return fmt.Errorf("artifact name required")
 	}
-	dir := s.F.ArtifactDir(j.ID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	path := filepath.Join(dir, name)
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	// Stream outside the job directory. A retry can happen during a long
+	// upload and must never see a previous attempt's partial file.
+	f, err := os.CreateTemp(s.F.Cfg.Path("artifacts"), ".upload-*")
 	if err != nil {
-		if os.IsExist(err) {
-			return fmt.Errorf("artifact %q already exists", name)
-		}
 		return err
 	}
+	defer os.Remove(f.Name())
 	max := int64(s.F.Cfg.CI.MaxArtifactMB) << 20
 	n, err := io.Copy(f, io.LimitReader(r.Body, max+1))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		os.Remove(path)
 		return err
 	}
 	if n > max {
-		os.Remove(path)
 		return fmt.Errorf("artifact exceeds %d MB", s.F.Cfg.CI.MaxArtifactMB)
 	}
+	dir := s.F.ArtifactDir(j.ID)
+	path := filepath.Join(dir, name)
 	a := &store.Artifact{JobID: j.ID, Name: name, Size: n, Path: path}
-	if err := s.F.Store.AddArtifact(r.Context(), a); err != nil {
-		os.Remove(path)
+	err = s.F.CI.PublishJobFile(r.Context(), j, func() error {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("artifact %q already exists", name)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Rename(f.Name(), path); err != nil {
+			return err
+		}
+		if err := s.F.Store.AddArtifact(r.Context(), a); err != nil {
+			os.Remove(path)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
 	writeJSON(w, 201, map[string]int64{"id": a.ID})

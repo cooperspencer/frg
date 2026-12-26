@@ -61,22 +61,24 @@ The images are recorded with [vhs](https://github.com/charmbracelet/vhs) against
 ```sh
 go build -o frg ./cmd/frg        # needs Go ≥ 1.26 and git ≥ 2.38 on the server
 
-./frg serve                        # SSH :23231, HTTP :23232, data in ./data
-ssh -p 23231 localhost               # first key to connect registers and becomes admin
+FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
+# In another terminal
+ssh -p 23231 localhost
 ```
 
-Or bootstrap the admin non-interactively:
+The server listens on SSH port 23231 and HTTP port 23232 and stores data in `./data`.
+On first start it creates `admin` with the public key above. Alternatively, provision the
+account locally before starting the server.
 
 ```sh
-FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
-# or, against the data dir directly:
-./frg admin user create --admin alice "$(cat ~/.ssh/id_ed25519.pub)"
+./frg admin user create --admin admin "$(cat ~/.ssh/id_ed25519.pub)"
+./frg serve
 ```
 
 Push an existing project (pushing to a repo that doesn't exist creates it, private by default):
 
 ```sh
-git remote add frg ssh://localhost:23231/alice/myproject.git
+git remote add frg ssh://localhost:23231/admin/myproject.git
 git push frg main
 ```
 
@@ -245,7 +247,7 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   at `runner create` or later with `ssh host runner labels NAME gpu,big` (`--add gpu`, `--rm big`,
   `--clear`; without changes it shows both sets), Home › Runners › `L`, or
   `PATCH /api/v1/runners/{name}`. Server-side labels take effect on the runner's next poll, no
-  restart needed. Jobs without `runs-on` go to any runner.
+  restart needed. Jobs without `runs-on` go to any eligible runner.
 - **Executors**: `--executor docker` (default) runs each job in a container, using Docker or Podman
   (detected automatically; force one with `--docker podman`). Job containers use Docker's default
   Linux capabilities (with `no-new-privileges`) so package managers (`apt-get`, `apk`, `dnf`, …)
@@ -257,6 +259,30 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 - Use `https://` for `--server` when the runner is outside a trusted network: the runner token,
   clone tokens and secrets travel over this connection.
 - To run it as a service, see [`deploy/frg-runner.service`](deploy/frg-runner.service).
+
+### Runner access and upgrades
+
+Set `ci.runner_repos` **on the server** to restrict a runner to specific repositories.
+Every shell runner and every runner with a Docker socket needs an entry. Other container
+runners can serve any repository unless listed. Use the runner name from `runner create`.
+
+```yaml
+ci:
+  runner_repos:
+    builder-1: [acme/api, acme/web]
+    release: [acme/api]
+```
+
+The equivalent environment variable is
+`FRG_CI_RUNNER_REPOS='{"builder-1":["acme/api","acme/web"],"release":["acme/api"]}'`.
+The variable replaces the whole map. Repository names are matched case-insensitively.
+Update the list before renaming or reusing a runner or repository name. Only list repositories
+whose writers you trust. Approved fork PRs still run on eligible shell runners.
+
+**Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
+configure their repository lists, upgrade the server, then start the updated runners. Older
+runners cannot claim jobs. Each job update now includes its attempt number so delayed updates
+from an earlier run are discarded.
 
 ## Pipelines
 
@@ -334,9 +360,9 @@ Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGE
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
 **Building images.** Jobs normally have no Docker. Start a runner with
-`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) to mount the host's Docker
-into its jobs; it gets the label `docker-socket`, so such jobs say `runs-on: docker-socket` and use
-e.g. `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
+`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and configure its
+`ci.runner_repos` entry. Only jobs explicitly requesting `runs-on: docker-socket` on this
+runner get the host socket. They can use `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
 machine — only enable it on runners for code you trust. Jobs from fork pull requests never get it.
 
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
@@ -730,6 +756,8 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_SSH_PUBLIC_ADDR`, `FRG_HTTP_PUBLIC_URL` | `ssh.public_addr`, `http.public_url` — what users see in clone URLs |
 | `FRG_SSH_IDLE_TIMEOUT` | `ssh.idle_timeout` (seconds) |
 | `FRG_ALLOW_REGISTRATION`, `FRG_ANONYMOUS_READ` | `allow_registration`, `anonymous_read` |
+| `FRG_ALLOW_FIRST_ADMIN` | `allow_first_admin` (default `false`) enables first-admin signup over SSH |
+| `FRG_CI_RUNNER_REPOS` | `ci.runner_repos` (JSON map for the environment variable) |
 | `FRG_INITIAL_ADMIN_KEYS`, `FRG_INITIAL_ADMIN_NAME` | `initial_admin_keys` (one key per line), `initial_admin_name` |
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
 | `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
@@ -767,9 +795,11 @@ allow_registration: false  # the default
 ```
 
 The SSH server then refuses unregistered keys at login ("Permission denied (publickey)"), and HTTP
-(git, API, registry, packages) requires a token for everything. A fresh install with no users still
-accepts the first key so the admin can register; or create the admin up front with
-`FRG_INITIAL_ADMIN_KEYS` / `frg admin user create`. Add people with `ssh host user create`.
+(git, API, registry, packages) requires a token for everything. Provision the first admin with
+`FRG_INITIAL_ADMIN_KEYS` or `frg admin user create --admin`. Add people with `ssh host user create`.
+Enabling regular registration alone never permits initial admin signup. For isolated setup only,
+`FRG_ALLOW_FIRST_ADMIN=true` lets the first person to register through the SSH TUI become admin.
+Disable it after setup.
 
 **Renaming.** Users can rename themselves (`ssh host user rename NEW`, Account tab → `R`, or
 `PATCH /api/v1/users/{name}`); site admins can rename anyone and org owners their org. Repositories,
@@ -823,6 +853,12 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
   under `volumes: frg-data:` in `deploy/docker-compose.yml`.
 
 ## Security notes
+
+- The data directory must support executable Git hooks. If the branch protection hook is
+  unavailable, `/healthz` returns HTTP 503 and pushes to repositories with protection rules
+  are refused. Restore hook execution and restart the server.
+- If repository cleanup fails, inspect the leftover repository and wiki directories under
+  `data/repos` before reusing the name. Creation, forks and renames refuse existing paths.
 
 - Terminate TLS for the HTTP port with a reverse proxy (Caddy, nginx) in production; tokens travel in headers.
 - CI secrets are encrypted in the database. The key comes from `FRG_SECRET_KEY`, else

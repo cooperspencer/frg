@@ -22,6 +22,9 @@ jobs:
       - name: Vet, formatting and staticcheck
         run: make lint
 
+      - name: Check Go advisories
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
   test:
     runs-on: ubuntu-latest
     steps:

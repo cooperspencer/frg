@@ -104,6 +104,9 @@ func (s *Store) UnreferencedLFSObjects(ctx context.Context) ([]string, error) {
 		out = append(out, oid)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	for _, oid := range out {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM lfs_objects WHERE oid=?`, oid); err != nil {
 			return nil, err

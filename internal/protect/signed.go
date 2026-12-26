@@ -128,44 +128,54 @@ func loadKeyringFromDB(dbPath string) (*sigverify.Keyring, error) {
 	defer db.Close()
 
 	var gpgRecs []sigverify.GPGKeyRecord
-	if rows, err := db.Query(`SELECT k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.public_key,k.expires_at
-		FROM gpg_keys k JOIN users u ON u.id=k.user_id`); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r sigverify.GPGKeyRecord
-			var subIDs, emails string
-			var exp int64
-			if err := rows.Scan(&r.UserID, &r.Username, &r.UserEmail, &r.KeyID, &r.Fingerprint, &subIDs, &emails, &r.PublicKey, &exp); err != nil {
-				return nil, err
-			}
-			for _, s := range strings.Split(subIDs, ",") {
-				if s = strings.TrimSpace(s); s != "" {
-					r.SubkeyIDs = append(r.SubkeyIDs, s)
-				}
-			}
-			for _, e := range strings.Split(emails, ",") {
-				if e = strings.TrimSpace(e); e != "" {
-					r.Emails = append(r.Emails, e)
-				}
-			}
-			if exp > 0 {
-				r.ExpiresAt = time.Unix(exp, 0)
-			}
-			gpgRecs = append(gpgRecs, r)
+	rows, err := db.Query(`SELECT k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.public_key,k.expires_at
+		FROM gpg_keys k JOIN users u ON u.id=k.user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r sigverify.GPGKeyRecord
+		var subIDs, emails string
+		var exp int64
+		if err := rows.Scan(&r.UserID, &r.Username, &r.UserEmail, &r.KeyID, &r.Fingerprint, &subIDs, &emails, &r.PublicKey, &exp); err != nil {
+			return nil, err
 		}
+		for _, s := range strings.Split(subIDs, ",") {
+			if s = strings.TrimSpace(s); s != "" {
+				r.SubkeyIDs = append(r.SubkeyIDs, s)
+			}
+		}
+		for _, e := range strings.Split(emails, ",") {
+			if e = strings.TrimSpace(e); e != "" {
+				r.Emails = append(r.Emails, e)
+			}
+		}
+		if exp > 0 {
+			r.ExpiresAt = time.Unix(exp, 0)
+		}
+		gpgRecs = append(gpgRecs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	var sshRecs []sigverify.SSHKeyRecord
-	if rows, err := db.Query(`SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
-		FROM ssh_keys k JOIN users u ON u.id=k.user_id`); err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var r sigverify.SSHKeyRecord
-			if err := rows.Scan(&r.UserID, &r.Username, &r.UserEmail, &r.Fingerprint, &r.PublicKey); err != nil {
-				return nil, err
-			}
-			sshRecs = append(sshRecs, r)
+	rows, err = db.Query(`SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
+		FROM ssh_keys k JOIN users u ON u.id=k.user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r sigverify.SSHKeyRecord
+		if err := rows.Scan(&r.UserID, &r.Username, &r.UserEmail, &r.Fingerprint, &r.PublicKey); err != nil {
+			return nil, err
 		}
+		sshRecs = append(sshRecs, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 
 	return sigverify.NewKeyring(gpgRecs, sshRecs), nil

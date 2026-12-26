@@ -60,7 +60,7 @@ func New(f *forge.Forge) (*Server, error) {
 // allowKey decides at authentication time. Registered keys are always
 // accepted. Unknown keys get in only when they have something to do: browse
 // public content (anonymous_read), sign up (allow_registration), or create
-// the first account of a fresh install. The last two happen in the TUI, so
+// the first account when allow_first_admin is enabled. The last two happen in the TUI, so
 // they need it enabled. Otherwise the client sees a normal "Permission
 // denied (publickey)" and tries its next key.
 func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
@@ -71,10 +71,7 @@ func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
 		return true
 	}
 	if s.F.Cfg.TUI.Enabled {
-		if s.F.Cfg.AllowRegistration {
-			return true
-		}
-		if n, err := s.F.Store.CountUsers(ctx); err == nil && n == 0 {
+		if n, err := s.F.Store.CountUsers(ctx); err == nil && s.F.CanRegister(n) {
 			return true
 		}
 	}
@@ -169,8 +166,7 @@ func (s *Server) tui(sess ssh.Session, u *store.User) {
 	ctx := &tui.Ctx{F: s.F, User: u, PubKey: sess.PublicKey(), St: tui.NewStyles(prof, dark), Ctx: sess.Context()}
 	var first tui.Page
 	if u == nil && sess.PublicKey() != nil {
-		n, _ := s.F.Store.CountUsers(sess.Context())
-		if n == 0 || s.F.Cfg.AllowRegistration {
+		if n, err := s.F.Store.CountUsers(sess.Context()); err == nil && s.F.CanRegister(n) {
 			first = tui.NewRegisterPage(ctx, n == 0)
 		}
 	}

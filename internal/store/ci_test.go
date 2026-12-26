@@ -60,3 +60,77 @@ func TestClaimJobNoStarvationPast100(t *testing.T) {
 		t.Errorf("claimed = %q, want linux-job", claimed.Key)
 	}
 }
+
+func TestRestrictedClaimsAndStaleUpdates(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(filepath.Join(t.TempDir(), "frg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, err := st.CreateUser(ctx, "alice", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateRunner(ctx, "runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := st.RunnerByToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var run *Run
+	for _, name := range []string{"other", "app"} {
+		repo, err := st.CreateRepo(ctx, u.ID, name, "", false, 0, "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err = st.CreateRun(ctx, &Run{RepoID: repo.ID, Pipeline: "test", Trigger: "push"}, u.ID, []NewJob{{Key: "build", Spec: "{}"}, {Key: "test", Spec: "{}", Needs: []string{"build"}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, label := range []string{"shell", "docker-socket"} {
+		if _, err := st.ClaimJob(ctx, rn.ID, []string{label}); err == nil {
+			t.Fatal("unrestricted privileged claim", label)
+		}
+	}
+	claim := func() *Job {
+		j, err := st.ClaimJobForRepos(ctx, rn.ID, []string{"docker-socket"}, []string{"Alice/App"})
+		if err != nil || j.RunID != run.ID {
+			t.Fatalf("wrong assignment %v %v", j, err)
+		}
+		return j
+	}
+	old := claim()
+	jobs, err := st.Jobs(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CancelRun(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.UnblockJob(ctx, jobs[1], StatusQueued); err != nil || ok {
+		t.Fatalf("unblocked cancelled job %v %v", ok, err)
+	}
+	if err := st.FinishJob(ctx, old, StatusSuccess, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := st.JobByID(ctx, old.ID); err != nil || j.Status != StatusCancelled {
+		t.Fatalf("lost cancellation %v %v", j, err)
+	}
+	if err := st.ResetJobsForRetry(ctx, run.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	current := claim()
+	if _, err := st.Heartbeat(ctx, old); err != ErrNotFound {
+		t.Fatalf("stale heartbeat: %v", err)
+	}
+	if err := st.FinishJob(ctx, old, StatusFailure, 1, false); err != ErrNotFound {
+		t.Fatalf("stale finish: %v", err)
+	}
+	if err := st.FinishJob(ctx, current, StatusSuccess, 0, false); err != nil {
+		t.Fatal(err)
+	}
+}

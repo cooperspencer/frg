@@ -582,26 +582,44 @@ func (s *Store) JobByID(ctx context.Context, id int64) (*Job, error) {
 // ClaimJob atomically assigns the oldest queued job whose label requirements
 // are a subset of the runner's labels.
 func (s *Store) ClaimJob(ctx context.Context, runnerID int64, runnerLabels []string) (*Job, error) {
+	return s.ClaimJobForRepos(ctx, runnerID, runnerLabels, nil)
+}
+
+// ClaimJobForRepos applies the server's runner policy before assigning work.
+// A nil list leaves ordinary container runners unrestricted.
+func (s *Store) ClaimJobForRepos(ctx context.Context, runnerID int64, runnerLabels, repos []string) (*Job, error) {
 	have := map[string]bool{}
 	for _, l := range runnerLabels {
 		have[l] = true
+	}
+	if (have["docker-socket"] || have["shell"]) && len(repos) == 0 {
+		return nil, errors.New("shell and docker-socket runners require a ci.runner_repos allowlist")
+	}
+	allowed := map[string]bool{}
+	for _, repo := range repos {
+		allowed[strings.ToLower(repo)] = true
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id, labels FROM jobs WHERE status='queued' ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.labels,u.name || '/' || r.name
+ FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
+ WHERE j.status='queued' ORDER BY j.id`)
 	if err != nil {
 		return nil, err
 	}
 	var pick int64
 	for rows.Next() && pick == 0 {
 		var id int64
-		var labels string
-		if err := rows.Scan(&id, &labels); err != nil {
+		var labels, repo string
+		if err := rows.Scan(&id, &labels, &repo); err != nil {
 			rows.Close()
 			return nil, err
+		}
+		if repos != nil && !allowed[strings.ToLower(repo)] {
+			continue
 		}
 		ok := true
 		for _, l := range splitList(labels) {
@@ -623,9 +641,15 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID int64, runnerLabels []str
 		return nil, ErrNotFound
 	}
 	t := now()
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND status='queued'`,
-		runnerID, t, t, pick); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND status='queued'
+ AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1)`, runnerID, t, t, pick, runnerID)
+	if err != nil {
 		return nil, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, err
+	} else if n != 1 {
+		return nil, ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='running', started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END
 		WHERE id=(SELECT run_id FROM jobs WHERE id=?) AND status IN ('pending','running')`, t, pick); err != nil {
@@ -638,17 +662,40 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID int64, runnerLabels []str
 }
 
 // Heartbeat records liveness and reports whether cancellation was requested.
-func (s *Store) Heartbeat(ctx context.Context, jobID int64) (cancel bool, err error) {
-	if _, err := s.db.ExecContext(ctx, `UPDATE jobs SET heartbeat=? WHERE id=?`, now(), jobID); err != nil {
-		return false, err
-	}
-	err = s.db.QueryRowContext(ctx, `SELECT cancel_req FROM jobs WHERE id=?`, jobID).Scan(&cancel)
+func (s *Store) Heartbeat(ctx context.Context, j *Job) (bool, error) {
+	var cancel bool
+	err := s.db.QueryRowContext(ctx, `UPDATE jobs SET heartbeat=? WHERE id=? AND runner_id=? AND attempt=? AND status='running' RETURNING cancel_req`, now(), j.ID, j.RunnerID, j.Attempt).Scan(&cancel)
 	return cancel, notFound(err)
 }
 
-func (s *Store) FinishJob(ctx context.Context, jobID int64, status string, exitCode int) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=?, exit_code=?, finished_at=? WHERE id=? AND status='running'`, status, exitCode, now(), jobID)
+// FinishJob only accepts results for the current assignment. Reaping also
+// requires that the heartbeat hasn't moved since the stale-job query.
+func (s *Store) FinishJob(ctx context.Context, j *Job, status string, exitCode int, stale bool) error {
+	q := `UPDATE jobs SET status=CASE WHEN cancel_req THEN 'cancelled' ELSE ? END, exit_code=?,finished_at=? WHERE id=? AND coalesce(runner_id,0)=? AND attempt=? AND status='running'`
+	args := []any{status, exitCode, now(), j.ID, j.RunnerID, j.Attempt}
+	if stale {
+		q += " AND heartbeat=?"
+		args = append(args, j.Heartbeat.Unix())
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n != 1 {
+		return ErrNotFound
+	}
 	return err
+}
+
+// UnblockJob never requeues a cancelled, already claimed or retried job.
+func (s *Store) UnblockJob(ctx context.Context, j *Job, next string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=? WHERE id=? AND attempt=? AND status='blocked'`, next, j.ID, j.Attempt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 func (s *Store) SetJobStatus(ctx context.Context, jobID int64, status string) error {

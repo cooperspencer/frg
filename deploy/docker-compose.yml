@@ -29,6 +29,8 @@ services:
       FRG_HTTP_PUBLIC_URL: ${FRG_HTTP_PUBLIC_URL:-http://localhost:23232}
       FRG_INITIAL_ADMIN_KEYS: ${FRG_INITIAL_ADMIN_KEYS:-}
       FRG_ANONYMOUS_READ: ${FRG_ANONYMOUS_READ:-false}
+      FRG_ALLOW_FIRST_ADMIN: ${FRG_ALLOW_FIRST_ADMIN:-false}
+      FRG_CI_RUNNER_REPOS: ${FRG_CI_RUNNER_REPOS:-}
       FRG_ALLOW_REGISTRATION: ${FRG_ALLOW_REGISTRATION:-false}
       FRG_TUI_ENABLED: ${FRG_TUI_ENABLED:-true}
       FRG_WEB_ENABLED: ${FRG_WEB_ENABLED:-false}
@@ -69,7 +71,7 @@ services:
       # artifacts, FRG_REGISTRY=frg:23232) by its service name.
       FRG_RUNNER_NETWORK: frg-ci
       # Set to /var/run/docker.sock to let jobs build images with the host's
-      # Docker (label docker-socket). That gives jobs root on the host.
+      # Docker (label docker-socket). Requires FRG_CI_RUNNER_REPOS above.
       FRG_RUNNER_DOCKER_SOCKET: ${FRG_RUNNER_DOCKER_SOCKET:-}
       # Optional Linux capabilities to drop/add on job containers (empty =
       # Docker defaults, so apt/apk/dnf work; set CAP_DROP=ALL to lock down).

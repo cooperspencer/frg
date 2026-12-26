@@ -43,6 +43,7 @@ export FRG_DATA_DIR="$DEMO/data" FRG_NAME="frg"
 export FRG_SSH_LISTEN=":$SSH_PORT" FRG_SSH_PUBLIC_ADDR="git.acme.dev:$SSH_PORT"
 export FRG_HTTP_LISTEN=":$HTTP_PORT" FRG_HTTP_PUBLIC_URL="http://localhost:$HTTP_PORT"
 export FRG_INITIAL_ADMIN_NAME=alice FRG_INITIAL_ADMIN_KEYS="$(cat "$DEMO/alice.pub")"
+export FRG_CI_RUNNER_REPOS='{"demo-runner":["acme/api","acme/web","acme/infra","alice/dotfiles","bob/notes"]}'
 export FRG_ALLOW_REGISTRATION=false FRG_LOG_FORMAT=json
 "$FRG" serve >"$DEMO/server.log" 2>&1 &
 PIDS+=($!)

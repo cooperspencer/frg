@@ -28,6 +28,20 @@ type Push struct {
 	before map[string]string // only when hooks can't run here
 }
 
+// HooksReady also checks for a missing or disabled hook after startup.
+func (f *Forge) HooksReady() bool {
+	if !f.hooksOK {
+		return false
+	}
+	path := f.Cfg.Path("hooks", "pre-receive")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return false
+	}
+	_, err = exec.LookPath(path)
+	return err == nil
+}
+
 // BeginPush prepares a push by actor to g: r's repository or, with wiki, its
 // wiki. The caller runs git with Config and Env, then calls Updates.
 func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, g *gitx.Repo, wiki bool) (*Push, error) {

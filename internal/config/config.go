@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +56,8 @@ type Config struct {
 
 	// AllowRegistration lets unknown SSH keys create an account from the TUI.
 	AllowRegistration bool `yaml:"allow_registration"`
+	// AllowFirstAdmin explicitly enables initial administrator signup over SSH.
+	AllowFirstAdmin bool `yaml:"allow_first_admin"`
 	// AnonymousRead allows unauthenticated access to public repositories and
 	// packages. When false (and registration is off), unknown SSH keys are
 	// refused at login and every HTTP request needs a token.
@@ -89,6 +92,8 @@ type Config struct {
 	} `yaml:"packages"`
 
 	CI struct {
+		// RunnerRepos restricts named runners to exact owner/repo entries.
+		RunnerRepos map[string][]string `yaml:"runner_repos"`
 		// StaleSeconds: running jobs without heartbeat for this long are failed.
 		StaleSeconds int `yaml:"stale_seconds"`
 		// MaxArtifactMB caps a single artifact upload.
@@ -188,12 +193,31 @@ func Load(path string) (*Config, error) {
 		}
 	}
 	envBool("FRG_ALLOW_REGISTRATION", &c.AllowRegistration)
+	envBool("FRG_ALLOW_FIRST_ADMIN", &c.AllowFirstAdmin)
 	envBool("FRG_ANONYMOUS_READ", &c.AnonymousRead)
 	envBool("FRG_TUI_ENABLED", &c.TUI.Enabled)
 	envBool("FRG_WEB_ENABLED", &c.Web.Enabled)
 	envBool("FRG_PACKAGES_ENABLED", &c.Packages.Enabled)
 	envInt("FRG_PACKAGES_MAX_BLOB_MB", &c.Packages.MaxBlobMB)
 	envInt("FRG_SSH_IDLE_TIMEOUT", &c.SSH.IdleTimeout)
+	if v := os.Getenv("FRG_CI_RUNNER_REPOS"); v != "" {
+		var repos map[string][]string
+		if err := json.Unmarshal([]byte(v), &repos); err != nil || repos == nil {
+			return nil, errors.New("FRG_CI_RUNNER_REPOS must be a JSON object mapping runner names to repository lists")
+		}
+		c.CI.RunnerRepos = repos
+	}
+	for runner, repos := range c.CI.RunnerRepos {
+		if runner == "" || len(repos) == 0 {
+			return nil, errors.New("ci.runner_repos requires a runner name and at least one repository")
+		}
+		for _, repo := range repos {
+			owner, name, ok := strings.Cut(repo, "/")
+			if !ok || owner == "" || name == "" || strings.ContainsAny(repo, "*? \t\n") || strings.Contains(name, "/") {
+				return nil, fmt.Errorf("ci.runner_repos: expected owner/name, got %q", repo)
+			}
+		}
+	}
 	envInt("FRG_CI_STALE_SECONDS", &c.CI.StaleSeconds)
 	envInt("FRG_CI_MAX_ARTIFACT_MB", &c.CI.MaxArtifactMB)
 	envInt("FRG_CI_MAX_LOG_MB", &c.CI.MaxLogMB)
@@ -279,7 +303,9 @@ tui:
   enabled: true          # the terminal UI over SSH; false leaves git and the SSH commands
 web:
   enabled: false         # web UI on the HTTP port; sign in with ssh host web-login
-# Let unknown SSH keys create an account from the TUI.
+# Only enable first-admin signup on an isolated network.
+allow_first_admin: false
+# Let unknown SSH keys create regular accounts after provisioning.
 allow_registration: false
 # Let clients without a registered key / token read public repositories and
 # packages. With false (and registration off) the SSH server refuses unknown
@@ -299,6 +325,9 @@ log:
   format: pretty         # pretty (human-readable) or json (one object per line)
   level: info            # debug, info, warn or error
 ci:
+  # Required for shell and Docker socket runners. Use exact runner names.
+  # runner_repos:
+  #   builder-1: [acme/api, acme/web]
   stale_seconds: 90
   max_artifact_mb: 256
   max_log_mb: 16         # maximum total log size per job (0 = no limit)

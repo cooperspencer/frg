@@ -52,10 +52,19 @@ func (f *Forge) HasWiki(r *store.Repo) bool {
 
 // EnsureWiki creates the wiki repository if it doesn't exist yet.
 func (f *Forge) EnsureWiki(ctx context.Context, r *store.Repo) error {
+	f.renameMu.Lock()
+	defer f.renameMu.Unlock()
+	current, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if current.FullName() != r.FullName() || current.OwnerID != r.OwnerID {
+		return store.ErrNotFound
+	}
 	if f.wikiExists(r) {
 		return nil
 	}
-	_, err := gitx.Init(ctx, f.WikiPath(r), WikiBranch)
+	_, err = gitx.Init(ctx, f.WikiPath(r), WikiBranch)
 	return err
 }
 

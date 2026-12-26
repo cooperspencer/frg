@@ -106,3 +106,9 @@ func TestRunHook(t *testing.T) {
 		t.Errorf("script quoting: %s", s)
 	}
 }
+
+func TestKeyringQueryError(t *testing.T) {
+	if _, err := loadKeyringFromDB(t.TempDir() + "/empty.db"); err == nil {
+		t.Fatal("accepted database without key tables")
+	}
+}

@@ -87,6 +87,9 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 	if err != nil || len(rules) == 0 {
 		return nil, nil, err
 	}
+	if !f.HooksReady() {
+		return nil, nil, errors.New("push refused: branch protection hook unavailable")
+	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
 	env = protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
 	for _, rule := range rules {

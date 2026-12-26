@@ -2,7 +2,7 @@ package forge
 
 import (
 	"context"
-	"errors"
+
 	"fmt"
 
 	"github.com/cooperspencer/frg/internal/gitx"
@@ -95,56 +95,15 @@ func (f *Forge) RemoveOrgMember(ctx context.Context, actor, org *store.User, use
 	return f.Store.RemoveOrgMember(ctx, org.ID, userID)
 }
 
-// lastFullKey reports whether id is u's only key that can sign in.
-func (f *Forge) lastFullKey(ctx context.Context, u *store.User, id int64) (bool, error) {
-	ks, err := f.Store.SSHKeys(ctx, u.ID)
-	if err != nil {
-		return false, err
-	}
-	is, others := false, 0
-	for _, k := range ks {
-		switch {
-		case !k.AllowsTUI():
-		case k.ID == id:
-			is = true
-		default:
-			others++
-		}
-	}
-	return is && others == 0, nil
-}
-
-// SetKeyAccess changes what one of u's SSH keys may be used for. The last key
-// with full access can't be restricted: it would lock u out.
+// SetKeyAccess and DeleteKey protect the last login key in the same transaction as the change.
 func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, access string) error {
 	access, err := store.NormalizeKeyAccess(access)
 	if err != nil {
 		return err
 	}
-	if access != store.KeyAccessFull {
-		if last, err := f.lastFullKey(ctx, u, id); err != nil {
-			return err
-		} else if last {
-			return errors.New("refusing to restrict your last full-access key")
-		}
-	}
-	return f.Store.SetSSHKeyAccess(ctx, u.ID, id, access)
+	return f.Store.ChangeOwnKey(ctx, u.ID, id, access)
 }
 
-// DeleteKey removes one of u's SSH keys, but not the last one, nor the last
-// one with full access.
 func (f *Forge) DeleteKey(ctx context.Context, u *store.User, id int64) error {
-	ks, err := f.Store.SSHKeys(ctx, u.ID)
-	if err != nil {
-		return err
-	}
-	if len(ks) == 1 && ks[0].ID == id {
-		return errors.New("refusing to remove your last key")
-	}
-	if last, err := f.lastFullKey(ctx, u, id); err != nil {
-		return err
-	} else if last {
-		return errors.New("refusing to remove your last full-access key")
-	}
-	return f.Store.DeleteSSHKey(ctx, u.ID, id)
+	return f.Store.ChangeOwnKey(ctx, u.ID, id, "")
 }

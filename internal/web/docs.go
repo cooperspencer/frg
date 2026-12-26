@@ -211,13 +211,14 @@ Packages named like one of the owner's repositories use its permissions;
 others are private to the owner.
 
 ## Runner protocol
-Runners authenticate with their own token (Bearer fgr_...).
+Runners authenticate with their own token (Bearer fgr_...). Send protocol 2 on
+claims. Include the returned attempt number on each job request.
 
-    POST /api/v1/runner/claim                 {labels, version, wait} -> 200 job | 204
-    POST /api/v1/runner/jobs/{id}/log         raw bytes
-    POST /api/v1/runner/jobs/{id}/heartbeat   -> {cancel}
-    POST /api/v1/runner/jobs/{id}/finish      {status, exit_code}
-    POST /api/v1/runner/jobs/{id}/artifacts?name=
+    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait} -> 200 job | 204
+    POST /api/v1/runner/jobs/{id}/log?attempt=N         raw bytes
+    POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
+    POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}
+    POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
 
 ## Git
     git clone http(s)://<host>/<owner>/<repo>.git

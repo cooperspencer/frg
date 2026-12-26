@@ -696,8 +696,12 @@ func matrixCells(m map[string][]string) []map[string]string {
 	return cells
 }
 
+// RunnerProtocol 2 requires the attempt number on all job updates.
+const RunnerProtocol = 2
+
 // JobPayload is what the server hands to a runner when it claims a job.
 type JobPayload struct {
+	Attempt    int               `json:"attempt"`
 	JobID      int64             `json:"job_id"`
 	RunID      int64             `json:"run_id"`
 	RunNumber  int64             `json:"run_number"`
