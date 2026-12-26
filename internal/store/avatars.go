@@ -44,29 +44,3 @@ func (s *Store) AvatarVersion(ctx context.Context, name string) string {
 	s.db.QueryRowContext(ctx, `SELECT a.version FROM avatars a JOIN users u ON u.id=a.user_id WHERE u.name=?`, name).Scan(&v)
 	return v
 }
-
-// AvatarByEmail finds the picture for a commit's author: whose it is, and
-// its version. Addresses are not verified, so one that several accounts
-// claim belongs to none of them.
-func (s *Store) AvatarByEmail(ctx context.Context, email string) (name, version string) {
-	if email == "" {
-		return "", ""
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT u.name, COALESCE(a.version, '') FROM users u LEFT JOIN avatars a ON a.user_id=u.id
-		WHERE u.is_org=0 AND lower(u.email)=lower(?) LIMIT 2`, email)
-	if err != nil {
-		return "", ""
-	}
-	defer rows.Close()
-	n := 0
-	for rows.Next() {
-		if rows.Scan(&name, &version) != nil {
-			return "", ""
-		}
-		n++
-	}
-	if n != 1 || rows.Err() != nil || version == "" {
-		return "", ""
-	}
-	return name, version
-}

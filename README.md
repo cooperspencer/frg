@@ -141,8 +141,9 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   requests (conversation, commits, files with review comments, checks), the board, pipelines with
   live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
 - Profile pictures for users and organizations, under *Settings*. The server cuts them to 256 × 256 and removes
-  photo metadata such as the location; nothing is fetched from Gravatar. Commits show the picture of the account
-  with the author's email address, if exactly one account has it.
+  photo metadata such as the location; nothing is fetched from Gravatar.
+- Commits show the account of their author, here and in the TUI: whose verified signature it is, or who has
+  the author's email address in their profile (if exactly one account does). Otherwise, the name in the commit.
 - Your contribution graph of the last year on the start page, and everyone's on their profile.
 - The same themes as the TUI, picked at the bottom of the page and remembered in a cookie. `default` follows
   the browser's light or dark mode; `theme:` in the config sets the default.

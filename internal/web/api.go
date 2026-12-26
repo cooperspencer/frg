@@ -634,6 +634,7 @@ type commitDTO struct {
 	Parents      []string                `json:"parents"`
 	Author       string                  `json:"author"`
 	Email        string                  `json:"email"`
+	Account      string                  `json:"account,omitempty"` // the author's account here
 	Date         time.Time               `json:"date"`
 	Subject      string                  `json:"subject"`
 	Body         string                  `json:"body"`
@@ -642,7 +643,7 @@ type commitDTO struct {
 }
 
 func toCommit(c *gitx.Commit) commitDTO {
-	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.When, c.Subject, c.Body, c.ChangeID, c.Verification}
+	return commitDTO{c.SHA, c.Parents, c.Author, c.AuthorEmail, c.Account, c.When, c.Subject, c.Body, c.ChangeID, c.Verification}
 }
 
 func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.User) error {

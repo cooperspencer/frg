@@ -123,7 +123,7 @@ func (x *wikiLogCmd) Run(c *CLI) error {
 	}
 	w := c.table()
 	for _, cm := range cs {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", cm.Short(), ts(cm.When), cm.Author, cm.Subject)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", cm.Short(), ts(cm.When), cm.Who(), cm.Subject)
 	}
 	return w.Flush()
 }

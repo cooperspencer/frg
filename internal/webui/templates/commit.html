@@ -2,7 +2,7 @@
 <section class="card pad ch">
   <h1>{{.Commit.Subject}}</h1>
   {{with .Commit.Body}}<pre class="body">{{.}}</pre>{{end}}
-  <p class="meta">{{template "author" .Commit}}<b>{{.Commit.Author}}</b> {{template "time" .Commit.When}} {{template "verified" .Commit}}
+  <p class="meta">{{template "author" .Commit}}{{with .Commit.Account}}<a href="{{path (printf "/%s" .)}}"><b>{{.}}</b></a>{{if ne . $.Commit.Author}} ({{$.Commit.Author}}){{end}}{{else}}<b>{{.Commit.Author}}</b>{{end}} {{template "time" .Commit.When}} {{template "verified" .Commit}}
     {{range .Runs}}<a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a>{{end}}</p>
   <p class="meta">commit <code>{{.Commit.SHA}}</code>{{range .Commit.Parents}} · parent <a href="{{path (printf "%s/commit/%s" $.Repo.Path .)}}"><code>{{sha .}}</code></a>{{end}}
     · <a href="{{path (printf "%s/tree/%s" .Repo.Path .Commit.SHA)}}">Browse files</a></p>

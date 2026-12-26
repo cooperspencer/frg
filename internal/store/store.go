@@ -253,6 +253,31 @@ func (s *Store) UpdateUser(ctx context.Context, u *User) error {
 	return nil
 }
 
+// AccountByEmail is the name of the user with an email address. Addresses are
+// not verified, so one that several users claim belongs to none of them.
+func (s *Store) AccountByEmail(ctx context.Context, email string) string {
+	if email = strings.TrimSpace(email); email == "" {
+		return ""
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND lower(trim(email))=lower(?) LIMIT 2`, email)
+	if err != nil {
+		return ""
+	}
+	defer rows.Close()
+	var names []string
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) != nil {
+			return ""
+		}
+		names = append(names, n)
+	}
+	if len(names) != 1 || rows.Err() != nil {
+		return ""
+	}
+	return names[0]
+}
+
 // UserTheme is the TUI theme the user picked, "" for the server's default.
 func (s *Store) UserTheme(ctx context.Context, id int64) string {
 	var t string

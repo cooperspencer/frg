@@ -11,7 +11,7 @@ git push -u origin {{.Repo.DefaultBranch}}</pre></div>
     <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a></div>
   <div class="card">
     {{with .Last}}<a class="row last" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">{{template "author" .}}
-      <span class="grow one"><b>{{.Author}}</b> {{.Subject}}</span>{{template "verified" .}}<code class="sha">{{.Short}}</code><span class="when">{{template "time" .When}}</span></a>{{end}}
+      <span class="grow one"><b title="{{.Author}}">{{.Who}}</b> {{.Subject}}</span>{{template "verified" .}}<code class="sha">{{.Short}}</code><span class="when">{{template "time" .When}}</span></a>{{end}}
     <table class="files-t"><tbody>
     {{range .Entries}}
       {{$p := .Name}}{{if $.Ref.Path}}{{$p = printf "%s/%s" $.Ref.Path .Name}}{{end}}

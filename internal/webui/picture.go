@@ -17,17 +17,12 @@ const picturePath = "/-/picture/"
 
 // pictureFuncs give templates the address of a picture, "" without one.
 func (u *UI) pictureFuncs() map[string]any {
-	link := func(name, ver string) string {
-		if ver == "" {
-			return ""
+	m := map[string]any{"picture": func(name string) string {
+		if ver := u.F.Store.AvatarVersion(context.Background(), name); name != "" && ver != "" {
+			return picturePath + url.PathEscape(name) + "?v=" + ver
 		}
-		return picturePath + url.PathEscape(name) + "?v=" + ver
-	}
-	m := map[string]any{
-		"picture": func(name string) string { return link(name, u.F.Store.AvatarVersion(context.Background(), name)) },
-		// a commit names its author, but only the address says which account that is
-		"authorpicture": func(email string) string { return link(u.F.Store.AvatarByEmail(context.Background(), email)) },
-	}
+		return ""
+	}}
 	maps.Copy(m, funcs)
 	return m
 }

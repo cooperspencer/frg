@@ -255,6 +255,15 @@ type Commit struct {
 	ChangeID     string                  // jj change ID, if the commit has one
 	Sig          sigverify.CommitSig     // raw gpgsig header + signed payload (populated in batch cat-file)
 	Verification *sigverify.Verification // populated by forge.VerifyCommits / VerifyCommit
+	Account      string                  // the author's account here, "" if unknown; populated with Verification
+}
+
+// Who is what to call the author: their account, or the name in the commit.
+func (c *Commit) Who() string {
+	if c.Account != "" {
+		return c.Account
+	}
+	return c.Author
 }
 
 func (c *Commit) Short() string {

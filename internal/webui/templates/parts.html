@@ -27,7 +27,7 @@
 
 {{define "letter"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}
 {{define "avatar"}}{{with picture .}}<img class="av" src="{{.}}" alt="" loading="lazy">{{else}}{{template "letter" .}}{{end}}{{end}}
-{{define "author"}}{{with authorpicture .AuthorEmail}}<img class="av" src="{{.}}" alt="" loading="lazy">{{else}}{{template "letter" .Author}}{{end}}{{end}}
+{{define "author"}}{{if .Account}}{{template "avatar" .Account}}{{else}}{{template "letter" .Author}}{{end}}{{end}}
 
 {{define "status"}}<span class="st st-{{.}}"><i aria-hidden="true"></i>{{.}}</span>{{end}}
 
@@ -75,7 +75,7 @@
   {{range .Commits}}
   <li><a class="row" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">
     {{template "author" .}}
-    <span class="grow"><span class="ti">{{.Subject}}</span><span class="meta">{{.Author}} · {{template "time" .When}}</span></span>
+    <span class="grow"><span class="ti">{{.Subject}}</span><span class="meta"><span title="{{.Author}}">{{.Who}}</span> · {{template "time" .When}}</span></span>
     {{template "verified" .}}<code class="sha">{{.Short}}</code>
   </a></li>
   {{end}}

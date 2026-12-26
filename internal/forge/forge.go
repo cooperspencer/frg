@@ -1044,15 +1044,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	if method == "squash" {
 		msg = fmt.Sprintf("%s (#%d)\n\n%s", i.Title, i.Number, i.Body)
 	}
-	email := actor.Email
-	if email == "" {
-		email = actor.Name + "@" + strings.Split(f.Cfg.SSH.PublicAddr, ":")[0]
-	}
-	name := actor.FullName
-	if name == "" {
-		name = actor.Name
-	}
-	sha, oldBase, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, gitx.Signature{Name: name, Email: email})
+	sha, oldBase, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, f.signature(actor))
 	if err != nil {
 		if errors.Is(err, gitx.ErrConflict) {
 			return "", fmt.Errorf("merge conflict — resolve locally and push")

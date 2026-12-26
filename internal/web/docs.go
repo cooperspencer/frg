@@ -55,7 +55,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    .../branches | .../tags
     POST   .../branches                         {name, from?}   from: branch, tag or commit (default branch)
     POST   .../tags                             {name, target?, message?}   message: annotated tag
-    GET    .../commits?ref=&path=&limit=&skip=  each includes GPG/SSH signature verification
+    GET    .../commits?ref=&path=&limit=&skip=  each with the author's account, if known, and signature verification
     GET    .../commits/{sha}                    commit (with verification) + per-file patches
     POST   .../commits/{sha}/revert             {branch?, pull_request?}  undo a commit with a new one
                                                 (pull_request: on a new branch, with a PR)
