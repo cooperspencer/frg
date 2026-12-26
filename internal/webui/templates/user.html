@@ -15,6 +15,9 @@
   <label>Public key<textarea name="key" rows="5" required placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----" spellcheck="false"></textarea></label>
   <div class="acts"><button class="btn primary">Add key</button></div></form></details>
 {{end}}
+{{if .MFA.On}}<h2>Two-step sign-in</h2>
+<div class="card pad row"><span class="grow"><span class="ti">On</span><span class="meta">{{with len .MFA.Passkeys}}{{.}} {{if eq . 1}}passkey{{else}}passkeys{{end}} · {{end}}{{if .MFA.App}}authenticator app · {{end}}{{.MFA.Recovery}} recovery codes left</span></span>
+  {{if ne .User.ID .Me.ID}}{{template "confirm" dict "Key" "mfa" "To" $to "Do" "mfa" "Label" "Reset" "Ask" (printf "Remove %s's passkeys, app and recovery codes, and sign them out? Make sure that it's really them who asked." .User.Name)}}{{end}}</div>{{end}}
 {{template "picform" dict "Name" .User.Name "Next" (printf "/-/admin/users/%s" .User.Name)}}
 <form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
   <p class="meta">Clone addresses and image names under {{.User.Name}}/ change with it, and the old ones stop working.</p>

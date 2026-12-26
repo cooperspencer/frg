@@ -139,6 +139,15 @@ func (u *UI) routes() {
 			u.fail(w, r, err)
 		}
 	})
+	u.sys.HandleFunc("POST /-/login/options", func(w http.ResponseWriter, r *http.Request) {
+		if err := u.passkeyOptions(w, r); err != nil {
+			u.fail(w, r, err)
+		}
+	})
+	me("GET", "/-/verify", u.verify)
+	me("POST", "/-/verify", u.verify)
+	me("GET", "/-/account/security", u.security)
+	me("POST", "/-/account/security", u.saveSecurity)
 	me("POST", "/-/logout", u.logout)
 	me("GET", "/-/sessions", u.sessions)
 	me("POST", "/-/sessions/{id}/end", u.endSession)

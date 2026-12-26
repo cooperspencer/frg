@@ -138,6 +138,11 @@ func (f *Forge) Rekey(ctx context.Context, oldMaterial []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
+	t, err := f.rekeyTOTP(ctx, old)
+	n += t
+	if err != nil {
+		return n, err
+	}
 	if n > 0 {
 		f.Store.Compact(ctx)
 	}

@@ -37,7 +37,7 @@ func TestSSHAddressHidden(t *testing.T) {
 		leaks := func(s string) bool { return strings.Contains(s, "ssh-host") || strings.Contains(s, "6543") }
 		for _, p := range []string{"/", "/-/login", "/-/login?code=x", "/-/search?q=hi", "/nope", "/admin", "/admin/pub", "/admin/empty", "/admin/pub/issues/1",
 			"/admin/pub/wiki", "/admin/pub/runs", "/admin/pub/runs/lint", "/admin/pub/activity", "/admin/pub/packages", "/admin/pub/branches", "/admin/pub/tags",
-			"/admin/pub/releases", "/admin/pub/wiki/Nope", "/admin/pub/settings", "/-/activity", "/-/packages", "/-/account", "/-/admin", "/api/v1", "/api/v1/docs", "/api/v1/repos", "/api/v1/repos/admin/pub", "/api/v1/user", "/healthz", "/v2/"} {
+			"/admin/pub/releases", "/admin/pub/wiki/Nope", "/admin/pub/settings", "/-/activity", "/-/packages", "/-/account", "/-/account/security", "/-/verify", "/-/login/options", "/-/admin", "/api/v1", "/api/v1/docs", "/api/v1/repos", "/api/v1/repos/admin/pub", "/api/v1/user", "/healthz", "/v2/"} {
 			_, body, h := e.page(p)
 			for k, v := range h {
 				body += k + strings.Join(v, " ")

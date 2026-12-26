@@ -169,6 +169,10 @@ h3{font-size:15px;margin:0}
 .danger{background:var(--red);border-color:var(--red);color:var(--on-color)}
 .danger-zone{border-color:var(--red);display:grid;gap:10px;justify-items:start}
 .fresh{border-color:var(--green);display:grid;gap:10px}
+.qr{display:block;width:200px;height:200px;image-rendering:pixelated;border-radius:var(--r)}
+.codes{columns:2;margin:0;line-height:2}
+.wide{width:100%;justify-content:center}
+.alert+.alert{margin-top:0}
 .saved{border-left:3px solid var(--green);padding:6px 12px;margin-bottom:16px;background:var(--bar)}
 .alert.info{border-color:var(--border)}
 .pop{margin:auto;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:20px;width:min(420px,calc(100vw - 32px));box-shadow:0 12px 40px #0006;text-align:left;white-space:normal;overflow-wrap:anywhere}

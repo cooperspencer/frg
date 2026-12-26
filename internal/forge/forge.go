@@ -43,6 +43,8 @@ type Forge struct {
 
 	secret       []byte                 // HMAC key for job-scoped clone tokens
 	box          *secretbox.Box         // encrypts CI secrets at rest
+	mfaTries     tries                  // wrong codes per user
+	usedTickets  usedTickets            // sign-in steps that are done
 	pkgMu        sync.RWMutex           // package GC (exclusive) vs. content being added (shared)
 	signingKeyMu sync.Mutex             // serializes per-owner signing key creation/rotation
 	uploadMu     sync.Mutex             // guards uploadLocks

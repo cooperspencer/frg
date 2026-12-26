@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -92,10 +91,11 @@ func loginURL(r *http.Request) string {
 
 type loginPage struct {
 	page
-	Code string
-	As   *store.User // who the code signs in
-	Next string
-	Err  string
+	Code   string
+	As     *store.User // who the code signs in
+	Next   string
+	Err    string
+	Origin string // where passkeys work, "" for nowhere
 }
 
 func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
@@ -106,7 +106,7 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return nil
 	}
-	d := loginPage{page: u.page(r, "Sign in"), Next: next}
+	d := u.loginPage(r, next)
 	if code != "" {
 		as, err := u.F.Store.WebLoginUser(r.Context(), code)
 		if errors.Is(err, store.ErrNotFound) {
@@ -120,27 +120,61 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 	return u.render(w, 200, "login", d)
 }
 
+func (u *UI) loginPage(r *http.Request, next string) loginPage {
+	d := loginPage{page: u.page(r, "Sign in"), Next: next}
+	if u.F.PasskeysWork() {
+		d.Origin = u.F.PasskeyOrigin()
+	}
+	return d
+}
+
+func (u *UI) loginFailed(w http.ResponseWriter, r *http.Request, next, msg string) error {
+	d := u.loginPage(r, next)
+	d.Err = msg
+	return u.render(w, http.StatusForbidden, "login", d)
+}
+
 func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	noStore(w)
+	ctx, next := r.Context(), localPath(r.PostFormValue("next"))
+	if r.PostFormValue("step") != "" {
+		return u.loginStep(w, r, next)
+	}
+	if answer := r.PostFormValue("credential"); answer != "" {
+		who, id, err := u.F.CheckPasskey(ctx, r.PostFormValue("ticket"), answer)
+		if msg := userMsg(err); msg != "" {
+			return u.loginFailed(w, r, next, msg)
+		} else if err != nil {
+			return err
+		}
+		return u.signIn(w, r, store.WebSignIn{UserID: who.ID, PasskeyID: id, Method: "passkey"}, next)
+	}
 	code := strings.TrimSpace(r.PostFormValue("code"))
 	if i := strings.LastIndex(code, "code="); i >= 0 { // the whole link was pasted
 		code = code[i+len("code="):]
 	}
-	next := localPath(r.PostFormValue("next"))
-	tok, err := u.F.Store.RedeemWebLogin(r.Context(), code, r.UserAgent())
+	who, key, err := u.F.Store.RedeemWebLogin(ctx, code)
 	if errors.Is(err, store.ErrNotFound) {
-		return u.render(w, http.StatusForbidden, "login", loginPage{page: u.page(r, "Sign in"), Next: next,
-			Err: "This link has expired or was already used. Get a new one."})
+		return u.loginFailed(w, r, next, "This link has expired or was already used. Get a new one.")
 	} else if err != nil {
 		return err
 	}
-	if s := viewer(r); s != nil { // don't leave the old session behind
-		u.F.Store.DeleteWebSession(r.Context(), s.ID, sessionID(r))
+	m, err := u.F.MFA(ctx, who.ID)
+	if err != nil {
+		return err
 	}
-	u.setCookie(w, tok, int(store.WebSessionMax/time.Second))
-	u.F.Log.Info().Str("remote", r.RemoteAddr).Msg("web ui: signed in")
-	http.Redirect(w, r, next, http.StatusSeeOther)
-	return nil
+	if !m.On() {
+		return u.signIn(w, r, store.WebSignIn{UserID: who.ID, KeyID: key, Method: "ssh"}, next)
+	}
+	d, err := u.stepPage(r, who, next)
+	if err != nil {
+		return err
+	}
+	if d.Step, err = u.F.Ticket("step", loginStep{who.ID, key}, stepTTL); err != nil {
+		return err
+	}
+	return u.render(w, 200, "step", d)
 }
 
 func (u *UI) logout(w http.ResponseWriter, r *http.Request) error {

@@ -74,8 +74,14 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 	if section != "" {
 		at += "/" + section
 	}
+	what := section + ":" + r.PostFormValue("do")
+	if what == "keys:add" || what == "keys:access" || what == "tokens:create" { // new ways into the account
+		if err := u.fresh(r); err != nil {
+			return err
+		}
+	}
 	var err error
-	switch section + ":" + r.PostFormValue("do") {
+	switch what {
 	case ":profile":
 		c := *me
 		c.FullName, c.Email = line(r, "full_name"), line(r, "email")

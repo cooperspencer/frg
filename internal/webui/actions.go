@@ -565,6 +565,10 @@ func (u *UI) inboxRead(w http.ResponseWriter, r *http.Request) error {
 // failPost answers a refused action. Unlike page errors, those of the forge
 // say what to do about it, so they are shown.
 func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errStale) && r.Header.Get("X-Requested-With") != "fetch" {
+		see(w, r, verifyURL(r))
+		return
+	}
 	d := errorPage{page: u.page(r, "That didn't work"), Code: http.StatusUnprocessableEntity, Msg: err.Error()}
 	if ref, err := url.Parse(r.Referer()); err == nil && ref.Host == r.Host {
 		d.Back = localPath(ref.RequestURI())
@@ -574,6 +578,8 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound), errors.Is(err, forge.ErrNotFound):
 		u.fail(w, r, err)
 		return
+	case errors.Is(err, errStale):
+		d.Code = http.StatusForbidden
 	case errors.Is(err, forge.ErrForbidden):
 		d.Code, d.Msg = http.StatusForbidden, "You don't have permission to do that."
 	case errors.As(err, &tooBig):

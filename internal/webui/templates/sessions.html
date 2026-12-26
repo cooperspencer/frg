@@ -1,9 +1,9 @@
 {{define "content"}}
 {{template "accnav" "sessions"}}
-<p class="meta">Browsers signed in to your account. A session ends when its SSH key is removed, after two weeks without use, and after 60 days at the latest.</p>
+<p class="meta">Browsers signed in to your account. A session ends when the SSH key or passkey it was opened with is removed, after two weeks without use, and after 60 days at the latest.</p>
 <ul class="list">{{range .List}}<li class="row">
   <span class="grow"><span class="ti">{{or .UserAgent "Unknown browser"}}</span>
-  <span class="meta">{{if .KeyTitle}}with key {{.KeyTitle}} · {{end}}signed in {{template "time" .CreatedAt}} · last used {{template "time" .LastSeen}}</span></span>
+  <span class="meta">{{with .With}}with {{.}} · {{end}}signed in {{template "time" .CreatedAt}} · last used {{template "time" .LastSeen}}</span></span>
   {{if eq .ID $.Current}}<span class="pill ok">this browser</span>{{end}}
   <form method="post" action="/-/sessions/{{.ID}}/end"><button class="btn">Sign out</button></form></li>{{end}}</ul>
 {{end}}

@@ -150,13 +150,27 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within
   5 minutes. Without signing in, visitors see what anonymous clients may read; with
   `anonymous_read: false` that is only the sign-in page.
+- **Passkeys and two-step sign-in**, under *Settings → Two-step sign-in*:
+  - A passkey (fingerprint, face, screen lock or security key) signs you in directly, without a terminal. The
+    device must check who you are, so it counts as two factors. Passkeys need `http.public_url` to be an https
+    address with a host name, and belong to that name: if you change it, they have to be added again.
+  - An authenticator app (6-digit codes) works everywhere. Its secret is stored encrypted, like CI secrets.
+  - With either set up, the link from `web-login` asks for it as well. After ten wrong codes, none are accepted
+    for 15 minutes.
+  - You get ten recovery codes, each good for one sign-in. If those are lost too, `mfa reset` over SSH removes
+    the second factor and signs out your browsers. Site admins can do it for others: `mfa reset NAME`, on the
+    user's page under *Administration*, or `frg admin mfa reset NAME`.
+  - Changing any of this, adding SSH keys and creating API tokens ask for the second factor again if the last
+    time was more than 15 minutes ago. For site admins, so do creating users, granting admin rights, and adding
+    keys or resetting the second factor for others.
+  - It protects the web UI only. SSH, git and API tokens work as before, and your SSH key can reset all of it.
 - Signed in, you can create and fork repositories; open, edit, label, comment on and close issues;
   move cards on the board; open, review (also line by line), approve and merge pull requests; run,
   approve, cancel and rerun pipelines; and read your inbox. The rules are those of the TUI and the
   API, branch protection included.
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
-  session also ends when its SSH key is removed or loses `full` access, after two weeks without use,
-  and after 60 days at the latest.
+  session also ends when the SSH key or passkey it was opened with is removed, when that SSH key loses
+  `full` access, after two weeks without use, and after 60 days at the latest.
 - The SSH address is shown only to signed-in users, on every page and in the API (`ssh_url`). Tell your
   users where to connect; the sign-in page doesn't.
 - Everything else the TUI and the SSH commands do is there too: branches, tags, releases, revert and
@@ -165,7 +179,7 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
   *Administration* (users, runners, package cleanup).
 - Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
-- Part of the binary, and works without JavaScript, except for previews, line comments and dragging cards. Images in READMEs that point to other sites are
+- Part of the binary, and works without JavaScript, except for passkeys, previews, line comments and dragging cards. Images in READMEs that point to other sites are
   loaded from there by the visitor's browser.
 
 To run without the TUI, set `tui.enabled: false` (`FRG_TUI_ENABLED=false`). `ssh host` then prints a
@@ -177,6 +191,7 @@ them with `frg admin user create` or `ssh host user create`; `allow_registration
 ```sh
 ssh -p 23231 host help
 ssh -p 23231 host web-login                                      # a link that signs you in to the web UI
+ssh -p 23231 host mfa reset                                      # remove your second factor there, after losing a device
 ssh -p 23231 host repo create --private -d "API server" acme/api
 ssh -p 23231 host 'issue create -t "Crash on start" -b "Steps: …" acme/api'
 ssh -p 23231 host 'issue move acme/api 12 "In progress"'

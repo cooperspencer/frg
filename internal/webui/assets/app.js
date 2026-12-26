@@ -75,6 +75,56 @@
 
   const post = (url, data) => fetch(url, { method: "POST", body: new URLSearchParams(data), headers: { "X-Requested-With": "fetch" } });
 
+  // passkeys: ask the server for a challenge, the device for an answer, and
+  // send that with the form
+  const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const bytes = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const ids = (l) => l?.map((c) => ({ ...c, id: bytes(c.id) }));
+  const ask = async (create, o) => {
+    const publicKey = { ...o, challenge: bytes(o.challenge) };
+    if (create) {
+      publicKey.user = { ...o.user, id: bytes(o.user.id) };
+      publicKey.excludeCredentials = ids(o.excludeCredentials);
+    } else publicKey.allowCredentials = ids(o.allowCredentials);
+    const c = await navigator.credentials[create ? "create" : "get"]({ publicKey });
+    const r = c.response, response = { clientDataJSON: b64(r.clientDataJSON) };
+    if (create) {
+      response.attestationObject = b64(r.attestationObject);
+      response.transports = r.getTransports?.() ?? [];
+    } else {
+      response.authenticatorData = b64(r.authenticatorData);
+      response.signature = b64(r.signature);
+      if (r.userHandle) response.userHandle = b64(r.userHandle);
+    }
+    return JSON.stringify({ id: c.id, rawId: b64(c.rawId), type: c.type, response, clientExtensionResults: {} });
+  };
+  for (const f of document.querySelectorAll("[data-passkey]")) {
+    if (!window.PublicKeyCredential || location.origin !== f.dataset.origin) continue;
+    const create = f.dataset.passkey === "create", err = $("[data-passkey-err]", f), button = $("button", f);
+    f.hidden = false;
+    $("[data-passkey-off]")?.remove();
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      err.hidden = true; button.disabled = true;
+      try {
+        const res = create ? await post(location.pathname, { do: "passkey-options" }) : await post("/-/login/options", {});
+        if (create && (res.status === 403 || res.redirected)) return location.assign("/-/verify?next=" + encodeURIComponent(location.pathname));
+        if (!res.ok) throw new Error(create ? await res.text() : "The server didn't answer. Try again.");
+        const { options, ticket } = await res.json();
+        $("[name=credential]", f).value = await ask(create, options);
+        $("[name=ticket]", f).value = ticket;
+        f.submit();
+      } catch (x) {
+        err.textContent = x.name === "InvalidStateError" ? "This device already has a passkey for your account."
+          : x.name === "NotAllowedError" ? "Nothing happened: it was cancelled, took too long, or there is no passkey for this site here."
+          : x.message || "That didn't work.";
+        err.hidden = false; button.disabled = false;
+      }
+    });
+  }
+  // coming back with the browser's back button: the button works again
+  addEventListener("pageshow", () => document.querySelectorAll("[data-passkey] button").forEach((b) => (b.disabled = false)));
+
   // text boxes: Markdown preview, ctrl+enter sends
   const editor = (el) => {
     const text = $("textarea", el), pre = $(".edpre", el), write = $("[data-write]", el), show = $("[data-preview]", el);

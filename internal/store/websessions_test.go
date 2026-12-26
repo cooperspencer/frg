@@ -44,9 +44,16 @@ func TestWebSessions(t *testing.T) {
 		}
 		return c
 	}
+	redeem := func(c string) (string, error) {
+		who, key, err := s.RedeemWebLogin(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		return s.OpenWebSession(ctx, WebSignIn{UserID: who.ID, KeyID: key, Method: "ssh", UserAgent: "test"})
+	}
 	open := func(key int64) string {
 		t.Helper()
-		tok, err := s.RedeemWebLogin(ctx, code(key), "test")
+		tok, err := redeem(code(key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,11 +82,11 @@ func TestWebSessions(t *testing.T) {
 			t.Fatalf("code: %v %v", got, err)
 		}
 	}
-	tok, err := s.RedeemWebLogin(ctx, c, "test")
+	tok, err := redeem(c)
 	if err != nil || !valid(tok) {
 		t.Fatalf("session: %v", err)
 	}
-	if _, err := s.RedeemWebLogin(ctx, c, "test"); !errors.Is(err, ErrNotFound) {
+	if _, err := redeem(c); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a code worked twice: %v", err)
 	}
 	if valid("") || valid(c) || valid(HashToken(tok)) {
@@ -91,7 +98,7 @@ func TestWebSessions(t *testing.T) {
 	if _, err := s.WebLoginUser(ctx, c); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired code: %v", err)
 	}
-	if _, err := s.RedeemWebLogin(ctx, c, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := redeem(c); !errors.Is(err, ErrNotFound) {
 		t.Errorf("expired code: %v", err)
 	}
 
@@ -114,7 +121,7 @@ func TestWebSessions(t *testing.T) {
 	if valid(tok) {
 		t.Error("a git-only key still has a session")
 	}
-	if _, err := s.RedeemWebLogin(ctx, c, ""); !errors.Is(err, ErrNotFound) {
+	if _, err := redeem(c); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a git-only key could sign in: %v", err)
 	}
 
@@ -138,5 +145,43 @@ func TestWebSessions(t *testing.T) {
 	s.DeleteWebSession(ctx, u.ID, id)
 	if valid(stays) {
 		t.Error("the session is still open")
+	}
+
+	// a key that changes while its owner is still signing in
+	c = code(k3)
+	who, id3, err := s.RedeemWebLogin(ctx, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetSSHKeyAccess(ctx, u.ID, k3, KeyAccessGit)
+	if _, err := s.OpenWebSession(ctx, WebSignIn{UserID: who.ID, KeyID: id3}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a key that lost its access meanwhile: %v", err)
+	}
+	s.SetSSHKeyAccess(ctx, u.ID, k3, KeyAccessFull)
+	other, _ := s.CreateUser(ctx, "bob", false, false)
+	if _, err := s.OpenWebSession(ctx, WebSignIn{UserID: other.ID, KeyID: id3}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("someone else's key: %v", err)
+	}
+	if _, err := s.OpenWebSession(ctx, WebSignIn{UserID: u.ID}); err == nil {
+		t.Error("a session without a key")
+	}
+
+	// passkeys: their sessions end with them
+	if err := s.AddPasskey(ctx, u.ID, []byte("cred"), "phone", "{}"); err != nil {
+		t.Fatal(err)
+	}
+	ps, _ := s.Passkeys(ctx, u.ID)
+	if _, err := s.OpenWebSession(ctx, WebSignIn{UserID: other.ID, PasskeyID: ps[0].ID}); !errors.Is(err, ErrNotFound) {
+		t.Errorf("someone else's passkey: %v", err)
+	}
+	pt, err := s.OpenWebSession(ctx, WebSignIn{UserID: u.ID, PasskeyID: ps[0].ID, Method: "passkey"})
+	if err != nil || !valid(pt) {
+		t.Fatalf("passkey session: %v", err)
+	}
+	if err := s.DeletePasskey(ctx, other.ID, ps[0].ID); !errors.Is(err, ErrNotFound) || !valid(pt) {
+		t.Errorf("someone else removed the passkey: %v", err)
+	}
+	if err := s.DeletePasskey(ctx, u.ID, ps[0].ID); err != nil || valid(pt) {
+		t.Errorf("after removing the passkey: %v, session %v", err, valid(pt))
 	}
 }

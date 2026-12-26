@@ -22,6 +22,9 @@ type userRow struct {
 func (u *UI) users(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	if r.Method == http.MethodPost {
+		if err := u.fresh(r); err != nil {
+			return err
+		}
 		n, err := u.F.AdminCreateUserWithAccess(ctx, viewer(r), line(r, "name"), line(r, "key"), r.PostFormValue("access"), ticked(r, "admin"))
 		if err != nil {
 			return err
@@ -57,11 +60,15 @@ func (u *UI) user(w http.ResponseWriter, r *http.Request) error {
 		User *store.User
 		Keys []store.SSHKey
 		GPG  []store.GPGKey
+		MFA  forge.MFA
 	}{page: u.page(r, x.Name), User: x}
 	if d.Keys, err = u.F.Store.SSHKeys(ctx, x.ID); err != nil {
 		return err
 	}
 	if d.GPG, err = u.F.GPGKeys(ctx, x.ID); err != nil {
+		return err
+	}
+	if d.MFA, err = u.F.MFA(ctx, x.ID); err != nil {
 		return err
 	}
 	return u.render(w, 200, "user", d)
@@ -77,7 +84,14 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 	if x.IsOrg && do != "rename" && do != "delete" {
 		return errors.New("an organization has no keys and can't be an admin")
 	}
+	if do == "key" || do == "admin" || do == "mfa" { // ways into an account
+		if err := u.fresh(r); err != nil {
+			return err
+		}
+	}
 	switch do {
+	case "mfa":
+		err = u.F.ResetMFA(ctx, me, x)
 	case "key":
 		err = u.F.AddKeyWithAccess(ctx, x, line(r, "key"), r.PostFormValue("access"))
 	case "gpg":

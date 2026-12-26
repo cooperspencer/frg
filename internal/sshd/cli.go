@@ -61,6 +61,7 @@ type root struct {
 	Activity      activityCmd `cmd:"" help:"Contribution graph of the last year: yours, or a user's."`
 	Theme         themeCmd    `cmd:"" help:"List the TUI themes, or pick one."`
 	WebLogin      webLoginCmd `cmd:"" name:"web-login" help:"Print a link that signs you in to the web UI."`
+	MFA           mfaCmds     `cmd:"" name:"mfa" help:"The second factor of the web UI: show or reset it."`
 	Whoami        whoamiCmd   `cmd:"" help:"Show your identity."`
 	Version       versionCmd  `cmd:"" help:"Show the server version."`
 }

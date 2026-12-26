@@ -587,4 +587,31 @@ CREATE TABLE avatars (
 	data    BLOB NOT NULL
 );
 `,
+
+	// 21: second factors for the web UI, and passkeys that sign in by themselves
+	`
+CREATE TABLE web_mfa (
+	user_id   INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	handle    BLOB NOT NULL UNIQUE,       -- what passkeys call the user
+	totp      TEXT NOT NULL DEFAULT '',   -- encrypted secret of the authenticator app
+	totp_step INTEGER NOT NULL DEFAULT 0  -- the last code used: none works twice
+);
+CREATE TABLE passkeys (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	cred_id    BLOB NOT NULL UNIQUE,
+	name       TEXT NOT NULL,
+	data       TEXT NOT NULL,             -- JSON: public key, counter and flags
+	created_at INTEGER NOT NULL,
+	last_used  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX passkeys_user ON passkeys(user_id);
+CREATE TABLE recovery_codes (
+	user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	code_hash TEXT NOT NULL,
+	PRIMARY KEY (user_id, code_hash)
+);
+ALTER TABLE web_sessions ADD COLUMN passkey_id INTEGER REFERENCES passkeys(id) ON DELETE CASCADE;
+ALTER TABLE web_sessions ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0; -- when the second factor was last asked for
+`,
 }

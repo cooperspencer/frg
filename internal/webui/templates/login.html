@@ -10,6 +10,7 @@
   <button class="btn primary">Sign in as {{.As.Name}}</button>
 </form>
 {{else}}
+{{if .Origin}}{{template "passkey" dict "To" "/-/login" "Origin" .Origin "Next" .Next "Step" "" "Primary" true}}{{end}}
 <p>Your SSH key is your account. Connect to this server over SSH with the command <code>web-login</code>, as you do for git, and open the link it prints:</p>
 <pre class="cmd">ssh … web-login</pre>
 <form method="post" action="/-/login" class="form">

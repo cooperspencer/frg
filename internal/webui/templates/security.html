@@ -1,0 +1,45 @@
+{{define "content"}}
+{{template "accnav" "security"}}{{$at := "/-/account/security"}}
+<div class="sheet">
+{{if .Codes}}
+<section class="card pad fresh" role="status"><h2>Your recovery codes</h2>
+  <p>Each of them signs you in once if you lose your device. Keep them somewhere safe, like a password manager: they aren't shown again.</p>
+  <pre class="codes">{{range .Codes}}{{.}}
+{{end}}</pre>
+  <div class="acts"><button type="button" class="btn" data-copy="{{join .Codes "\n"}}">Copy</button><a class="btn primary" href="{{$at}}">I saved them</a></div></section>
+{{else if .Setup}}{{with .Setup}}
+<form method="post" class="form card pad"><h2>Set up an authenticator app</h2><input type="hidden" name="do" value="app-confirm"><input type="hidden" name="ticket" value="{{.Ticket}}">
+  {{with .Err}}<p class="alert" role="alert">{{.}}</p>{{end}}
+  <p>Scan this with an app such as Aegis, 2FAS, Google Authenticator or your password manager:</p>
+  <img class="qr" src="{{.QR}}" alt="QR code with the key below" width="200" height="200">
+  <p class="meta">Can't scan it? Enter this key: <code>{{.Secret}}</code></p>
+  <label>The 6-digit code it shows now<input name="code" required autocomplete="one-time-code" inputmode="numeric" autofocus spellcheck="false" maxlength="10"></label>
+  <div class="acts"><a class="btn" href="{{$at}}">Cancel</a><button class="btn primary">Turn on</button></div></form>
+{{end}}{{else}}
+<p class="meta">{{if .MFA.On}}Signing in with an SSH link asks for one of these too. A passkey signs you in without a link.{{else}}Right now, a link from <code>web-login</code> is enough to sign in. Add a passkey or an authenticator app, and it asks for that as well.{{end}} Git and commands over SSH stay as they are.</p>
+
+<h2>Passkeys</h2>
+{{if .MFA.Passkeys}}<ul class="list">{{range .MFA.Passkeys}}<li class="row"><span class="grow"><span class="ti">{{.Name}}</span><span class="meta">added {{template "time" .CreatedAt}} · {{if gt .LastUsed.Unix 0}}last used {{template "time" .LastUsed}}{{else}}not used yet{{end}}</span></span>
+  {{template "confirm" dict "Key" (printf "pk%d" .ID) "To" $at "Do" "passkey-remove" "ID" .ID "Label" "Remove" "Ask" (printf "Remove %s? Browsers signed in with it are signed out." .Name)}}</li>{{end}}</ul>{{else}}<p class="empty">No passkeys yet.</p>{{end}}
+{{if .Works}}
+<form method="post" class="form card pad" data-passkey="create" data-origin="{{.Origin}}" hidden><h3>Add a passkey</h3>
+  <p class="meta">Your fingerprint, face, screen lock or a security key signs you in, without a terminal.</p>
+  <input type="hidden" name="do" value="passkey"><input type="hidden" name="ticket"><input type="hidden" name="credential">
+  <label>Name<input name="name" maxlength="64" placeholder="For example, laptop" autocomplete="off"></label>
+  <p class="alert" role="alert" data-passkey-err hidden></p>
+  <div class="acts"><button class="btn primary">Add passkey</button></div></form>
+<p class="alert info" data-passkey-off>This browser can't add passkeys here. They need JavaScript and the address <a href="{{.Origin}}{{$at}}">{{.Origin}}</a>.</p>
+{{else}}<p class="alert info">Passkeys need this server to have an https address with a name, set as <code>http.public_url</code>. An authenticator app works without.</p>{{end}}
+
+<h2>Authenticator app</h2>
+<div class="card pad row wrapx"><span class="grow"><span class="ti">{{if .MFA.App}}On{{else}}Off{{end}}</span><span class="meta">An app on your phone shows a new 6-digit code every 30 seconds.</span></span>
+  {{if .MFA.App}}{{template "confirm" dict "Key" "app" "To" $at "Do" "app-remove" "Label" "Turn off" "Ask" (print "Stop asking for codes from your app?" )}}{{end}}
+  <form method="post"><input type="hidden" name="do" value="app"><button class="btn{{if not .MFA.App}} primary{{end}}">{{if .MFA.App}}Use another app{{else}}Set up{{end}}</button></form></div>
+
+{{if .MFA.On}}<h2>Recovery codes</h2>
+<div class="card pad row"><span class="grow"><span class="ti">{{.MFA.Recovery}} left</span><span class="meta">Each signs you in once if you lose your device.</span></span>
+  {{template "confirm" dict "Key" "codes" "To" $at "Do" "codes" "Label" "New codes" "Ask" "Make new recovery codes? The ones you have stop working."}}</div>
+<p class="meta">If you lose everything but your SSH key, <code>{{.SSH}} mfa reset</code> removes all of this.</p>{{end}}
+{{end}}
+</div>
+{{end}}

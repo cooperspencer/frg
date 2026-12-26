@@ -143,6 +143,13 @@
   <div class="acts"><button type="button" class="btn" popovertarget="p-{{.Key}}" popovertargetaction="hide">Cancel</button><button class="btn danger">{{or .Yes .Label}}</button></div>
 </form>{{end}}
 
+{{/* a button that asks for a passkey; app.js shows it where that works: To, Origin, Next, Step, Primary */}}
+{{define "passkey"}}<form method="post" action="{{.To}}" class="form" data-passkey="get" data-origin="{{.Origin}}" hidden>
+  <input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="ticket"><input type="hidden" name="credential">{{with .Step}}<input type="hidden" name="step" value="{{.}}">{{end}}
+  <button class="btn{{if .Primary}} primary{{end}} wide">{{if .Step}}Use a passkey{{else if eq .To "/-/verify"}}Use a passkey{{else}}Sign in with a passkey{{end}}</button>
+  <p class="alert" role="alert" data-passkey-err hidden></p>
+</form>{{end}}
+
 {{define "keyaccess"}}<select name="access" aria-label="Access">
   <option value="full"{{if or (eq . "") (eq . "full")}} selected{{end}}>Everything: sign in, commands and git</option>
   <option value="git"{{if eq . "git"}} selected{{end}}>Git only: pull and push</option>
@@ -220,7 +227,7 @@
 
 {{define "homenav"}}<nav class="tabs sub" aria-label="Overview"><a href="/"{{if eq .At "repos"}} aria-current="page"{{end}}>Repositories</a>{{if .Pkgs}}<a href="/-/packages"{{if eq .At "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}<a href="/-/activity"{{if eq .At "activity"}} aria-current="page"{{end}}>Activity</a></nav>{{end}}
 
-{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
+{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/security"{{if eq . "security"}} aria-current="page"{{end}}>Two-step sign-in</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
 
 {{define "adminnav"}}<nav class="tabs sub" aria-label="Administration"><a href="/-/admin/users"{{if eq . "users"}} aria-current="page"{{end}}>Users</a><a href="/-/admin/runners"{{if eq . "runners"}} aria-current="page"{{end}}>Runners</a><a href="/-/admin"{{if eq . "server"}} aria-current="page"{{end}}>Server</a></nav>{{end}}
 
