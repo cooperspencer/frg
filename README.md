@@ -140,6 +140,10 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
   requests (conversation, commits, files with review comments, checks), the board, pipelines with
   live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+- Profile pictures for users and organizations, under *Settings*. The server cuts them to 256 × 256 and removes
+  photo metadata such as the location; nothing is fetched from Gravatar. Commits show the picture of the account
+  with the author's email address, if exactly one account has it.
+- Your contribution graph of the last year on the start page, and everyone's on their profile.
 - The same themes as the TUI, picked at the bottom of the page and remembered in a cookie. `default` follows
   the browser's light or dark mode; `theme:` in the config sets the default.
 - **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within

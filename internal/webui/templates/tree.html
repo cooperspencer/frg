@@ -10,7 +10,7 @@ git push -u origin {{.Repo.DefaultBranch}}</pre></div>
   <div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}<span class="grow"></span>
     <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a></div>
   <div class="card">
-    {{with .Last}}<a class="row last" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">{{template "avatar" .Author}}
+    {{with .Last}}<a class="row last" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">{{template "author" .}}
       <span class="grow one"><b>{{.Author}}</b> {{.Subject}}</span>{{template "verified" .}}<code class="sha">{{.Short}}</code><span class="when">{{template "time" .When}}</span></a>{{end}}
     <table class="files-t"><tbody>
     {{range .Entries}}

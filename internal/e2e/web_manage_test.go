@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
@@ -566,4 +567,48 @@ func TestWebRefusals(t *testing.T) {
 	a.ok("delete a mirror's tag", 422, "")(a.post("/admin/app/tags", "do", "delete", "id", "v1"))
 	a.ok("branch in a mirror", 422, "")(a.post("/admin/app/branches", "do", "create", "name", "x", "from", "main"))
 	hasNot(t, "mirror", a.ok("mirror", 200, "")(a.get("/admin/app/branches")), `name="do"`)
+}
+
+// TestWebActivityGraph: the start page shows your own graph once you are
+// signed in, and profiles count only what the viewer may see.
+func TestWebActivityGraph(t *testing.T) {
+	e := webEnv(t, nil)
+	ctx := context.Background()
+	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)
+	for _, name := range []string{"pub", "hidden"} {
+		r, err := e.f.CreateRepo(ctx, e.admin, "admin", name, "", name == "hidden")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.f.CreateIssue(ctx, e.admin, r, "one", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(who *store.User) string {
+		t.Helper()
+		cs, err := e.f.Contributions(ctx, who, e.admin.ID, time.Now().AddDate(-1, 0, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, c := range cs {
+			n += c.Count
+		}
+		return fmt.Sprintf("%d contributions in the last year", n)
+	}
+	all, public := count(e.admin), count(nil)
+	if all == public {
+		t.Fatalf("the test needs contributions to a private repository: %s", all)
+	}
+	a, b, out := e.signIn(t, e.admin), e.signIn(t, bob), e.browser(t)
+	body := a.ok("start page", 200, "/")(a.get("/"))
+	has(t, "start page", body, all, `class="h4" title="`, "busiest "+time.Now().Format("Jan 2"))
+	if n := strings.Count(body, " on "+time.Now().Format("Jan 2, 2006")); n != 1 {
+		t.Errorf("today is in the graph %d times", n)
+	}
+	has(t, "bob's start page", b.ok("start page", 200, "/")(b.get("/")), "0 contributions in the last year")
+	hasNot(t, "start page, signed out", out.ok("start page", 200, "/")(out.get("/")), "contributions in the last year")
+	has(t, "own profile", a.ok("profile", 200, "")(a.get("/admin")), all)
+	has(t, "profile, bob", b.ok("profile", 200, "")(b.get("/admin")), public)
+	has(t, "profile, signed out", out.ok("profile", 200, "")(out.get("/admin")), public)
 }

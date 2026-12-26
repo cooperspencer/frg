@@ -60,12 +60,13 @@ func New(f *forge.Forge) *UI {
 	if err != nil {
 		panic(err)
 	}
+	fns := u.pictureFuncs()
 	for _, n := range names {
 		base := strings.TrimSuffix(path.Base(n), ".html")
 		if base == "layout" || base == "parts" {
 			continue
 		}
-		u.pages[base] = template.Must(template.New("layout.html").Funcs(funcs).
+		u.pages[base] = template.Must(template.New("layout.html").Funcs(fns).
 			ParseFS(files, "templates/layout.html", "templates/parts.html", n))
 	}
 	u.cross = http.NewCrossOriginProtection()
@@ -165,6 +166,8 @@ func (u *UI) routes() {
 	admin("GET", "/-/admin/runners", u.runners)
 	admin("POST", "/-/admin/runners", u.saveRunner)
 	h("/-/activity", u.activity)
+	h(picturePath+"{name}", u.picture)
+	me("POST", picturePath+"{name}", u.savePicture)
 	if u.F.Cfg.Packages.Enabled {
 		h("/-/packages", u.packages)
 		h("/-/packages/{owner}/{type}/{name...}", u.pkg)
@@ -273,7 +276,11 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			u.fail(w, r, errCrossSite)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
+		limit := int64(4 << 20)
+		if strings.HasPrefix(r.URL.Path, picturePath) {
+			limit = forge.MaxAvatarUpload + 1<<16 // and the rest of the form
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := r.ParseForm(); err != nil {
 			u.failPost(w, r, err)
 			return

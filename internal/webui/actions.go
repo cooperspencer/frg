@@ -578,6 +578,9 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 		d.Code, d.Msg = http.StatusForbidden, "You don't have permission to do that."
 	case errors.As(err, &tooBig):
 		d.Code, d.Msg = http.StatusRequestEntityTooLarge, "That is too much text."
+		if strings.HasPrefix(r.URL.Path, picturePath) {
+			d.Msg = fmt.Sprintf("The picture is larger than %d MB.", forge.MaxAvatarUpload>>20)
+		}
 	}
 	if r.Header.Get("X-Requested-With") == "fetch" {
 		http.Error(w, d.Msg, d.Code)

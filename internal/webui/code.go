@@ -29,8 +29,12 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 	}
 	byUpdate(repos)
 	var feed []store.Event
-	if viewer(r) != nil {
-		if feed, err = u.F.Feed(r.Context(), viewer(r), 20); err != nil {
+	var graph *activityGraph
+	if me := viewer(r); me != nil {
+		if feed, err = u.F.Feed(r.Context(), me, 20); err != nil {
+			return err
+		}
+		if graph, err = u.activityGraph(r, me); err != nil {
 			return err
 		}
 	}
@@ -38,16 +42,60 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 		page
 		Repos []*store.Repo
 		Feed  []store.Event
-	}{u.page(r, "Repositories"), repos, feed})
+		Graph *activityGraph
+	}{u.page(r, "Repositories"), repos, feed, graph})
 }
 
 func byUpdate(rs []*store.Repo) {
 	slices.SortStableFunc(rs, func(a, b *store.Repo) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 }
 
+// activityGraph is a user's contributions of the last year, as in the TUI:
+// one column per week, Sunday first.
+type activityGraph struct {
+	heatmap.Stats
+	Summary string
+	Weeks   []heatWeek
+	Levels  []int // for the legend
+}
+
+type heatWeek struct {
+	Month string
+	Days  []heatDay
+}
+
 type heatDay struct {
 	Level int
 	Title string
+}
+
+// activityGraph counts only what the viewer may see.
+func (u *UI) activityGraph(r *http.Request, who *store.User) (*activityGraph, error) {
+	now := time.Now()
+	since := heatmap.Since(now, time.Local, heatmap.MaxWeeks)
+	cs, err := u.F.Contributions(r.Context(), viewer(r), who.ID, since)
+	if err != nil {
+		return nil, err
+	}
+	g := heatmap.New(cs, now, time.Local)
+	a := &activityGraph{Stats: g.Stats(heatmap.MaxWeeks)}
+	a.Summary = heatmap.Summary(a.Stats, heatmap.MaxWeeks)
+	for l := range heatmap.Levels {
+		a.Levels = append(a.Levels, l)
+	}
+	for w, month := range g.Months(heatmap.MaxWeeks) {
+		wk := heatWeek{Month: month}
+		for wd := range 7 {
+			d := since.AddDate(0, 0, 7*w+wd)
+			if d.After(g.Today) {
+				break
+			}
+			n := g.Count(d)
+			wk.Days = append(wk.Days, heatDay{heatmap.Level(n, a.Most), plural(n, "contribution") + " on " + d.Format("Jan 2, 2006")})
+		}
+		a.Weeks = append(a.Weeks, wk)
+	}
+	return a, nil
 }
 
 func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
@@ -64,8 +112,7 @@ func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
 		page
 		Owner *store.User
 		Repos []*store.Repo
-		Weeks [][]heatDay
-		Total int
+		Graph *activityGraph
 		Org   bool // the viewer is a member
 	}{page: u.page(r, o.Name), Owner: o, Org: o.IsOrg && u.F.CanViewOrg(ctx, viewer(r), o)}
 	for _, rp := range all {
@@ -75,22 +122,8 @@ func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
 	}
 	byUpdate(data.Repos)
 	if !o.IsOrg {
-		now := time.Now()
-		since := heatmap.Since(now, time.UTC, heatmap.MaxWeeks)
-		cs, err := u.F.Contributions(ctx, viewer(r), o.ID, since)
-		if err != nil {
+		if data.Graph, err = u.activityGraph(r, o); err != nil {
 			return err
-		}
-		g := heatmap.New(cs, now, time.UTC)
-		st := g.Stats(heatmap.MaxWeeks)
-		data.Total = st.Total
-		for d := since; !d.After(g.Today); d = d.AddDate(0, 0, 1) {
-			if d.Weekday() == time.Sunday {
-				data.Weeks = append(data.Weeks, nil)
-			}
-			n := g.Count(d)
-			wk := &data.Weeks[len(data.Weeks)-1]
-			*wk = append(*wk, heatDay{heatmap.Level(n, st.Most), plural(n, "contribution") + " on " + d.Format("Jan 2, 2006")})
 		}
 	}
 	return u.render(w, 200, "owner", data)

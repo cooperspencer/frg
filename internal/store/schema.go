@@ -577,4 +577,14 @@ CREATE TABLE web_sessions (
 );
 CREATE INDEX web_sessions_user ON web_sessions(user_id);
 `,
+
+	// 20: profile pictures of users and organizations, already cut to size
+	`
+CREATE TABLE avatars (
+	user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	type    TEXT NOT NULL,
+	version TEXT NOT NULL,
+	data    BLOB NOT NULL
+);
+`,
 }

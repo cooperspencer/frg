@@ -2,6 +2,7 @@
 {{template "homenav" dict "At" "repos" "Pkgs" .Pkgs}}
 <div class="cols">
 <div class="maincol">
+{{with .Graph}}{{template "graph" .}}{{end}}
 <div class="bar"><h1>Repositories</h1><span class="grow"></span>
   {{if .Repos}}<input type="search" class="filter" placeholder="Filter" aria-label="Filter repositories" data-filter>{{end}}</div>
 {{if .Repos}}{{template "repolist" .Repos}}<p class="empty" data-filter-empty hidden>No repository matches.</p>

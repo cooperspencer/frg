@@ -4,7 +4,7 @@
 {{with .Err}}<p class="alert">{{.}}</p>{{end}}
 {{if .As}}
 <form method="post" action="/-/login" class="form">
-  <p class="signas">{{template "avatar" .As.Name}} <span>This link signs you in as <b>{{.As.Name}}</b>.</span></p>
+  <p class="signas">{{template "letter" .As.Name}} <span>This link signs you in as <b>{{.As.Name}}</b>.</span></p>
   <p class="meta">If that isn't you, close this page: someone sent you their own link.</p>
   <input type="hidden" name="code" value="{{.Code}}"><input type="hidden" name="next" value="{{.Next}}">
   <button class="btn primary">Sign in as {{.As.Name}}</button>

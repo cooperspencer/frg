@@ -25,7 +25,9 @@
 
 {{define "time"}}<time datetime="{{iso .}}" title="{{date .}}">{{ago .}}</time>{{end}}
 
-{{define "avatar"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+{{define "letter"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}
+{{define "avatar"}}{{with picture .}}<img class="av" src="{{.}}" alt="" loading="lazy">{{else}}{{template "letter" .}}{{end}}{{end}}
+{{define "author"}}{{with authorpicture .AuthorEmail}}<img class="av" src="{{.}}" alt="" loading="lazy">{{else}}{{template "letter" .Author}}{{end}}{{end}}
 
 {{define "status"}}<span class="st st-{{.}}"><i aria-hidden="true"></i>{{.}}</span>{{end}}
 
@@ -72,7 +74,7 @@
 <ul class="list">
   {{range .Commits}}
   <li><a class="row" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">
-    {{template "avatar" .Author}}
+    {{template "author" .}}
     <span class="grow"><span class="ti">{{.Subject}}</span><span class="meta">{{.Author}} · {{template "time" .When}}</span></span>
     {{template "verified" .}}<code class="sha">{{.Short}}</code>
   </a></li>
@@ -221,3 +223,17 @@
 {{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
 
 {{define "adminnav"}}<nav class="tabs sub" aria-label="Administration"><a href="/-/admin/users"{{if eq . "users"}} aria-current="page"{{end}}>Users</a><a href="/-/admin/runners"{{if eq . "runners"}} aria-current="page"{{end}}>Runners</a><a href="/-/admin"{{if eq . "server"}} aria-current="page"{{end}}>Server</a></nav>{{end}}
+
+{{/* activityGraph */}}
+{{define "graph"}}<section class="card pad graph"><header><h2>{{.Summary}}</h2>
+  <span class="meta grow">{{if gt .Streak 1}}{{.Streak}}-day streak · {{end}}{{if .Total}}busiest {{.Busiest.Format "Jan 2"}} ({{.Most}}){{end}}</span>
+  <span class="meta legend">Less {{range .Levels}}<i class="h{{.}}"></i>{{end}} More</span></header>
+<div class="heatbox" tabindex="0" role="group" aria-label="Contributions per day"><div class="heat"><div class="wd"><span>Mon</span><span>Wed</span><span>Fri</span></div>
+{{- range .Weeks}}<div><b>{{.Month}}</b>{{range .Days}}<i class="h{{.Level}}" title="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
+
+{{/* profile picture: Name, Next (the page to come back to) */}}
+{{define "picform"}}<section class="card pad picform">{{template "avatar" .Name}}<div class="grow"><h2>Picture</h2>
+  <form method="post" enctype="multipart/form-data" action="{{path (printf "/-/picture/%s" .Name)}}" class="form"><input type="hidden" name="next" value="{{.Next}}">
+    <label><span class="meta">JPEG, PNG, GIF or WebP, up to 10 MB. The middle is cut out as a square, and details like the place of a photo are removed.</span>
+    <input type="file" name="picture" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Picture" required></label>
+    <div class="acts">{{if picture .Name}}<button class="btn" name="do" value="remove" formnovalidate>Remove</button>{{end}}<button class="btn primary" name="do" value="set">Save picture</button></div></form></div></section>{{end}}

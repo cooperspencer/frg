@@ -2,6 +2,7 @@
 {{template "accnav" .Section}}
 <div class="sheet">
 {{if eq .Section ""}}
+{{template "picform" dict "Name" .Me.Name "Next" "/-/account"}}
 <form method="post" class="form card pad"><h2>Profile</h2><input type="hidden" name="do" value="profile">
   <label>Full name<input name="full_name" value="{{.Me.FullName}}" autocomplete="name"></label>
   <label>Email<input name="email" value="{{.Me.Email}}" autocomplete="email"></label>

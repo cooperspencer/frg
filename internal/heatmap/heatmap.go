@@ -100,6 +100,30 @@ func Level(n, most int) int {
 	return min(Levels-1, max(1, (n*(Levels-1)+most-1)/most))
 }
 
+// Months is the label above each of the last `weeks` weeks, "" for most: the
+// month goes over the first week that starts in it. A label is as wide as
+// two weeks, so one that would run into its neighbour or the edge is left out.
+func (g *Graph) Months(weeks int) []string {
+	out := make([]string, weeks)
+	first := firstDay(g.Today, weeks)
+	free := 0 // the first week after the previous label
+	for w := range weeks {
+		start := first.AddDate(0, 0, 7*w)
+		if w > 0 && start.Month() == start.AddDate(0, 0, -7).Month() {
+			continue
+		}
+		if w == 0 && start.AddDate(0, 0, 7).Month() != start.Month() {
+			continue // the month only has a few days left: its label would sit over the next one's
+		}
+		if w < free || w+2 > weeks {
+			continue
+		}
+		out[w] = start.Format("Jan")
+		free = w + 2
+	}
+	return out
+}
+
 // Render draws the graph of the last `weeks` weeks: a month row, then seven
 // weekday rows. cell renders one day's shade and must be one column wide;
 // days after today stay blank.
@@ -110,25 +134,9 @@ func (g *Graph) Render(weeks int, cell func(level int) string) []string {
 	first := firstDay(g.Today, weeks)
 	most := g.Stats(weeks).Most
 
-	// months: a label over the first week that starts in that month, when
-	// it doesn't run into the previous label
 	months := []byte(strings.Repeat(" ", labelW+2*weeks))
-	end := 0
-	for w := range weeks {
-		start := first.AddDate(0, 0, 7*w)
-		if w > 0 && start.Month() == start.AddDate(0, 0, -7).Month() {
-			continue
-		}
-		if w == 0 && start.AddDate(0, 0, 7).Month() != start.Month() {
-			continue // the month only has a few days left: its label would sit over the next one's
-		}
-		col := labelW + 2*w
-		label := start.Format("Jan")
-		if col < end || col+len(label) > len(months) {
-			continue
-		}
-		copy(months[col:], label)
-		end = col + len(label) + 1
+	for w, label := range g.Months(weeks) {
+		copy(months[labelW+2*w:], label)
 	}
 	lines := []string{strings.TrimRight(string(months), " ")}
 

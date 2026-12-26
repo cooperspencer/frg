@@ -15,6 +15,7 @@
   <label>Public key<textarea name="key" rows="5" required placeholder="-----BEGIN PGP PUBLIC KEY BLOCK-----" spellcheck="false"></textarea></label>
   <div class="acts"><button class="btn primary">Add key</button></div></form></details>
 {{end}}
+{{template "picform" dict "Name" .User.Name "Next" (printf "/-/admin/users/%s" .User.Name)}}
 <form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
   <p class="meta">Clone addresses and image names under {{.User.Name}}/ change with it, and the old ones stop working.</p>
   <label>New name<input name="name" value="{{.User.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
