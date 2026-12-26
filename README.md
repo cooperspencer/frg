@@ -271,6 +271,7 @@ ci:
   runner_repos:
     builder-1: [acme/api, acme/web]
     release: [acme/api]
+    my-runner: ["*"]          # every repository, new ones included
 ```
 
 The equivalent environment variable is
@@ -278,6 +279,10 @@ The equivalent environment variable is
 The variable replaces the whole map. Repository names are matched case-insensitively.
 Update the list before renaming or reusing a runner or repository name. Only list repositories
 whose writers you trust. Approved fork PRs still run on eligible shell runners.
+
+`"*"` spares you the list. On a shell runner or one with a Docker socket it means that everyone who
+can push to any repository, including one they create themselves, can take over the runner's machine.
+That is fine if you are the only one with write access, or trust everyone who has it.
 
 **Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
 configure their repository lists, upgrade the server, then start the updated runners. Older

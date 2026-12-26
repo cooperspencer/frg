@@ -586,7 +586,8 @@ func (s *Store) ClaimJob(ctx context.Context, runnerID int64, runnerLabels []str
 }
 
 // ClaimJobForRepos applies the server's runner policy before assigning work.
-// A nil list leaves ordinary container runners unrestricted.
+// A nil list leaves ordinary container runners unrestricted; "*" in a list
+// allows every repository.
 func (s *Store) ClaimJobForRepos(ctx context.Context, runnerID int64, runnerLabels, repos []string) (*Job, error) {
 	have := map[string]bool{}
 	for _, l := range runnerLabels {
@@ -618,7 +619,7 @@ func (s *Store) ClaimJobForRepos(ctx context.Context, runnerID int64, runnerLabe
 			rows.Close()
 			return nil, err
 		}
-		if repos != nil && !allowed[strings.ToLower(repo)] {
+		if repos != nil && !allowed["*"] && !allowed[strings.ToLower(repo)] {
 			continue
 		}
 		ok := true

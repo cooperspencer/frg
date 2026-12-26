@@ -92,7 +92,8 @@ type Config struct {
 	} `yaml:"packages"`
 
 	CI struct {
-		// RunnerRepos restricts named runners to exact owner/repo entries.
+		// RunnerRepos restricts named runners to exact owner/repo entries;
+		// "*" stands for every repository.
 		RunnerRepos map[string][]string `yaml:"runner_repos"`
 		// StaleSeconds: running jobs without heartbeat for this long are failed.
 		StaleSeconds int `yaml:"stale_seconds"`
@@ -212,9 +213,12 @@ func Load(path string) (*Config, error) {
 			return nil, errors.New("ci.runner_repos requires a runner name and at least one repository")
 		}
 		for _, repo := range repos {
+			if repo == "*" {
+				continue
+			}
 			owner, name, ok := strings.Cut(repo, "/")
 			if !ok || owner == "" || name == "" || strings.ContainsAny(repo, "*? \t\n") || strings.Contains(name, "/") {
-				return nil, fmt.Errorf("ci.runner_repos: expected owner/name, got %q", repo)
+				return nil, fmt.Errorf("ci.runner_repos: expected owner/name or *, got %q", repo)
 			}
 		}
 	}
@@ -328,6 +332,7 @@ ci:
   # Required for shell and Docker socket runners. Use exact runner names.
   # runner_repos:
   #   builder-1: [acme/api, acme/web]
+  #   builder-2: ["*"]   # every repository: whoever can push to any gets this machine
   stale_seconds: 90
   max_artifact_mb: 256
   max_log_mb: 16         # maximum total log size per job (0 = no limit)

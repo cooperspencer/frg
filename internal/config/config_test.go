@@ -100,7 +100,11 @@ func TestRunnerPolicy(t *testing.T) {
 	if err != nil || !cfg.AllowFirstAdmin || strings.Join(cfg.CI.RunnerRepos["builder"], ",") != "alice/app" {
 		t.Fatalf("config: %v, %v", cfg, err)
 	}
-	for _, bad := range []string{"null", "oops", `{"builder":[]}`, `{"builder":["alice/*"]}`} {
+	t.Setenv("FRG_CI_RUNNER_REPOS", `{"builder":["*"]}`)
+	if cfg, err := Load(""); err != nil || strings.Join(cfg.CI.RunnerRepos["builder"], ",") != "*" {
+		t.Fatalf("every repository: %v", err)
+	}
+	for _, bad := range []string{"null", "oops", `{"builder":[]}`, `{"builder":["alice/*"]}`, `{"builder":["*/app"]}`, `{"builder":["**"]}`} {
 		t.Setenv("FRG_CI_RUNNER_REPOS", bad)
 		if _, err := Load(""); err == nil {
 			t.Errorf("accepted %q", bad)

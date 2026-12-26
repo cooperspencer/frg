@@ -103,6 +103,15 @@ func TestRestrictedClaimsAndStaleUpdates(t *testing.T) {
 		}
 		return j
 	}
+	for _, list := range [][]string{{"*"}, {"other/repo", "*"}} { // every repository: the oldest job comes first
+		j, err := st.ClaimJobForRepos(ctx, rn.ID, []string{"docker-socket"}, list)
+		if err != nil || j.RunID == run.ID {
+			t.Fatalf("%v: %v %v", list, j, err)
+		}
+		if _, err := st.db.Exec(`UPDATE jobs SET status='queued', runner_id=NULL WHERE id=?`, j.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
 	old := claim()
 	jobs, err := st.Jobs(ctx, run.ID)
 	if err != nil {
