@@ -2,6 +2,8 @@ module github.com/cooperspencer/frg
 
 go 1.26.0
 
+toolchain go1.26.12
+
 require (
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.3.0
