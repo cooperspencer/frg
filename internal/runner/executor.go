@@ -67,6 +67,7 @@ type dockerExecutor struct {
 	capAdd                        []string // --cap-add capabilities, optional
 	env                           map[string]string
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
+	created                       bool              // there may be a container
 	started                       bool
 }
 
@@ -188,33 +189,18 @@ func normalizeCaps(caps []string) ([]string, error) {
 	return out, nil
 }
 
-func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
-	single, multi, err := partitionEnv(d.env)
-	if err != nil {
-		return fmt.Errorf("invalid environment: %w", err)
-	}
+// limits are the restrictions for every container that runs the job's image,
+// which may be anything.
+func (d *dockerExecutor) limits() ([]string, error) {
+	args := []string{"--security-opt=no-new-privileges:true"}
 	capDrop, err := normalizeCaps(d.capDrop)
 	if err != nil {
-		return fmt.Errorf("invalid cap-drop: %w", err)
+		return nil, fmt.Errorf("invalid cap-drop: %w", err)
 	}
 	capAdd, err := normalizeCaps(d.capAdd)
 	if err != nil {
-		return fmt.Errorf("invalid cap-add: %w", err)
+		return nil, fmt.Errorf("invalid cap-add: %w", err)
 	}
-	d.multi = multi
-
-	// pull explicitly so progress is visible in the log
-	if err := d.cmd(ctx, "image", "inspect", d.image).Run(); err != nil {
-		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, d.image, cReset)
-		pull := d.cmd(ctx, "pull", "-q", d.image)
-		pull.Stdout, pull.Stderr = out, out
-		if err := pull.Run(); err != nil {
-			return fmt.Errorf("pull %s: %w", d.image, err)
-		}
-	}
-	args := []string{"run", "-d", "--name", d.name, "--label", "frg.job=1",
-		"--security-opt=no-new-privileges:true",
-		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}
 	for _, cap := range capDrop {
 		args = append(args, "--cap-drop="+cap)
 	}
@@ -234,6 +220,31 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	if d.cpus != "" {
 		args = append(args, "--cpus", d.cpus)
 	}
+	return args, nil
+}
+
+func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
+	single, multi, err := partitionEnv(d.env)
+	if err != nil {
+		return fmt.Errorf("invalid environment: %w", err)
+	}
+	limits, err := d.limits()
+	if err != nil {
+		return err
+	}
+	d.multi = multi
+
+	// pull explicitly so progress is visible in the log
+	if err := d.cmd(ctx, "image", "inspect", d.image).Run(); err != nil {
+		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, d.image, cReset)
+		pull := d.cmd(ctx, "pull", "-q", d.image)
+		pull.Stdout, pull.Stderr = out, out
+		if err := pull.Run(); err != nil {
+			return fmt.Errorf("pull %s: %w", d.image, err)
+		}
+	}
+	args := append([]string{"run", "-d", "--name", d.name, "--label", "frg.job=1",
+		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}, limits...)
 	if d.network != "" {
 		args = append(args, "--network", d.network)
 	}
@@ -250,6 +261,7 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	}
 	args = append(args, d.image, "-c", "trap 'exit 0' TERM; while :; do sleep 3600 & wait $!; done")
 	c := d.cmd(ctx, args...)
+	d.created = true // even if this fails, for example without a shell in the image
 	if b, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker run: %v: %s", err, b)
 	}
@@ -282,15 +294,31 @@ func (d *dockerExecutor) Fix(ctx context.Context) {
 	}
 }
 
+// Stop removes the container and the workspace. On Linux, files that the job
+// wrote as root can only be removed from inside a container.
 func (d *dockerExecutor) Stop() {
-	if !d.started {
+	if !d.created {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	// files written by root inside the container: remove them from inside
-	d.cmd(ctx, "exec", d.name, "sh", "-c", "rm -rf /workspace/* /workspace/.[!.]* /workspace/..?* 2>/dev/null; true").Run()
-	d.cmd(ctx, "rm", "-f", d.name).Run()
+	const empty = "rm -rf /workspace/* /workspace/.[!.]* /workspace/..?*"
+	run := func(args ...string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		d.cmd(ctx, args...).Run()
+	}
+	if d.started {
+		run("exec", d.name, "sh", "-c", empty)
+	}
+	run("rm", "-f", d.name)
+	if os.RemoveAll(d.ws) != nil && d.started {
+		// The container was killed because the job was cancelled or took too
+		// long: use a new one, with the same limits but no network.
+		limits, _ := d.limits() // Start checked them
+		args := append([]string{"run", "--rm", "--name", d.name + "-cleanup", "--label", "frg.job=1", "--network", "none", "--user", "0",
+			"-v", d.ws + ":/workspace", "--entrypoint", "sh"}, limits...)
+		run(append(args, d.image, "-c", empty)...)
+		run("rm", "-f", d.name+"-cleanup") // if that took too long
+	}
 }
 
 // ---------------------------------------------------------------- shell

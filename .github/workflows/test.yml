@@ -36,6 +36,22 @@ jobs:
 
       # The end-to-end tests drive the real git binary and run CI jobs with
       # the shell executor; git is all they need. The jj test is skipped
-      # unless jj is installed.
+      # unless jj is installed, the ones with containers run below.
       - name: Test
         run: go test ./... -race
+
+  # Jobs in real containers, as a user who isn't root: files that a job writes
+  # as root are only a problem then.
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test the Docker executor
+        env:
+          FRG_TEST_DOCKER: docker
+        run: go test ./internal/e2e -run '^TestDocker' -race -v

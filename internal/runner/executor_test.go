@@ -334,3 +334,47 @@ func TestSocketRequiresExplicitRequest(t *testing.T) {
 		t.Fatal("fork got socket")
 	}
 }
+
+// TestDockerCleanupLimits: the container that removes what the job's couldn't
+// runs the same image, so it gets the same limits, and no network.
+func TestDockerCleanupLimits(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can remove everything")
+	}
+	dir := t.TempDir()
+	ws, calls, docker := filepath.Join(dir, "ws"), filepath.Join(dir, "calls"), filepath.Join(dir, "docker")
+	locked := filepath.Join(ws, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "file"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	if err := os.WriteFile(docker, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	d := &dockerExecutor{bin: docker, name: "job", image: "alpine:3", ws: ws, network: "ci", memory: "64m", cpus: "1", pidsLimit: 50, capDrop: []string{"ALL"}}
+	if err := d.Start(t.Context(), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	d.Stop()
+	b, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cleanup string
+	for _, l := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(l, "run --rm ") {
+			cleanup = l
+		}
+	}
+	for _, want := range []string{"--network none ", "--security-opt=no-new-privileges:true ", "--cap-drop=ALL ", "--memory 64m ", "--cpus 1 ", "--pids-limit 50 "} {
+		if !strings.Contains(cleanup, want) {
+			t.Errorf("no %q in %q", want, cleanup)
+		}
+	}
+}
