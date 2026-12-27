@@ -93,7 +93,7 @@ func (s *repoState) globalKeys(k string) (tea.Cmd, bool) {
 		if !on {
 			msg = "stopped watching"
 		}
-		return do(func() error { return f.Store.Watch(c, u.ID, s.repo.ID, on) }, msg), true
+		return do(func() error { return f.WatchRepo(c, u, s.repo, on) }, msg), true
 	case "f":
 		if u == nil {
 			return toastErr(fmt.Errorf("sign in to fork")), true

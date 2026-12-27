@@ -688,5 +688,5 @@ func (notifReadCmd) Run(c *CLI) error {
 	if err := c.needUser(); err != nil {
 		return err
 	}
-	return c.F.Store.MarkNotificationsRead(c.Ctx, c.User.ID)
+	return c.F.ReadNotifications(c.Ctx, c.User)
 }

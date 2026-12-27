@@ -102,6 +102,9 @@ func pageBounds(w http.ResponseWriter, r *http.Request, n int) (from, to int, er
 			return 0, 0, fmt.Errorf("page must be 1 or more")
 		}
 	}
+	if page-1 > n/limit {
+		return n, n, nil
+	}
 	from = min((page-1)*limit, n)
 	return from, min(from+limit, n), nil
 }
@@ -194,6 +197,24 @@ func toJob(j *store.Job) jobDTO {
 func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h := func(pattern, scopes string, fn apiFunc) { mux.HandleFunc(pattern, s.api(scopes, fn)) }
 	const R = "/api/v1/repos/{owner}/{repo}"
+
+	h("DELETE "+R+"/branches/{name...}", "code:write", s.deleteNamed(s.F.DeleteBranch))
+	h("DELETE "+R+"/tags/{name...}", "code:write", s.deleteNamed(s.F.DeleteTag))
+	h("DELETE "+R+"/releases/{name...}", "code:write", s.deleteNamed(s.F.DeleteRelease))
+	h("GET "+R+"/ci/lint", "code:read ci:read", s.lintPipelines)
+	h("PUT "+R+"/watch", "issues:write", s.watchRepo)
+	h("DELETE "+R+"/watch", "issues:write", s.watchRepo)
+	h("POST /api/v1/notifications/read", "issues:write", s.readNotifications)
+	h("POST /api/v1/users", "site-admin", s.manageSite)
+	h("DELETE /api/v1/users/{name}", "site-admin", s.manageSite)
+	h("DELETE /api/v1/runners/{runner}", "site-admin", s.manageSite)
+	h("GET /api/v1/orgs/{org}/members", "admin", s.members)
+	h("PUT /api/v1/orgs/{org}/members/{user}", "admin", s.members)
+	h("DELETE /api/v1/orgs/{org}/members/{user}", "admin", s.members)
+	h("GET /api/v1/user/ssh-keys", "admin", s.sshKeys)
+	h("POST /api/v1/user/ssh-keys", "admin", s.sshKeys)
+	h("PATCH /api/v1/user/ssh-keys/{id}", "admin", s.sshKeys)
+	h("DELETE /api/v1/user/ssh-keys/{id}", "admin", s.sshKeys)
 
 	h("GET /api/v1/user", "", s.getSelf)
 	h("GET /api/v1/user/gpg-keys", "", s.listSelfGPGKeys)
@@ -912,16 +933,32 @@ func (s *Server) listIssues(prs bool) apiFunc {
 		if st == "all" {
 			st = ""
 		}
-		is, err := s.F.Store.ListIssues(r.Context(), rp.ID, store.IssueFilter{PRs: prs, State: st, Query: r.URL.Query().Get("q")})
+		q := r.URL.Query()
+		filter := store.IssueFilter{PRs: prs, State: st, Query: q.Get("q")}
+		if q.Get("limit") != "" || q.Get("page") != "" {
+			n, err := s.F.Store.CountIssues(r.Context(), rp.ID, filter)
+			if err != nil {
+				return err
+			}
+			from, to, err := pageBounds(w, r, n)
+			if err != nil {
+				return err
+			}
+			if from == to {
+				writeJSON(w, 200, []issueDTO{})
+				return nil
+			}
+			filter.Offset, filter.Limit = from, to-from
+		}
+		is, err := s.F.Store.ListIssues(r.Context(), rp.ID, filter)
 		if err != nil {
 			return err
 		}
-		from, to, err := pageBounds(w, r, len(is))
-		if err != nil {
-			return err
+		if filter.Limit == 0 {
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(is)))
 		}
 		out := []issueDTO{}
-		for _, i := range is[from:to] {
+		for _, i := range is {
 			out = append(out, toIssue(i))
 		}
 		writeJSON(w, 200, out)
@@ -1146,7 +1183,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	writeJSON(w, 200, map[string]any{
 		"pull": toIssue(i), "mergeable": st.Mergeable, "conflicts": st.Conflicts, "commits": len(st.Commits), "files": files,
 		"approvals": st.Approvals, "changes_requested": st.Changes, "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
-		"stacked_on": nums(below), "stacked_below": nums(above),
+		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
 	})
 	return nil
 }

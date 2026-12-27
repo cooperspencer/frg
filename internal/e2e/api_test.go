@@ -210,6 +210,9 @@ func TestAPIReviews(t *testing.T) {
 	}
 	a.call("owner", "PUT", repoAPI+"/protections/main", `{"push":"none","required_approvals":1}`, 200, nil)
 	reviews, comments, merge := pulls+"/1/reviews", pulls+"/1/comments", pulls+"/1/merge"
+	if b := a.call("writer", "GET", pulls+"/1", "", 200, nil); !bytes.Contains(b, []byte(`"needs 1 approval`)) {
+		t.Fatalf("blockers: %s", b)
+	}
 	a.refused("POST", reviews, `{"event":"approve"}`)
 	a.refused("POST", merge, `{}`, "reader")
 	a.call("owner", "POST", reviews, `{"event":"applaud"}`, 400, nil)
@@ -469,4 +472,55 @@ func TestAPIOrgsForksSecrets(t *testing.T) {
 	if b := a.call("owner", "GET", secrets, "", 200, nil); strings.TrimSpace(string(b)) != "[]" {
 		t.Errorf("after deleting them: %s", b)
 	}
+}
+
+func TestAPIManagement(t *testing.T) {
+	a := newAPIEnv(t)
+	a.call("reader", "POST", "/api/v1/users", `{"name":"new"}`, 403, nil)
+	a.call("root", "POST", "/api/v1/users", `{"name":"new"}`, 201, nil)
+	a.call("owner", "POST", "/api/v1/orgs", `{"name":"devs"}`, 201, nil)
+	const members = "/api/v1/orgs/devs/members"
+	a.call("stranger", "GET", members, "", 403, nil)
+	a.call("owner", "PUT", members+"/new", `{"role":"member"}`, 204, nil)
+	if b := a.call("owner", "GET", members, "", 200, nil); !bytes.Contains(b, []byte(`"name": "new"`)) {
+		t.Fatalf("members: %s", b)
+	}
+	a.call("owner", "DELETE", members+"/new", "", 204, nil)
+	a.call("root", "DELETE", "/api/v1/users/new", "", 204, nil)
+	a.call("root", "POST", "/api/v1/runners", `{"name":"worker"}`, 201, nil)
+	a.call("writer", "DELETE", "/api/v1/runners/worker", "", 403, nil)
+	a.call("root", "DELETE", "/api/v1/runners/worker", "", 204, nil)
+	const keys = "/api/v1/user/ssh-keys"
+	for _, name := range []string{"first", "second"} {
+		a.call("reader", "POST", keys, fmt.Sprintf(`{"key":%q,"access":"full"}`, pubKey(t, name)), 204, nil)
+	}
+	var list []struct{ ID int64 }
+	a.call("reader", "GET", keys, "", 200, &list)
+	if len(list) != 2 {
+		t.Fatal(list)
+	}
+	path := fmt.Sprintf("%s/%d", keys, list[0].ID)
+	a.call("reader", "PATCH", path, `{"access":"git-read"}`, 204, nil)
+	a.call("reader", "DELETE", path, "", 204, nil)
+	a.call("reader", "PUT", repoAPI+"/watch", "", 204, nil)
+	a.call("reader", "DELETE", repoAPI+"/watch", "", 204, nil)
+	a.call("reader", "POST", "/api/v1/notifications/read", "", 204, nil)
+	a.call("reader", "GET", repoAPI+"/ci/lint", "", 200, nil)
+	a.call("writer", "POST", repoAPI+"/releases", `{"tag":"one","target":"feat"}`, 201, nil)
+	for _, p := range []string{"/releases/one", "/tags/one", "/branches/feat"} {
+		a.refused("DELETE", repoAPI+p, "", "reader")
+		a.call("writer", "DELETE", repoAPI+p, "", 204, nil)
+	}
+	owner, _ := a.f.Store.UserByName(t.Context(), "owner")
+	grant, err := forge.GrantFrom("admin", "owner/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := a.f.CreateToken(t.Context(), owner, forge.TokenSpec{Name: "limited", Grant: grant})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.tokens["limited"] = token
+	a.call("limited", "GET", keys, "", 403, nil)
+	a.call("limited", "GET", repoAPI+"/ci/lint", "", 403, nil)
 }

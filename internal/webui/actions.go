@@ -97,7 +97,7 @@ func (u *UI) watch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := u.F.Store.Watch(r.Context(), viewer(r).ID, p.Repo.ID, r.PostFormValue("on") != ""); err != nil {
+	if err := u.F.WatchRepo(r.Context(), viewer(r), p.Repo.Repo, r.PostFormValue("on") != ""); err != nil {
 		return err
 	}
 	return see(w, r, p.Repo.Path())
@@ -556,7 +556,7 @@ func (u *UI) inbox(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *UI) inboxRead(w http.ResponseWriter, r *http.Request) error {
-	if err := u.F.Store.MarkNotificationsRead(r.Context(), viewer(r).ID); err != nil {
+	if err := u.F.ReadNotifications(r.Context(), viewer(r)); err != nil {
 		return err
 	}
 	return see(w, r, "/-/inbox")
