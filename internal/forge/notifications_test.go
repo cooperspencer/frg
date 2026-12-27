@@ -140,7 +140,7 @@ func TestWatchPruningAndNotificationAccessFiltering(t *testing.T) {
 		t.Fatalf("carol unread as admin = %d, want 1", n)
 	}
 	carol.IsAdmin = false
-	if err := f.Store.UpdateUser(ctx, carol); err != nil {
+	if err := f.Store.SetAdmin(ctx, carol.ID, carol.IsAdmin); err != nil {
 		t.Fatal(err)
 	}
 	if f.Store.IsWatching(ctx, carol.ID, priv.ID) {

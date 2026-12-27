@@ -68,7 +68,7 @@ func (s *Server) addSelfGPGKey(w http.ResponseWriter, r *http.Request, u *store.
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	k, err := s.F.AddGPGKey(r.Context(), u, cmp.Or(req.ArmoredPublicKey, req.PublicKey))
+	k, err := s.F.AddGPGKey(r.Context(), u, u, cmp.Or(req.ArmoredPublicKey, req.PublicKey))
 	if err != nil {
 		return err
 	}

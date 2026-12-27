@@ -228,9 +228,9 @@ func (x *repoCollabCmd) Run(c *CLI) error {
 		return fmt.Errorf("unknown user %q", x.User)
 	}
 	if x.Role == "remove" {
-		return c.F.Store.RemoveCollaborator(c.Ctx, r.ID, u.ID)
+		return c.F.RemoveCollaborator(c.Ctx, c.User, r, u.ID)
 	}
-	if err := c.F.Store.SetCollaborator(c.Ctx, r.ID, u.ID, x.Role); err != nil {
+	if err := c.F.SetCollaborator(c.Ctx, c.User, r, u.Name, x.Role); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "%s now has %s access to %s\n", u.Name, x.Role, r.FullName())

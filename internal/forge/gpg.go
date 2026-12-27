@@ -9,16 +9,17 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-// AddGPGKey parses an ASCII-armored GPG public key and attaches it to u.
-func (f *Forge) AddGPGKey(ctx context.Context, u *store.User, armored string) (*store.GPGKey, error) {
-	if u == nil || (u.Grant != nil && len(u.Grant.Repos) > 0) {
-		return nil, ErrForbidden
+// AddGPGKey parses an ASCII-armored GPG public key and attaches it to u, as u
+// or a site admin.
+func (f *Forge) AddGPGKey(ctx context.Context, actor, u *store.User, armored string) (*store.GPGKey, error) {
+	if err := canAddKeys(actor, u); err != nil {
+		return nil, err
 	}
 	parsed, err := sigverify.ParseGPGKey(armored)
 	if err != nil {
 		return nil, err
 	}
-	return f.Store.AddGPGKey(ctx, &store.GPGKey{
+	k, err := f.Store.AddGPGKey(ctx, &store.GPGKey{
 		UserID:      u.ID,
 		KeyID:       parsed.KeyID,
 		Fingerprint: parsed.Fingerprint,
@@ -28,6 +29,11 @@ func (f *Forge) AddGPGKey(ctx context.Context, u *store.User, armored string) (*
 		PublicKey:   parsed.PublicKey,
 		ExpiresAt:   parsed.ExpiresAt,
 	})
+	if err != nil {
+		return nil, err
+	}
+	f.audit(actor).Str("user", u.Name).Str("key", k.Fingerprint).Msg("GPG key added")
+	return k, nil
 }
 
 // GPGKeys lists a user's registered GPG keys.

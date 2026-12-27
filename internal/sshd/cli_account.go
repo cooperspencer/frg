@@ -94,7 +94,7 @@ func (x *runnerCreateCmd) Run(c *CLI) error {
 	if x.Labels != "" {
 		labels = strings.Split(x.Labels, ",")
 	}
-	tok, err := c.F.Store.CreateRunner(c.Ctx, x.Name, labels)
+	tok, err := c.F.CreateRunner(c.Ctx, c.User, x.Name, labels)
 	if err != nil {
 		return err
 	}
@@ -118,7 +118,7 @@ func (x *runnerNameCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.Store.DeleteRunner(c.Ctx, r.ID)
+	return c.F.DeleteRunner(c.Ctx, c.User, r.ID)
 }
 
 type runnerLabelsCmd struct {
@@ -168,7 +168,7 @@ func (x *runnerLabelsCmd) Run(c *CLI) error {
 				next = append(next, l)
 			}
 		}
-		if err := c.F.Store.SetRunnerLabels(c.Ctx, r.ID, next); err != nil {
+		if err := c.F.SetRunnerLabels(c.Ctx, c.User, r.ID, next); err != nil {
 			return err
 		}
 		if r, err = c.runnerByName(x.Name); err != nil {
@@ -202,7 +202,7 @@ func (x *runnerToggleCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.Store.SetRunnerEnabled(c.Ctx, r.ID, x.on)
+	return c.F.SetRunnerEnabled(c.Ctx, c.User, r.ID, x.on)
 }
 
 // ---------------------------------------------------------------- users
@@ -289,10 +289,15 @@ func (x *userAdminCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	if u.IsAdmin, err = strconv.ParseBool(x.Admin); err != nil {
+	on, err := strconv.ParseBool(x.Admin)
+	if err != nil {
 		return fmt.Errorf("say true or false, not %q", x.Admin)
 	}
-	return c.F.Store.UpdateUser(c.Ctx, u)
+	actor := c.User
+	if c.Local && actor.ID == u.ID { // frg admin borrows the first admin's account
+		actor = &store.User{Name: "local-admin", IsAdmin: true}
+	}
+	return c.F.SetAdmin(c.Ctx, actor, u, on)
 }
 
 type userAddKeyCmd struct {
@@ -314,7 +319,7 @@ func (x *userAddKeyCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.AddKeyWithAccess(c.Ctx, u, strings.Join(x.Key, " "), access)
+	return c.F.AddKeyWithAccess(c.Ctx, c.User, u, strings.Join(x.Key, " "), access)
 }
 
 type userRenameCmd struct {
@@ -379,7 +384,7 @@ func (x *keyAddCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	if err := c.F.AddKeyWithAccess(c.Ctx, c.User, strings.Join(x.Key, " "), access); err != nil {
+	if err := c.F.AddKeyWithAccess(c.Ctx, c.User, c.User, strings.Join(x.Key, " "), access); err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "key added (%s)\n", access)
@@ -565,14 +570,7 @@ func (x *orgAddCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	if !c.F.CanManageOrg(c.Ctx, c.User, o) {
-		return forge.ErrForbidden
-	}
-	u, err := c.F.Store.UserByName(c.Ctx, x.User)
-	if err != nil || u.IsOrg {
-		return fmt.Errorf("unknown user %q", x.User)
-	}
-	return c.F.Store.SetOrgMember(c.Ctx, o.ID, u.ID, x.Role)
+	return c.F.SetOrgMember(c.Ctx, c.User, o, x.User, x.Role)
 }
 
 type orgRemoveCmd struct {
@@ -595,7 +593,7 @@ func (x *orgRemoveCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.Store.RemoveOrgMember(c.Ctx, o.ID, u.ID)
+	return c.F.RemoveOrgMember(c.Ctx, c.User, o, u.ID)
 }
 
 // ---------------------------------------------------------------- notifications

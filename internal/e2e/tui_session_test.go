@@ -53,8 +53,9 @@ func TestTUISessionReauth(t *testing.T) {
 	if !press("j") || !c.User.SiteAdmin() {
 		t.Fatal("admin session should run as admin")
 	}
-	carol.IsAdmin = false
-	f.Store.UpdateUser(ctx, carol)
+	if err := f.SetAdmin(ctx, e.admin, carol, false); err != nil {
+		t.Fatal(err)
+	}
 	if !press("j") {
 		t.Fatal("a demoted admin keeps their session")
 	}

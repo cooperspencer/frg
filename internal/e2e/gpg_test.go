@@ -103,7 +103,7 @@ func TestGPGAndSSHCommitVerification(t *testing.T) {
 
 	// Set admin email for SSH signature email matching.
 	e.admin.Email = "admin@example.com"
-	if err := f.Store.UpdateUser(ctx, e.admin); err != nil {
+	if err := f.Store.SetProfile(ctx, e.admin.ID, e.admin.FullName, e.admin.Email); err != nil {
 		t.Fatal(err)
 	}
 
@@ -332,7 +332,7 @@ func TestSignedCommitsOnNewBranch(t *testing.T) {
 	ctx := context.Background()
 	f := e.f
 	key, pub := genGPGKey(t, "Admin", "admin@example.com")
-	if _, err := f.AddGPGKey(ctx, e.admin, pub); err != nil {
+	if _, err := f.AddGPGKey(ctx, e.admin, e.admin, pub); err != nil {
 		t.Fatal(err)
 	}
 	r, err := f.CreateRepo(ctx, e.admin, "admin", "signed", "", false)

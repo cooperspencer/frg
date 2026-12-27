@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -296,13 +297,24 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateUser(ctx context.Context, u *User) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE users SET full_name=?, email=?, is_admin=? WHERE id=?`, u.FullName, u.Email, b2i(u.IsAdmin), u.ID)
+func (s *Store) SetProfile(ctx context.Context, userID int64, fullName, email string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET full_name=?, email=? WHERE id=?`, fullName, email, userID)
+	return err
+}
+
+// SetAdmin makes a user a site admin or takes that away, but not from the
+// last one.
+func (s *Store) SetAdmin(ctx context.Context, userID int64, on bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE users SET is_admin=?1 WHERE id=?2
+		AND (?1=1 OR is_org=1 OR EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND is_org=0 AND id<>?2))`, b2i(on), userID)
 	if err != nil {
 		return err
 	}
-	if !u.IsAdmin {
-		return s.PruneWatches(ctx, 0, u.ID)
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errors.New("there has to be another site admin")
+	}
+	if !on {
+		return s.PruneWatches(ctx, 0, userID)
 	}
 	return nil
 }
@@ -397,15 +409,33 @@ func (s *Store) SetOrgMember(ctx context.Context, orgID, userID int64, role stri
 	if role != "owner" && role != "member" {
 		return fmt.Errorf("role must be owner or member")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO org_members(org_id,user_id,role) VALUES (?,?,?)
-		ON CONFLICT(org_id,user_id) DO UPDATE SET role=excluded.role`, orgID, userID, role)
-	return err
-}
-
-func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM org_members WHERE org_id=? AND user_id=?`, orgID, userID)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO org_members(org_id,user_id,role) VALUES (?,?,?)
+		ON CONFLICT(org_id,user_id) DO UPDATE SET role=excluded.role WHERE excluded.role='owner' OR role='member' OR `+otherOwnerSQL, orgID, userID, role)
 	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return errLastOwner
+	}
+	return nil
+}
+
+var errLastOwner = errors.New("an organization needs an owner: make someone else one first")
+
+// otherOwnerSQL: the organization has an owner besides this member.
+const otherOwnerSQL = `EXISTS (SELECT 1 FROM org_members o WHERE o.org_id=org_members.org_id AND o.role='owner' AND o.user_id<>org_members.user_id)`
+
+// RemoveOrgMember refuses to remove the last owner. Someone who isn't a member
+// is no error.
+func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID int64) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM org_members WHERE org_id=? AND user_id=? AND (role='member' OR `+otherOwnerSQL+`)`, orgID, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		if role, err := s.OrgRole(ctx, orgID, userID); err != nil || role != "" {
+			return cmp.Or(err, errLastOwner)
+		}
 	}
 	return s.PruneWatches(ctx, 0, userID)
 }

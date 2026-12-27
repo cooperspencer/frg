@@ -898,6 +898,10 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 - If repository cleanup fails, inspect the leftover repository and wiki directories under
   `data/repos` before reusing the name. Creation, forks and renames refuse existing paths.
 
+- The server log records who changed accounts, site admins, organization members, SSH and GPG keys, email addresses
+  and runners (`"by"` is the person). Access to a repository, and its protection rules, show up in its activity.
+- One site admin and one owner per organization always remain: the last one can't be removed or step down. Nobody
+  changes their own admin flag; another admin does, or `frg admin user admin NAME false` on the server.
 - Terminate TLS for the HTTP port with a reverse proxy (Caddy, nginx) in production; tokens travel in headers.
 - CI secrets are encrypted in the database. The key comes from `FRG_SECRET_KEY`, else
   `secret_key_file`, else `data/secret.key` (created on first start). With the default, the key sits

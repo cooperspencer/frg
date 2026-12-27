@@ -220,11 +220,16 @@ func ParseKey(line string) (gossh.PublicKey, string, error) {
 
 func Fingerprint(pk gossh.PublicKey) string { return gossh.FingerprintSHA256(pk) }
 
+// AddKey adds an SSH key with full access to u's own account.
 func (f *Forge) AddKey(ctx context.Context, u *store.User, line string) error {
-	return f.AddKeyWithAccess(ctx, u, line, store.KeyAccessFull)
+	return f.AddKeyWithAccess(ctx, u, u, line, store.KeyAccessFull)
 }
 
-func (f *Forge) AddKeyWithAccess(ctx context.Context, u *store.User, line, access string) error {
+// AddKeyWithAccess adds an SSH key to u's account, as u or a site admin.
+func (f *Forge) AddKeyWithAccess(ctx context.Context, actor, u *store.User, line, access string) error {
+	if err := canAddKeys(actor, u); err != nil {
+		return err
+	}
 	access, err := store.NormalizeKeyAccess(access)
 	if err != nil {
 		return err
@@ -233,7 +238,11 @@ func (f *Forge) AddKeyWithAccess(ctx context.Context, u *store.User, line, acces
 	if err != nil {
 		return err
 	}
-	return f.Store.AddSSHKeyWithAccess(ctx, u.ID, comment, Fingerprint(pk), strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk))), access)
+	if err := f.Store.AddSSHKeyWithAccess(ctx, u.ID, comment, Fingerprint(pk), strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk))), access); err != nil {
+		return err
+	}
+	f.audit(actor).Str("user", u.Name).Str("key", Fingerprint(pk)).Str("access", access).Msg("SSH key added")
+	return nil
 }
 
 func (f *Forge) UserForKey(ctx context.Context, pk gossh.PublicKey) (*store.User, error) {
@@ -291,11 +300,12 @@ func (f *Forge) AdminCreateUserWithAccess(ctx context.Context, actor *store.User
 		return nil, err
 	}
 	if key != "" {
-		if err := f.AddKeyWithAccess(ctx, u, key, keyAccess); err != nil {
+		if err := f.AddKeyWithAccess(ctx, actor, u, key, keyAccess); err != nil {
 			f.Store.DeleteUser(ctx, u.ID)
 			return nil, err
 		}
 	}
+	f.audit(actor).Str("user", u.Name).Bool("admin", admin).Msg("user created")
 	return u, nil
 }
 
@@ -331,6 +341,7 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	if err := f.Store.DeleteUser(ctx, target.ID); err != nil {
 		return err
 	}
+	f.audit(actor).Str("user", target.Name).Bool("org", target.IsOrg).Msg("user deleted")
 	for _, id := range jobs {
 		f.CI.RemoveJobFiles(id)
 	}
