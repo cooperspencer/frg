@@ -30,16 +30,31 @@ type Server struct {
 	F   *forge.Forge
 	srv *http.Server
 	ui  *webui.UI // nil unless web.enabled
+	// metrics counts requests and connections; nil unless metrics.enabled
+	metrics *metrics
 }
+
+// idleTimeout is how long a kept-alive HTTP connection may wait for its next
+// request.
+const idleTimeout = 2 * time.Minute
 
 func New(f *forge.Forge) *Server {
 	s := &Server{F: f}
+	if f.Cfg.Metrics.Enabled {
+		s.metrics = newMetrics()
+	}
 	if f.Cfg.Web.Enabled {
 		s.ui = webui.New(f)
 	}
 	mux := http.NewServeMux()
 	s.routes(mux)
-	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(mux), ReadHeaderTimeout: 15 * time.Second}
+	// No ReadTimeout or WriteTimeout: pushes, clones and followed logs can
+	// take long. IdleTimeout closes kept-alive connections that wait for a
+	// next request; without it they stay open as long as the client wants.
+	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(mux), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	if s.metrics != nil {
+		s.srv.ConnState = s.metrics.connState
+	}
 	return s
 }
 
@@ -72,6 +87,9 @@ func (s *Server) logging(h http.Handler) http.Handler {
 		t := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(sw, r)
+		if s.metrics != nil {
+			s.metrics.request(sw.code)
+		}
 		// runner polling is noisy; only log failures there
 		if strings.HasPrefix(r.URL.Path, "/api/v1/runner/") && sw.code < 400 {
 			return
@@ -330,6 +348,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 		}
 		w.Write([]byte("ok\n"))
 	})
+	if s.metrics != nil {
+		mux.HandleFunc("GET /metrics", s.serveMetrics)
+	}
 	mux.HandleFunc("GET /api/v1/docs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Write([]byte(APIDocs))

@@ -114,3 +114,52 @@ func TestRunnerPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricsToken(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Metrics.Enabled || cfg.Metrics.Token != "" {
+		t.Fatalf("metrics should be off by default: %+v", cfg.Metrics)
+	}
+	tokFile := write("good.token", "  0123456789abcdef0123456789abcdef\n")
+	cfgFile := write("frg.yaml", "metrics:\n  enabled: true\n  token_file: "+tokFile+"\n")
+	cfg, err = Load(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Metrics.Enabled || cfg.Metrics.Token != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("token from file: %+v", cfg.Metrics)
+	}
+	t.Setenv("FRG_METRICS_TOKEN", "override-token-0123456789abcdef")
+	cfg, err = Load(cfgFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Metrics.Token != "override-token-0123456789abcdef" {
+		t.Fatalf("env override: %q", cfg.Metrics.Token)
+	}
+	t.Setenv("FRG_METRICS_TOKEN", "short")
+	if _, err := Load(cfgFile); err == nil {
+		t.Error("accepted short token")
+	}
+	t.Setenv("FRG_METRICS_TOKEN", "")
+	emptyFile := write("empty.token", "   \n")
+	t.Setenv("FRG_METRICS_TOKEN_FILE", emptyFile)
+	if _, err := Load(""); err == nil {
+		t.Error("accepted empty token file")
+	}
+	t.Setenv("FRG_METRICS_TOKEN_FILE", filepath.Join(dir, "missing.token"))
+	if _, err := Load(""); err == nil {
+		t.Error("accepted missing token file")
+	}
+}

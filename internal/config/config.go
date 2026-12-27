@@ -125,6 +125,16 @@ type Config struct {
 		// MaxObjectMB caps a single Git LFS object (0 = no limit).
 		MaxObjectMB int `yaml:"max_object_mb"`
 	} `yaml:"lfs"`
+
+	Metrics struct {
+		// Enabled serves Prometheus metrics at GET /metrics (default false).
+		// Readers need the metrics token or a site admin's access token.
+		Enabled bool `yaml:"enabled"`
+		// TokenFile holds the bearer token a scraper sends. FRG_METRICS_TOKEN
+		// (the token itself) takes precedence over the file.
+		TokenFile string `yaml:"token_file"`
+		Token     string `yaml:"-"`
+	} `yaml:"metrics"`
 }
 
 // ByInstallation is the value of settings that aren't given and whose default
@@ -194,6 +204,8 @@ func Load(path string) (*Config, error) {
 	env("FRG_SECRET_KEY_FILE", &c.SecretKeyFile)
 	env("FRG_SECRET_KEY", &c.SecretKey)
 	env("FRG_INITIAL_ADMIN_NAME", &c.InitialAdminName)
+	env("FRG_METRICS_TOKEN_FILE", &c.Metrics.TokenFile)
+	env("FRG_METRICS_TOKEN", &c.Metrics.Token)
 	var bad []string
 	envBool := func(k string, dst *bool) {
 		if v := os.Getenv(k); v != "" {
@@ -254,6 +266,7 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
+	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("environment: %s", strings.Join(bad, "; "))
 	}
@@ -275,10 +288,34 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("config: %s can't be negative", name)
 		}
 	}
+	if err := c.loadMetricsToken(); err != nil {
+		return nil, err
+	}
 	if err := (logging.Options{Format: c.Log.Format, Level: c.Log.Level}).Validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return c, nil
+}
+
+// loadMetricsToken reads metrics.token_file unless FRG_METRICS_TOKEN gave the
+// token. A file that can't be read, or a token that is too short to resist
+// guessing, is an error rather than a setting that is silently ignored.
+func (c *Config) loadMetricsToken() error {
+	c.Metrics.Token = strings.TrimSpace(c.Metrics.Token)
+	if c.Metrics.Token == "" && c.Metrics.TokenFile != "" {
+		b, err := os.ReadFile(c.Metrics.TokenFile)
+		if err != nil {
+			return fmt.Errorf("metrics.token_file: %w", err)
+		}
+		c.Metrics.Token = strings.TrimSpace(string(b))
+	}
+	if c.Metrics.TokenFile != "" && c.Metrics.Token == "" {
+		return fmt.Errorf("metrics.token_file: %s is empty", c.Metrics.TokenFile)
+	}
+	if c.Metrics.Token != "" && len(c.Metrics.Token) < 16 {
+		return errors.New("config: the metrics token needs at least 16 characters")
+	}
+	return nil
 }
 
 func (c *Config) Path(parts ...string) string {
@@ -374,6 +411,14 @@ mirror:
   allow_private: false   # let mirrors use remotes on private networks (RFC 1918, ULA, CGNAT)
 lfs:
   max_object_mb: 5120    # largest Git LFS object accepted (0 = no limit)
+metrics:
+  # Prometheus metrics at GET /metrics. Scrapers send the token below as
+  # "Authorization: Bearer <token>"; a site admin's access token with the
+  # site-admin scope works too. No repository or user names are exposed.
+  enabled: false
+  # Create with: openssl rand -hex 32 > /etc/frg/metrics.token && chmod 600 /etc/frg/metrics.token
+  # FRG_METRICS_TOKEN overrides with the token itself.
+  # token_file: /etc/frg/metrics.token
 `
 
 // RegistryHost is the host[:port] of the container registry (the HTTP public

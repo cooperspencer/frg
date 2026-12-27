@@ -59,7 +59,8 @@ func (serveCmd) Help() string {
   FRG_SECRET_KEY_FILE, FRG_SECRET_KEY, FRG_PACKAGES_ENABLED,
   FRG_PACKAGES_MAX_BLOB_MB, FRG_CI_RUNNER_REPOS, FRG_CI_STALE_SECONDS, FRG_CI_MAX_ARTIFACT_MB,
   FRG_CI_MAX_LOG_MB, FRG_MIRROR_ALLOW_LOOPBACK, FRG_MIRROR_ALLOW_PRIVATE,
-  FRG_LFS_MAX_OBJECT_MB, FRG_LOG_FORMAT (pretty|json),
+  FRG_LFS_MAX_OBJECT_MB, FRG_METRICS_ENABLED, FRG_METRICS_TOKEN_FILE, FRG_METRICS_TOKEN,
+  FRG_LOG_FORMAT (pretty|json),
   FRG_LOG_LEVEL (debug|info|warn|error).
 "frg config" prints every option.`
 }
@@ -132,7 +133,7 @@ func (e exitCode) Error() string { return fmt.Sprintf("exit status %d", int(e)) 
 
 func main() {
 	legacyEnv()
-	sshd.Version, webui.Version = version, version
+	sshd.Version, webui.Version, web.Version = version, version, version
 	args := compatArgs(os.Args[1:])
 	var c cli
 	parser, err := newParser(&c)
