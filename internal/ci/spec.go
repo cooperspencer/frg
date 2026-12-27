@@ -167,6 +167,7 @@ type Job struct {
 	Steps        []Step              `yaml:"steps"`
 	Artifacts    []string            `yaml:"artifacts"`
 	Download     []Download          `yaml:"download"`
+	Reports      *Reports            `yaml:"reports"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
@@ -528,6 +529,7 @@ type JobSpec struct {
 	Secrets          []string          `json:"secrets"`
 	Artifacts        []string          `json:"artifacts"`
 	Downloads        []Download        `json:"downloads,omitempty"`
+	Reports          *Reports          `json:"reports,omitempty"`
 	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
 	Packages         []PackagePublish  `json:"packages,omitempty"`
 	Services         []Service         `json:"services,omitempty"` // sorted by name
@@ -703,10 +705,20 @@ func (p *Pipeline) validate() error {
 		if err := j.Cache.Validate(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
 		}
-		if j.Cache != nil {
+		if err := j.Reports.Validate(); err != nil {
+			return fmt.Errorf("job %q: %w", k, err)
+		}
+		if j.Cache != nil || j.Reports != nil {
 			for _, cell := range j.cells() {
-				if err := j.cache(cell).Validate(); err != nil {
-					return fmt.Errorf("job %q: %w", k, err)
+				if j.Cache != nil {
+					if err := j.cache(cell).Validate(); err != nil {
+						return fmt.Errorf("job %q: %w", k, err)
+					}
+				}
+				if j.Reports != nil {
+					if err := j.Reports.Expand(cell).Validate(); err != nil {
+						return fmt.Errorf("job %q: %w", k, err)
+					}
 				}
 			}
 		}
@@ -1034,7 +1046,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
 				Retry: j.Retry, Deployment: j.Deployment,
 			})
