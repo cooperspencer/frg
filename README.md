@@ -455,6 +455,8 @@ frg verifies commit signatures in pure Go (no `gpg` binary needed on the server)
   PR Commits tabs, full signer and key details on the commit page, `repo log` / `repo show`, and
   the `verification` object on commit API responses. Enable **Signed commits** (`--require-signed`)
   in branch protection to reject unsigned or unverified commits on push and pull request merge.
+  A new branch under such a rule may start with commits that are already on the default branch or on
+  another branch that requires signatures; all others are checked, even if they are on some branch or tag.
 
 ### Pull requests from forks need approval
 

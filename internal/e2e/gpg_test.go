@@ -17,6 +17,7 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/sshd"
@@ -321,5 +322,82 @@ func TestGPGAndSSHCommitVerification(t *testing.T) {
 	}
 	if _, err := f.MergePR(ctx, e.admin, r, prGood, "merge"); err != nil {
 		t.Fatalf("expected verified PR merge to succeed, got: %v", err)
+	}
+}
+
+// TestSignedCommitsOnNewBranch: a new branch that requires signatures doesn't
+// accept unsigned commits because they are on some other branch or tag.
+func TestSignedCommitsOnNewBranch(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	f := e.f
+	key, pub := genGPGKey(t, "Admin", "admin@example.com")
+	if _, err := f.AddGPGKey(ctx, e.admin, pub); err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.CreateRepo(ctx, e.admin, "admin", "signed", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := strings.Replace(e.srv.URL, "http://", "http://admin:"+e.token+"@", 1) + "/admin/signed.git"
+	work := t.TempDir()
+	push := func(refspec string) error {
+		t.Helper()
+		c := exec.Command("git", "push", remote, refspec)
+		c.Dir = work
+		out, err := c.CombinedOutput()
+		if err != nil && !strings.Contains(string(out), "is not signed") {
+			t.Fatalf("push %s: %v\n%s", refspec, err, out)
+		}
+		return err
+	}
+	accept := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s was refused: %v", what, err)
+		}
+	}
+	refuse := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s was accepted", what)
+		}
+	}
+
+	// main is older than the rule and has unsigned commits
+	git(t, work, "init", "-q", "-b", "main")
+	writeGPGSignedCommit(t, work, "old.txt", "1\n", "first", "admin@example.com", nil)
+	old := writeGPGSignedCommit(t, work, "old.txt", "2\n", "old unsigned", "admin@example.com", nil)
+	accept("main", push("main"))
+	for _, p := range []string{"release/*", "revert-*"} {
+		if err := f.SetProtection(ctx, e.admin, r, protect.Rule{Pattern: p, Push: protect.PushWrite, RequireSigned: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	accept("a branch from main", push("main:refs/heads/release/1"))
+	accept("creating a branch from main", f.CreateBranch(ctx, e.admin, r, "release/2", "main"))
+
+	writeGPGSignedCommit(t, work, "u.txt", "u\n", "unsigned", "admin@example.com", nil)
+	refuse("an unsigned commit", push("main:refs/heads/release/3"))
+	accept("an unprotected branch", push("main:refs/heads/tmp"))
+	refuse("an unsigned commit on an unprotected branch", push("main:refs/heads/release/3"))
+	refuse("creating a branch from an unprotected one", f.CreateBranch(ctx, e.admin, r, "release/3", "tmp"))
+	accept("a tag", push("main:refs/tags/v1"))
+	refuse("an unsigned commit with a tag", push("main:refs/heads/release/3"))
+	refuse("creating a branch from a tag", f.CreateBranch(ctx, e.admin, r, "release/3", "v1"))
+
+	git(t, work, "reset", "--hard", "-q", old)
+	writeGPGSignedCommit(t, work, "s.txt", "s\n", "signed", "admin@example.com", key)
+	accept("a signed commit", push("main:refs/heads/release/4"))
+	accept("creating a branch from one that requires signatures", f.CreateBranch(ctx, e.admin, r, "release/5", "release/4"))
+
+	// the commit of a revert is the server's, which can't sign it
+	_, err = f.RevertCommit(ctx, e.admin, r, old, forge.RevertOptions{PullRequest: true})
+	refuse("a revert on a branch that requires signatures", err)
+	if err != nil && !strings.Contains(err.Error(), "is not signed") {
+		t.Errorf("revert: %v", err)
+	}
+	if bs, _ := f.Git(r).Branches(ctx); len(bs) != 6 { // main, tmp, release/1, 2, 4, 5
+		t.Errorf("branches: %v", bs)
 	}
 }

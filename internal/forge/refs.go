@@ -58,7 +58,11 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err != nil {
 		return err
 	}
-	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: protect.ZeroSHA, New: sha, Ref: full}, nil); err != nil {
+	access, u := f.protectAccess(ctx, actor, r), protect.Update{Old: protect.ZeroSHA, New: sha, Ref: full}
+	if err := protect.CheckPush(rules, access, u, nil); err != nil {
+		return err
+	}
+	if err := f.checkSigned(ctx, r, rules, access, u); err != nil {
 		return err
 	}
 	g := f.Git(r)

@@ -1,13 +1,16 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"os/exec"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
+	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -16,7 +19,8 @@ import (
 //     itself (`frg hook pre-receive`), with the rules in its environment
 //     (see BeginPush);
 //   - pull request merges (MergePR);
-//   - deleting a branch from the TUI (DeleteBranch).
+//   - branches the server creates or deletes itself (CreateBranch, reverts
+//     and cherry-picks, DeleteBranch).
 
 // Protections lists a repository's rules (readers may see them).
 func (f *Forge) Protections(ctx context.Context, actor *store.User, r *store.Repo) ([]protect.Rule, error) {
@@ -99,6 +103,18 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 		}
 	}
 	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env, nil
+}
+
+// checkSigned applies the signed commits rule to a change the server makes
+// itself, which no pre-receive hook sees.
+func (f *Forge) checkSigned(ctx context.Context, r *store.Repo, rules []protect.Rule, access string, u protect.Update) error {
+	git := func(stdin []byte, args ...string) ([]byte, error) {
+		c := exec.CommandContext(ctx, "git", append([]string{"--git-dir", f.RepoPath(r)}, args...)...)
+		c.Env = append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0")
+		c.Stdin = bytes.NewReader(stdin)
+		return c.Output()
+	}
+	return protect.CheckSigned(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) })
 }
 
 // DeleteBranch deletes a branch unless it is the default or protected.
