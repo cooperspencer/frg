@@ -5,8 +5,10 @@ package ci
 
 import (
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +31,7 @@ const (
 	MaxPipelineFiles = 32  // maximum pipeline files loaded per commit
 	MaxJobSteps      = 100 // maximum steps per job
 	MaxJobPackages   = 32  // maximum package publish entries per job
+	MaxJobServices   = 8   // maximum service containers per job
 	MaxJobTimeout    = 24 * time.Hour
 )
 
@@ -143,8 +146,74 @@ type Job struct {
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
-	Timeout          string           `yaml:"timeout"`
-	If               string           `yaml:"if"` // "always" runs even if needs failed
+	// Services run beside the job, reachable by their key as host name.
+	Services map[string]*Service `yaml:"services"`
+	Timeout  string              `yaml:"timeout"`
+	If       string              `yaml:"if"` // "always" runs even if needs failed
+}
+
+// Service is a container that runs beside a job's own (docker executor only),
+// on a network of the job's own, under the name of its key in services:.
+type Service struct {
+	Name  string            `yaml:"-" json:"name"`
+	Image string            `yaml:"image" json:"image"`
+	Env   map[string]string `yaml:"env" json:"env,omitempty"`
+	// Ready is a shell command run in the service container until it
+	// succeeds; the steps start after that.
+	Ready        string `yaml:"ready" json:"ready,omitempty"`
+	ReadyTimeout string `yaml:"ready_timeout" json:"ready_timeout,omitempty"`
+}
+
+// DefaultReadyTimeout is how long a service may take to become ready.
+const (
+	DefaultReadyTimeout = 2 * time.Minute
+	MaxReadyTimeout     = 30 * time.Minute
+)
+
+var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidServiceName reports whether name can be a service's host name.
+func ValidServiceName(name string) bool { return serviceNameRe.MatchString(name) }
+
+// ReadyWithin is how long the service may take to become ready.
+func (s *Service) ReadyWithin() time.Duration {
+	if d, err := time.ParseDuration(s.ReadyTimeout); err == nil && d > 0 {
+		return d
+	}
+	return DefaultReadyTimeout
+}
+
+func (s *Service) check(name string) error {
+	if !ValidServiceName(name) {
+		return fmt.Errorf("service name %q must be a host name: lower-case letters, digits and -, at most 63", clip(name))
+	}
+	if s == nil {
+		return fmt.Errorf("service %q is empty", name)
+	}
+	if !ValidImage(s.Image) {
+		return fmt.Errorf("service %q: image is missing or invalid", name)
+	}
+	for k, v := range s.Env {
+		if err := ValidEnvName(k); err != nil {
+			return fmt.Errorf("service %q env: %w", name, err)
+		}
+		if strings.ContainsAny(v, "\x00\r\n") {
+			return fmt.Errorf("service %q env %q: the value must be one line without NUL bytes", name, k)
+		}
+	}
+	if len(s.Ready) > 4096 || strings.IndexByte(s.Ready, 0) >= 0 {
+		return fmt.Errorf("service %q: ready must be at most 4096 bytes without NUL bytes", name)
+	}
+	if s.ReadyTimeout != "" {
+		d, err := time.ParseDuration(s.ReadyTimeout)
+		if err != nil || d < time.Second || d > MaxReadyTimeout {
+			return fmt.Errorf("service %q: ready_timeout must be a duration between 1s and %s", name, MaxReadyTimeout)
+		}
+		if s.Ready == "" {
+			return fmt.Errorf("service %q: ready_timeout needs a ready command", name)
+		}
+	}
+	return nil
 }
 
 // PackagePublish declares files produced by a job to upload to frg's package
@@ -241,6 +310,7 @@ type JobSpec struct {
 	Artifacts        []string          `json:"artifacts"`
 	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
 	Packages         []PackagePublish  `json:"packages,omitempty"`
+	Services         []Service         `json:"services,omitempty"` // sorted by name
 	Timeout          time.Duration     `json:"timeout"`
 	Labels           []string          `json:"labels"`
 	Needs            []string          `json:"needs"`
@@ -360,6 +430,14 @@ func (p *Pipeline) validate() error {
 				if strings.IndexByte(field, 0) >= 0 {
 					return fmt.Errorf("job %q packages[%d]: field contains NUL byte", k, pi)
 				}
+			}
+		}
+		if len(j.Services) > MaxJobServices {
+			return fmt.Errorf("job %q: too many services (%d, max %d)", k, len(j.Services), MaxJobServices)
+		}
+		for name, svc := range j.Services {
+			if err := svc.check(name); err != nil {
+				return fmt.Errorf("job %q: %w", k, err)
 			}
 		}
 		for ek, ev := range j.Env {
@@ -692,13 +770,23 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 					}
 				}
 			}
+			var services []Service
+			for _, name := range slices.Sorted(maps.Keys(j.Services)) {
+				svc := j.Services[name]
+				env := make(map[string]string, len(svc.Env))
+				for k, v := range svc.Env {
+					env[k] = interpolate(v, cell)
+				}
+				services = append(services, Service{Name: name, Image: interpolate(svc.Image, cell), Env: env,
+					Ready: interpolate(svc.Ready, cell), ReadyTimeout: svc.ReadyTimeout})
+			}
 			timeout := time.Hour
 			if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Timeout: timeout,
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
 			})
 		}
@@ -752,6 +840,35 @@ func matrixCells(m map[string][]string) []map[string]string {
 
 // RunnerProtocol 2 requires the attempt number on all job updates.
 const RunnerProtocol = 2
+
+// Features that a runner names in its claim. A job that needs one fails at
+// once on a runner without it, instead of running without what it asked for.
+const FeatureServices = "services"
+
+// RunnerFeatures are the features of this version's runner.
+var RunnerFeatures = []string{FeatureServices}
+
+// RunnerNeeds describes what a runner must offer for the job beyond its labels, for
+// ci lint.
+func (s *JobSpec) RunnerNeeds() string {
+	if len(s.Services) == 0 {
+		return ""
+	}
+	names := make([]string, len(s.Services))
+	for i, svc := range s.Services {
+		names[i] = svc.Name
+	}
+	return "services " + strings.Join(names, ", ") + " need a runner with the docker executor (docker or podman)"
+}
+
+// Missing lists the features that the job needs and a runner with have lacks.
+func (s *JobSpec) Missing(have []string) []string {
+	var out []string
+	if len(s.Services) > 0 && !slices.Contains(have, FeatureServices) {
+		out = append(out, FeatureServices)
+	}
+	return out
+}
 
 // JobPayload is what the server hands to a runner when it claims a job.
 type JobPayload struct {
