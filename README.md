@@ -374,6 +374,17 @@ jobs:
         files: [dist/*]
         replace: true
 
+  deploy:
+    image: alpine
+    needs: [build, test]
+    download:                    # artifacts of needed jobs, put in place before the first step
+      - build                    # all artifacts of all matrix cells of build
+      - job: test
+        artifacts: [report.xml]  # by name; a directory is <name>.tar.gz and is unpacked
+        matrix: {go: "1.23"}     # one matrix cell (${{ matrix.* }} of this job works too)
+        path: reports            # directory in the workspace, default its root
+    steps: ["./dist/app deploy"]
+
   notify:
     image: alpine
     needs: build
@@ -388,6 +399,19 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 `FRG_JOB`, `FRG_JOB_ID`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
+
+#### Artifacts between jobs
+
+`download` brings artifacts of the jobs in `needs` of the same run into the workspace after the
+checkout, also when the jobs ran on different runners: `ci lint` refuses other jobs, matrix values the
+job doesn't have and paths outside the workspace. Files keep their names and directories are unpacked
+as they were uploaded (`artifacts: [dist]` gives `dist/…`). Nothing is replaced: two artifacts with the
+same file, or a file that the checkout has, fail the job, so select one matrix cell or give a `path`.
+If an artifact is missing, because the job didn't upload it or it has expired, the job fails before
+its first step and its log says which one. Only files and directories are unpacked, never links or
+names that lead outside the workspace, and the artifacts of one job unpack to at most 10 GB in
+100,000 files (`--max-download-mb`, `--max-download-files` of the runner). The server streams them
+from disk. Runners older than this version can't take such jobs: the job fails and says so.
 
 #### How long logs and artifacts are kept
 
@@ -455,6 +479,29 @@ timeout, cancellation or a killed runner). They get the runner's limits for job 
 `--memory 2g`, a job with two services can use 6 GB. They need the docker executor; the shell executor
 fails such jobs, and `ci lint` notes which jobs need it. `${{ matrix.key }}` works in their `image`,
 `env` and `ready`. The image's own command runs; there is no `command:` yet.
+
+**Including jobs.** Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
+relative to the repository root. Keep templates outside `.frg/pipelines/` to avoid starting
+them as standalone pipelines. Job names must be unique. Use `needs` across files as usual.
+Templates may contain `jobs`, nested `include` and typed `inputs`. The limits per pipeline are
+eight levels, 32 files and 1 MiB combined. Reruns use the stored expanded job specifications.
+
+A template with `inputs: {version: int, verbose: bool, target: string}` receives all three
+values as `INPUT_VERSION`, `INPUT_VERBOSE` and `INPUT_TARGET` in its jobs' environment.
+For instance, a template in another repository on the same forge can be imported with
+
+```yaml
+include:
+  - repo: tools/builds
+    ref: refs/tags/v1
+    file: ci/check.yml
+    with: {version: 2, verbose: true, target: linux}
+```
+
+Use a full commit ID or a protected tag. Expanded jobs are visible to readers of the consuming
+repository, so external templates must be readable anonymously and cannot request secrets.
+Only include trusted code. It runs with the job's ordinary workspace and token permissions.
+Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.
 
 **Building images.** Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
@@ -861,7 +908,7 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
 - **Orchestration vs. execution**: the server decides what runs and when (trigger matching,
   matrix expansion, dependency graph, cancellation, stale-runner reaping). Runners are stateless
   pull-based agents: they claim a job, clone with a short-lived job-scoped token, run the steps,
-  stream logs, heartbeat (which is also how cancellation reaches them), upload artifacts, report.
+  stream logs, heartbeat (which is also how cancellation reaches them), upload and download artifacts, report.
 - **Git** is handled by the real `git` binary (`upload-pack`, `receive-pack`, `http-backend`,
   `merge-tree`), so repositories are byte-for-byte standard. A post-receive
   hook that frg sets up itself (in `data/hooks`) reports which refs a push changed, to record
@@ -910,8 +957,8 @@ The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
 `FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
 `FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host),
-`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP` and
-`FRG_RUNNER_CAP_ADD`.
+`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP`,
+`FRG_RUNNER_CAP_ADD`, `FRG_RUNNER_MAX_DOWNLOAD_MB` and `FRG_RUNNER_MAX_DOWNLOAD_FILES`.
 
 **Logging** goes to stderr, either human-readable or as JSON lines (for journald, Docker, Loki, …):
 
@@ -1079,28 +1126,3 @@ FRG_TEST_DOCKER=docker go test ./internal/e2e -run 'TestDocker|TestKilledRunner'
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```
-
-### Including pipeline jobs
-
-Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
-relative to the repository root. Keep templates outside `.frg/pipelines/` to avoid starting
-them as standalone pipelines. Job names must be unique. Use `needs` across files as usual.
-Templates may contain `jobs`, nested `include` and typed `inputs`. The limits per pipeline are
-eight levels, 32 files and 1 MiB combined. Reruns use the stored expanded job specifications.
-
-A template with `inputs: {version: int, verbose: bool, target: string}` receives all three
-values as `INPUT_VERSION`, `INPUT_VERBOSE` and `INPUT_TARGET` in its jobs' environment.
-For instance, a template in another repository on the same forge can be imported with
-
-```yaml
-include:
-  - repo: tools/builds
-    ref: refs/tags/v1
-    file: ci/check.yml
-    with: {version: 2, verbose: true, target: linux}
-```
-
-Use a full commit ID or a protected tag. Expanded jobs are visible to readers of the consuming
-repository, so external templates must be readable anonymously and cannot request secrets.
-Only include trusted code. It runs with the job's ordinary workspace and token permissions.
-Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.

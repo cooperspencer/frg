@@ -2,13 +2,16 @@ package forge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -51,8 +54,9 @@ func (f *Forge) artifactRoom(ctx context.Context, repoID, jobID int64, name stri
 }
 
 // SaveArtifact stores an artifact of job, which the caller has checked to be
-// running. size is -1 if it isn't known yet.
-func (f *Forge) SaveArtifact(ctx context.Context, job *store.Job, name string, body io.Reader, size int64) (*store.Artifact, error) {
+// running. size is -1 if it isn't known yet. archive marks a directory that
+// the runner packed as .tar.gz.
+func (f *Forge) SaveArtifact(ctx context.Context, job *store.Job, name string, archive bool, body io.Reader, size int64) (*store.Artifact, error) {
 	name = filepath.Base(name)
 	if name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
 		return nil, errors.New("artifact name required")
@@ -86,7 +90,7 @@ func (f *Forge) SaveArtifact(ctx context.Context, job *store.Job, name string, b
 		return nil, tooLarge
 	}
 	dir := f.ArtifactDir(job.ID)
-	a := &store.Artifact{JobID: job.ID, Name: name, Size: n, Path: filepath.Join(dir, name)}
+	a := &store.Artifact{JobID: job.ID, Name: name, Size: n, Path: filepath.Join(dir, name), Archive: archive}
 	f.expireMu.Lock()
 	defer f.expireMu.Unlock()
 	return a, f.CI.PublishJobFile(ctx, job, func() error {
@@ -115,4 +119,110 @@ func (f *Forge) SaveArtifact(ctx context.Context, job *store.Job, name string, b
 		}
 		return nil
 	})
+}
+
+// maxJobDownloads bounds the artifacts that one job downloads.
+const maxJobDownloads = 1000
+
+// ErrArtifactUnavailable is the reason that a job can't get the artifacts it
+// downloads: the job fails before its steps.
+var ErrArtifactUnavailable = errors.New("artifact unavailable")
+
+// JobDownloads finds the artifacts that the downloads of a job's spec select
+// among the jobs of the same run. An artifact that should be there and isn't
+// is an ErrArtifactUnavailable.
+func (f *Forge) JobDownloads(ctx context.Context, job *store.Job, spec *ci.JobSpec) ([]ci.ArtifactDownload, error) {
+	if len(spec.Downloads) == 0 {
+		return nil, nil
+	}
+	jobs, err := f.Store.Jobs(ctx, job.RunID)
+	if err != nil {
+		return nil, err
+	}
+	arts, err := f.Store.RunArtifacts(ctx, job.RunID)
+	if err != nil {
+		return nil, err
+	}
+	byJob := map[int64][]store.Artifact{}
+	for _, a := range arts {
+		byJob[a.JobID] = append(byJob[a.JobID], a)
+	}
+	unavailable := func(format string, a ...any) error {
+		return fmt.Errorf("%w: %s", ErrArtifactUnavailable, fmt.Sprintf(format, a...))
+	}
+	var out []ci.ArtifactDownload
+	for _, d := range spec.Downloads {
+		found := false
+		for _, src := range jobs {
+			if !downloadFrom(spec, &d, src) {
+				continue
+			}
+			found = true
+			names := map[string]bool{}
+			for _, a := range byJob[src.ID] {
+				if !d.Wants(a.Name) {
+					continue
+				}
+				names[a.Name] = true
+				if len(out) == maxJobDownloads {
+					return nil, unavailable("a job can download at most %d artifacts", maxJobDownloads)
+				}
+				out = append(out, ci.ArtifactDownload{ID: a.ID, Name: a.Name, Job: src.Name, Size: a.Size, Archive: a.Archive, Path: d.Path})
+			}
+			if len(d.Artifacts) == 0 && len(names) == 0 {
+				return nil, unavailable("job %q (%s) has no artifacts: it uploaded none, or they have expired", src.Name, src.Status)
+			}
+			for _, n := range d.Artifacts {
+				if !names[n] {
+					return nil, unavailable("job %q (%s) has no artifact %q: it wasn't uploaded, or it has expired", src.Name, src.Status, n)
+				}
+			}
+		}
+		if !found {
+			return nil, unavailable("no job %q of this run matches the download", d.Job)
+		}
+	}
+	return out, nil
+}
+
+// downloadFrom reports whether download d of a job with spec takes artifacts
+// from src, a job of the same run.
+func downloadFrom(spec *ci.JobSpec, d *ci.Download, src *store.Job) bool {
+	if !slices.Contains(spec.Needs, src.Key) {
+		return false
+	}
+	var s ci.JobSpec
+	if json.Unmarshal([]byte(src.Spec), &s) != nil {
+		return false
+	}
+	return d.Selects(src.Key, s.Matrix)
+}
+
+// DownloadArtifact returns the artifact with this id if job, which the caller
+// has checked to be running, may download it: it belongs to a job of the same
+// run that one of job's downloads selects.
+func (f *Forge) DownloadArtifact(ctx context.Context, job *store.Job, id int64) (*store.Artifact, *os.File, error) {
+	a, err := f.Store.ArtifactByID(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	src, err := f.Store.JobByID(ctx, a.JobID)
+	if err != nil {
+		return nil, nil, err
+	}
+	var spec ci.JobSpec
+	if err := json.Unmarshal([]byte(job.Spec), &spec); err != nil {
+		return nil, nil, err
+	}
+	allowed := src.RunID == job.RunID && slices.ContainsFunc(spec.Downloads, func(d ci.Download) bool {
+		return d.Wants(a.Name) && downloadFrom(&spec, &d, src)
+	})
+	if !allowed {
+		return nil, nil, fmt.Errorf("%w: job %d doesn't download artifact %d", store.ErrNotFound, job.ID, id)
+	}
+	file, err := os.Open(a.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, fmt.Errorf("%w: artifact %q has expired", store.ErrNotFound, a.Name)
+	}
+	return a, file, err
 }

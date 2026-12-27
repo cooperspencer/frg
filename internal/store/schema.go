@@ -706,4 +706,10 @@ ALTER TABLE pipeline_runs ADD COLUMN concurrency_group TEXT NOT NULL DEFAULT '';
 ALTER TABLE pipeline_runs ADD COLUMN supersede INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX runs_group ON pipeline_runs(repo_id,ref,pr_number,protected,concurrency_group,id) WHERE status IN ('pending','running');
 `,
+
+	// 29: artifacts that are directories packed by the runner, which jobs
+	// downloading them unpack (0 for those uploaded before).
+	`
+ALTER TABLE artifacts ADD COLUMN archive INTEGER NOT NULL DEFAULT 0;
+`,
 }

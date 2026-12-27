@@ -58,7 +58,10 @@ type Config struct {
 	CapDrop   []string // --cap-drop (e.g. "ALL" to lock down job containers)
 	CapAdd    []string // --cap-add (e.g. "CHOWN", "SETUID", "SETGID")
 	Pull      string   // when to ask the registry for an image: "always" (default) or "missing"
-	Version   string
+	// What the artifacts one job downloads may unpack to (0 = default).
+	MaxDownloadMB    int
+	MaxDownloadFiles int
+	Version          string
 }
 
 type Runner struct {
@@ -93,6 +96,15 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	case "always", "missing":
 	default:
 		return nil, fmt.Errorf("--pull must be always or missing, not %q", cfg.Pull)
+	}
+	if cfg.MaxDownloadMB < 0 || cfg.MaxDownloadFiles < 0 {
+		return nil, errors.New("--max-download-mb and --max-download-files can't be negative")
+	}
+	if cfg.MaxDownloadMB == 0 {
+		cfg.MaxDownloadMB = defaultMaxDownloadMB
+	}
+	if cfg.MaxDownloadFiles == 0 {
+		cfg.MaxDownloadFiles = defaultMaxDownloadFiles
 	}
 	if cfg.WorkDir == "" {
 		cfg.WorkDir = filepath.Join(os.TempDir(), "frg-runner")
@@ -206,8 +218,12 @@ func (r *Runner) do(ctx context.Context, method, path string, body io.Reader, co
 
 // uploadArtifact sends one artifact. Uploads may be large: the job's own
 // timeout limits them, not the short one for other requests.
-func (r *Runner) uploadArtifact(ctx context.Context, p *ci.JobPayload, name string, body io.Reader) error {
+// archive marks a directory packed as .tar.gz.
+func (r *Runner) uploadArtifact(ctx context.Context, p *ci.JobPayload, name string, archive bool, body io.Reader) error {
 	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts?attempt=%d&name=%s", p.JobID, p.Attempt, urlQueryEscape(name))
+	if archive {
+		path += "&archive=1"
+	}
 	_, err := r.doWith(&http.Client{Transport: r.http.Transport}, ctx, "POST", path, body, "application/octet-stream", nil)
 	return err
 }
@@ -622,6 +638,13 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		out.Printf("%s[frg] checkout failed: %v%s\n", cRed, err, cReset)
 		return "error", -1
 	}
+	if len(p.Downloads) > 0 {
+		out.Printf("%s%s▸ download%s %sartifacts of needed jobs%s\n", cBold, cCyan, cReset, cDim, cReset)
+		if err := r.downloadArtifacts(ctx, p, ws, out); err != nil {
+			out.Printf("%s[frg] download failed, so no step runs: %v%s\n", cRed, err, cReset)
+			return "failure", -1
+		}
+	}
 
 	env := map[string]string{}
 	for k, v := range p.Env {
@@ -932,7 +955,7 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 			defer wg.Done()
 			pw.CloseWithError(tarDir(pw, root, rel))
 		}()
-		err := r.uploadArtifact(ctx, p, name, pr)
+		err := r.uploadArtifact(ctx, p, name, true, pr)
 		pr.Close()
 		wg.Wait()
 		if err != nil {
@@ -956,7 +979,7 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
 		return true
 	}
-	if err := r.uploadArtifact(ctx, p, name, f); err != nil {
+	if err := r.uploadArtifact(ctx, p, name, false, f); err != nil {
 		fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
 		return false
 	}

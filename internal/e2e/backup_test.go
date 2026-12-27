@@ -90,7 +90,7 @@ func newBackupEnv(t *testing.T) *backupEnv {
 	e.job, err = f.CI.Assign(ctx, rn.ID, jobs[0].ID)
 	must(err)
 	must(f.Logs.Append(e.job.ID, []byte("the log\n")))
-	_, err = f.SaveArtifact(ctx, e.job, "out.txt", strings.NewReader("the artifact"), 12)
+	_, err = f.SaveArtifact(ctx, e.job, "out.txt", false, strings.NewReader("the artifact"), 12)
 	must(err)
 	as, err := f.Store.RunArtifacts(ctx, run.ID)
 	must(err)

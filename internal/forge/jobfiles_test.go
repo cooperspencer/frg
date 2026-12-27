@@ -387,7 +387,7 @@ func TestArtifactLimits(t *testing.T) {
 		if known {
 			n = int64(size)
 		}
-		_, err := f.SaveArtifact(ctx, job, name, bytes.NewReader(make([]byte, size)), n)
+		_, err := f.SaveArtifact(ctx, job, name, false, bytes.NewReader(make([]byte, size)), n)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v, want %q", name, err, want)
 		}
@@ -419,7 +419,7 @@ func TestArtifactLimits(t *testing.T) {
 	var saved atomic.Int32
 	for i := range 6 { // 2 MB each, 3 MB left
 		wg.Go(func() {
-			if _, err := f.SaveArtifact(ctx, two, fmt.Sprint(i), bytes.NewReader(make([]byte, 2*mb)), -1); err == nil {
+			if _, err := f.SaveArtifact(ctx, two, fmt.Sprint(i), false, bytes.NewReader(make([]byte, 2*mb)), -1); err == nil {
 				saved.Add(1)
 			} else if !strings.Contains(err.Error(), "this repository's artifacts can have 8 MB") {
 				t.Error(err)

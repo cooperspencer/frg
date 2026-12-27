@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -22,7 +24,8 @@ import (
 //	POST /api/v1/runner/jobs/{id}/log      raw bytes appended to the job log
 //	POST /api/v1/runner/jobs/{id}/heartbeat -> {"cancel": bool}
 //	POST /api/v1/runner/jobs/{id}/finish   {status, exit_code}
-//	POST /api/v1/runner/jobs/{id}/artifacts?name=x  raw bytes
+//	POST /api/v1/runner/jobs/{id}/artifacts?name=x[&archive=1]  raw bytes
+//	GET  /api/v1/runner/jobs/{id}/artifacts/{aid}  an artifact in the payload's downloads
 //
 // Claim long-polls for up to ~25s so idle runners don't hammer the server.
 
@@ -48,6 +51,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/heartbeat", s.runnerAuth(s.heartbeat))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/finish", s.runnerAuth(s.finish))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/artifacts", s.runnerAuth(s.uploadArtifact))
+	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/artifacts/{aid}", s.runnerAuth(s.downloadArtifact))
 }
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
@@ -80,11 +84,19 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	for {
 		j, err := s.F.ClaimJob(r.Context(), rn.ID, req.Labels)
 		if err == nil {
-			p, err := s.payload(r.Context(), j)
+			p, err := s.payload(r.Context(), j, req.Features)
 			if err == nil {
 				if missing := p.Spec.Missing(req.Features); len(missing) > 0 {
 					err = fmt.Errorf("runner %s is too old for this job, which uses %s; upgrade the runner", rn.Name, strings.Join(missing, ", "))
 				}
+			}
+			if errors.Is(err, forge.ErrArtifactUnavailable) {
+				// the job's fault, not the server's: fail it before its steps and look for other work
+				s.F.Logs.Append(j.ID, []byte("\x1b[31m[frg] "+err.Error()+"\x1b[0m\n"))
+				if err := s.F.CI.JobFinished(r.Context(), j, store.StatusFailure, -1); err != nil {
+					return err
+				}
+				continue
 			}
 			if err != nil {
 				s.F.Logs.Append(j.ID, []byte("[frg] failed to prepare job: "+err.Error()+"\n"))
@@ -116,7 +128,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	}
 }
 
-func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, error) {
+func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (*ci.JobPayload, error) {
 	run, err := s.F.Store.RunByID(ctx, j.RunID)
 	if err != nil {
 		return nil, err
@@ -130,6 +142,13 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 		return nil, err
 	}
 	if err := s.F.CI.FilterSteps(ctx, run, &spec); err != nil {
+		return nil, err
+	}
+	if len(spec.Downloads) > 0 && !slices.Contains(features, ci.RunnerFeatureDownload) {
+		return nil, fmt.Errorf("%w: this job downloads artifacts, which this runner's version can't: upgrade the runner", forge.ErrArtifactUnavailable)
+	}
+	downloads, err := s.F.JobDownloads(ctx, j, &spec)
+	if err != nil {
 		return nil, err
 	}
 	secrets, err := s.F.JobSecrets(ctx, repo, run, spec.Secrets)
@@ -183,7 +202,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 	return &ci.JobPayload{
 		Attempt: j.Attempt, JobID: j.ID, RunID: run.ID, RunNumber: run.Number, Repo: repo.FullName(),
 		CloneURL: s.F.Cfg.HTTPCloneURL(repo.FullName()), CloneUser: "frg-job", CloneToken: s.F.JobToken(j.ID, j.Attempt), LFS: repo.LFS,
-		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets.Values, Env: env,
+		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets.Values, Env: env, Downloads: downloads,
 	}, nil
 }
 
@@ -272,10 +291,31 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, rn *stor
 	if err != nil {
 		return err
 	}
-	a, err := s.F.SaveArtifact(r.Context(), j, r.URL.Query().Get("name"), r.Body, r.ContentLength)
+	a, err := s.F.SaveArtifact(r.Context(), j, r.URL.Query().Get("name"), r.URL.Query().Get("archive") == "1", r.Body, r.ContentLength)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 201, map[string]int64{"id": a.ID})
+	return nil
+}
+
+// downloadArtifact streams an artifact of the same run to a job that
+// downloads it.
+func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "aid")
+	if err != nil {
+		return err
+	}
+	a, f, err := s.F.DownloadArtifact(r.Context(), j, id)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, a.Name, a.CreatedAt, f)
 	return nil
 }
