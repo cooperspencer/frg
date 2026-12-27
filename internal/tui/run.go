@@ -1,7 +1,11 @@
 package tui
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"charm.land/bubbles/v2/viewport"
@@ -9,6 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/cooperspencer/frg/internal/ci"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -25,19 +30,24 @@ type RunPage struct {
 	log     viewport.Model
 
 	jobID    int64
-	logBuf   strings.Builder
-	logCh    <-chan []byte
-	unsub    func()
+	attempt  int
+	warnings string       // above the log
+	logBuf   bytes.Buffer // the end of the log
+	logCut   bool         // logBuf isn't all of it
+	stream   *forge.LogStream
 	follow   bool
 	focusLog bool
 	w, h     int
 	side     bool
-	gen      int // subscription generation, to drop stale chunks
 }
 
+// maxLogShown bounds what an open page keeps of a log.
+const maxLogShown = 1 << 20
+
 type logChunkMsg struct {
-	gen  int
+	from *forge.LogStream // to drop those of a job shown before
 	data []byte
+	err  error
 }
 
 func NewRunPage(ctx *Ctx, r *store.Repo, run *store.Run) *RunPage {
@@ -101,6 +111,19 @@ func (p *RunPage) loadJobs() {
 	p.jobs.SetRows(rows)
 }
 
+// reload shows the jobs as they are now, and the log of another job or attempt
+// if one is selected now.
+func (p *RunPage) reload() tea.Cmd {
+	p.loadJobs()
+	if j := p.selectedJob(); j != nil && (j.ID != p.jobID || j.Attempt != p.attempt) {
+		return p.subscribe()
+	}
+	if p.logBuf.Len() == 0 {
+		p.renderLog() // says what the job waits for
+	}
+	return nil
+}
+
 func (p *RunPage) selectedJob() *store.Job {
 	if r := p.jobs.Selected(); r != nil {
 		return r.Data.(*store.Job)
@@ -111,45 +134,91 @@ func (p *RunPage) selectedJob() *store.Job {
 // subscribe (re)attaches the log view to the selected job.
 func (p *RunPage) subscribe() tea.Cmd {
 	j := p.selectedJob()
-	if p.unsub != nil {
-		p.unsub()
-		p.unsub = nil
-	}
-	p.gen++
+	p.Close()
 	p.logBuf.Reset()
+	p.warnings, p.logCut = "", false
 	if j == nil {
-		p.jobID = 0
+		p.jobID, p.attempt = 0, 0
 		if p.run.Error != "" {
 			p.logBuf.WriteString(p.ctx.St.Error.Render("Pipeline definition error:") + "\n\n" + SanitizeText(p.run.Error) + "\n")
 		}
 		p.renderLog()
 		return nil
 	}
-	p.jobID = j.ID
+	p.jobID, p.attempt = j.ID, j.Attempt
 	if len(p.run.Warnings) > 0 {
-		p.logBuf.WriteString(p.ctx.St.StatusRun.Render(ci.WarningNote) + "\n")
+		p.warnings = p.ctx.St.StatusRun.Render(ci.WarningNote) + "\n"
 		for _, w := range p.run.Warnings {
-			p.logBuf.WriteString("  " + SanitizeText(w) + "\n")
+			p.warnings += "  " + SanitizeText(w) + "\n"
 		}
-		p.logBuf.WriteString("\n")
+		p.warnings += "\n"
 	}
-	snap, ch, cancel := p.ctx.F.Logs.Subscribe(j.ID)
-	p.logBuf.Write(snap)
-	p.logCh, p.unsub = ch, cancel
+	opt := forge.LogOptions{Last: maxLogShown, User: func(context.Context) (*store.User, error) { return nil, nil }}
+	if c := p.ctx; c.User != nil {
+		id := c.User.ID // not the pointer: reauth changes the account while the stream reads
+		opt.User = func(ctx context.Context) (*store.User, error) {
+			return c.F.SessionUser(ctx, id, c.PubKey, (*store.SSHKey).AllowsTUI)
+		}
+	}
+	st, err := p.ctx.F.FollowLog(p.ctx.Ctx, p.repo, j, opt)
+	var cmd tea.Cmd
+	if err == nil {
+		p.stream, p.logCut = st, st.Skipped()
+		b := make([]byte, maxLogShown)
+		var n int
+		n, err = st.ReadNow(b)
+		if b = b[:n]; p.logCut {
+			b = b[bytes.IndexByte(b, '\n')+1:]
+		}
+		p.logBuf.Write(b)
+		cmd = waitLog(st)
+	}
+	p.logEnd(err)
 	p.renderLog()
 	if p.follow {
 		p.log.GotoBottom()
 	}
-	return p.waitLog(p.gen, ch)
+	return cmd
 }
 
-func (p *RunPage) waitLog(gen int, ch <-chan []byte) tea.Cmd {
+func waitLog(st *forge.LogStream) tea.Cmd {
 	return func() tea.Msg {
-		b, ok := <-ch
-		if !ok {
-			return nil
-		}
-		return logChunkMsg{gen, b}
+		b := make([]byte, 64<<10)
+		n, err := st.Read(b)
+		return logChunkMsg{st, b[:n], err}
+	}
+}
+
+// logEnd shows why the log can't be read further.
+func (p *RunPage) logEnd(err error) {
+	if err == nil || err == io.EOF {
+		return
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		p.logBuf.Reset() // no access any more
+		p.warnings, p.logCut = "", false
+	}
+	p.logBuf.WriteString("\n" + p.ctx.St.Error.Render(SanitizeText(err.Error())) + "\n")
+}
+
+// addLog appends output. It drops old output from time to time, and keeps the
+// lines on the screen where they are.
+func (p *RunPage) addLog(b []byte) {
+	y := p.log.YOffset()
+	p.logBuf.Write(b)
+	p.renderLog()
+	if n := p.logBuf.Len() - maxLogShown; n > maxLogShown/4 {
+		n += bytes.IndexByte(p.logBuf.Bytes()[n:], '\n') + 1
+		p.logBuf.Next(n)
+		p.logCut = true
+		lines := p.log.TotalLineCount()
+		p.renderLog()
+		y -= lines - p.log.TotalLineCount()
+	}
+	if p.follow {
+		p.log.GotoBottom()
+	} else {
+		p.log.SetYOffset(max(0, y))
 	}
 }
 
@@ -173,6 +242,10 @@ func (p *RunPage) renderLog() {
 			raw = p.ctx.St.Faint.Render(raw)
 		}
 	}
+	if p.logCut {
+		raw = p.ctx.St.Faint.Render("Only the end of this log is shown. `ci logs` prints all of it.") + "\n\n" + raw
+	}
+	raw = p.warnings + raw
 	p.log.SetContent(renderTerminal(raw, p.log.Width(), p.ctx.St))
 }
 
@@ -232,34 +305,24 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 	f, c := p.ctx.F, p.ctx.Ctx
 	switch msg := msg.(type) {
 	case logChunkMsg:
-		if msg.gen != p.gen {
+		if msg.from != p.stream {
 			return p, nil
 		}
-		p.logBuf.Write(msg.data)
-		p.renderLog()
-		if p.follow {
-			p.log.GotoBottom()
+		if msg.err != nil {
+			p.logEnd(msg.err)
+			p.renderLog()
+			return p, nil
 		}
-		return p, p.waitLog(p.gen, p.logCh)
+		p.addLog(msg.data)
+		return p, waitLog(p.stream)
 	case refreshMsg:
 		if msg.topic == fmt.Sprintf("run:%d", p.run.ID) || msg.topic == "pop" || msg.topic == "local" {
-			prev := p.jobID
-			p.loadJobs()
-			if j := p.selectedJob(); j != nil && j.ID != prev {
-				return p, p.subscribe()
-			}
-			// a re-run truncates logs: resubscribe if the file shrank
-			if j := p.selectedJob(); j != nil {
-				if b, _ := f.Logs.Read(j.ID); len(b) < p.logBuf.Len() {
-					return p, p.subscribe()
-				}
-			}
-			p.renderLog()
+			return p, p.reload()
 		}
 		return p, nil
 	case tickMsg:
 		if !store.IsTerminal(p.run.Status) {
-			p.loadJobs()
+			return p, p.reload()
 		}
 		return p, nil
 	case tea.MouseMsg:
@@ -440,9 +503,9 @@ func (p *RunPage) View() string {
 }
 
 func (p *RunPage) Close() {
-	if p.unsub != nil {
-		p.unsub()
-		p.unsub = nil
+	if p.stream != nil {
+		p.stream.Close()
+		p.stream = nil
 	}
 }
 

@@ -157,7 +157,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     POST   .../runs/{n}/rerun?failed=true
     GET    .../runs/{n}/artifacts
     GET    .../artifacts/{id}                   download
-    GET    .../jobs/{id}/log?follow=true        plain text, streams while running
+    GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
+                                                breaks if you lose access meanwhile
     GET    .../secrets                          names and protected, incl. inherited (repo admin)
     PUT    .../secrets/{name}                   {value?, protected?} (repo admin)
     DELETE .../secrets/{name}                   (repo admin)

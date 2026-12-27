@@ -292,6 +292,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			o.Store.RecordEvent(ctx, run.RepoID, 0, "pipeline", fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status))
 		}
 	}
+	o.Logs.StatusChanged(jobs)
 	o.Broker.Publish(fmt.Sprintf("run:%d", runID))
 	o.Broker.Publish(fmt.Sprintf("runs:%d", run.RepoID))
 	return nil
@@ -363,6 +364,13 @@ func (o *Orchestrator) PublishJobFile(ctx context.Context, job *store.Job, publi
 		return store.ErrNotFound
 	}
 	return publish()
+}
+
+// LogComplete waits until the log of a job that has ended has its last line:
+// finish adds one after it has saved the status.
+func (o *Orchestrator) LogComplete() {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 }
 
 func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status string, exitCode int) error {

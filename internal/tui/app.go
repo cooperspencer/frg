@@ -207,19 +207,9 @@ func (a *App) reauth() bool {
 	if c.User == nil {
 		return true
 	}
-	var u *store.User
-	var err error
-	if c.PubKey != nil {
-		var k *store.SSHKey
-		u, k, err = c.F.AuthKey(c.Ctx, c.PubKey)
-		if err == nil && (k == nil || !k.AllowsTUI()) {
-			return false
-		}
-	} else {
-		u, err = c.F.Store.UserByID(c.Ctx, c.User.ID)
-	}
+	u, err := c.F.SessionUser(c.Ctx, c.User.ID, c.PubKey, (*store.SSHKey).AllowsTUI)
 	switch {
-	case errors.Is(err, store.ErrNotFound), err == nil && u.ID != c.User.ID:
+	case errors.Is(err, store.ErrNotFound):
 		return false
 	case err != nil:
 		return true // a database hiccup: keep what we had
