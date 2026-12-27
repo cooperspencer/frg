@@ -26,6 +26,7 @@ import (
 //	POST /api/v1/runner/jobs/{id}/finish   {status, exit_code}
 //	POST /api/v1/runner/jobs/{id}/artifacts?name=x[&archive=1]  raw bytes
 //	GET  /api/v1/runner/jobs/{id}/artifacts/{aid}  an artifact in the payload's downloads
+//	POST /api/v1/runner/jobs/{id}/report            bounded JSON test/coverage summary
 //
 // Claim long-polls for up to ~25s so idle runners don't hammer the server.
 
@@ -52,6 +53,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/finish", s.runnerAuth(s.finish))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/artifacts", s.runnerAuth(s.uploadArtifact))
 	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/artifacts/{aid}", s.runnerAuth(s.downloadArtifact))
+	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/report", s.runnerAuth(s.uploadReport))
 }
 
 func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
@@ -347,5 +349,28 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request, rn *st
 	defer f.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, a.Name, a.CreatedAt, f)
+	return nil
+}
+
+func (s *Server) uploadReport(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, ci.MaxReportBody+1))
+	if err != nil {
+		return err
+	}
+	if len(body) > ci.MaxReportBody {
+		return errors.New("report summary exceeds size limit")
+	}
+	var rep ci.TestReport
+	if err := json.Unmarshal(body, &rep); err != nil {
+		return fmt.Errorf("invalid report JSON: %w", err)
+	}
+	if err := s.F.SaveTestReport(r.Context(), j, &rep); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
