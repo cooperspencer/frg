@@ -304,7 +304,7 @@ func accountTab(ctx *Ctx) *Tab {
 				{Label: "Public key", Placeholder: "ssh-ed25519 AAAA… comment"},
 				{Label: "Access", Options: keyAccessChoices, Value: store.KeyAccessFull, Hint: keyAccessHint},
 			}, func(v map[string]string) (tea.Cmd, error) {
-				if err := f.AddKeyWithAccess(c, ctx.User, v["Public key"], v["Access"]); err != nil {
+				if err := f.AddKeyWithAccess(c, ctx.User, ctx.User, v["Public key"], v["Access"]); err != nil {
 					return nil, err
 				}
 				return tea.Sequence(pop, toast("key added")), nil
@@ -312,7 +312,7 @@ func accountTab(ctx *Ctx) *Tab {
 		case "g":
 			return push(NewForm(ctx, "Add GPG key", []*Field{{Label: "Public key", Multiline: true, Placeholder: "-----BEGIN PGP PUBLIC KEY BLOCK-----", Hint: "export with: gpg --armor --export <key-id>"}},
 				func(v map[string]string) (tea.Cmd, error) {
-					gk, err := f.AddGPGKey(c, ctx.User, v["Public key"])
+					gk, err := f.AddGPGKey(c, ctx.User, ctx.User, v["Public key"])
 					if err != nil {
 						return nil, err
 					}
@@ -330,8 +330,7 @@ func accountTab(ctx *Ctx) *Tab {
 			u := ctx.User
 			return push(NewForm(ctx, "Edit profile", []*Field{{Label: "Full name", Value: u.FullName}, {Label: "Email", Value: u.Email, Hint: "used for merge commits and SSH signature verification"}},
 				func(v map[string]string) (tea.Cmd, error) {
-					u.FullName, u.Email = v["Full name"], v["Email"]
-					if err := f.Store.UpdateUser(c, u); err != nil {
+					if err := f.UpdateProfile(c, u, u, v["Full name"], v["Email"]); err != nil {
 						return nil, err
 					}
 					return tea.Sequence(pop, toast("profile updated")), nil
@@ -458,11 +457,7 @@ func newOrgPage(ctx *Ctx, org *store.User) Page {
 		case "a":
 			return push(NewForm(ctx, "Add member to "+org.Name, []*Field{{Label: "User"}, {Label: "Role", Options: []string{"member", "owner"}}},
 				func(v map[string]string) (tea.Cmd, error) {
-					u, err := f.Store.UserByName(c, v["User"])
-					if err != nil || u.IsOrg {
-						return nil, fmt.Errorf("unknown user %q", v["User"])
-					}
-					if err := f.Store.SetOrgMember(c, org.ID, u.ID, v["Role"]); err != nil {
+					if err := f.SetOrgMember(c, ctx.User, org, v["User"], v["Role"]); err != nil {
 						return nil, err
 					}
 					return tea.Sequence(pop, toast("member saved")), nil
@@ -471,7 +466,7 @@ func newOrgPage(ctx *Ctx, org *store.User) Page {
 			if row != nil {
 				m := row.Data.(store.OrgMember)
 				return push(NewConfirm(ctx, "Remove "+m.User.Name+" from "+org.Name+"?", func() tea.Cmd {
-					return do(func() error { return f.Store.RemoveOrgMember(c, org.ID, m.User.ID) }, "removed", refreshCmd)
+					return do(func() error { return f.RemoveOrgMember(c, ctx.User, org, m.User.ID) }, "removed", refreshCmd)
 				})), true
 			}
 		}
@@ -565,7 +560,7 @@ func runnersTab(ctx *Ctx) *Tab {
 					if err != nil {
 						return nil, err
 					}
-					tok, err := f.Store.CreateRunner(c, v["Name"], labels)
+					tok, err := f.CreateRunner(c, ctx.User, v["Name"], labels)
 					if err != nil {
 						return nil, err
 					}
@@ -588,7 +583,7 @@ func runnersTab(ctx *Ctx) *Tab {
 						if err != nil {
 							return nil, err
 						}
-						if err := f.Store.SetRunnerLabels(c, r.ID, labels); err != nil {
+						if err := f.SetRunnerLabels(c, ctx.User, r.ID, labels); err != nil {
 							return nil, err
 						}
 						return tea.Sequence(pop, toast("labels saved")), nil
@@ -597,13 +592,13 @@ func runnersTab(ctx *Ctx) *Tab {
 		case "e":
 			if row != nil {
 				r := row.Data.(*store.Runner)
-				return do(func() error { return f.Store.SetRunnerEnabled(c, r.ID, !r.Enabled) }, "updated", refreshCmd), true
+				return do(func() error { return f.SetRunnerEnabled(c, ctx.User, r.ID, !r.Enabled) }, "updated", refreshCmd), true
 			}
 		case "d":
 			if row != nil {
 				r := row.Data.(*store.Runner)
 				return push(NewConfirm(ctx, "Delete runner "+r.Name+"?", func() tea.Cmd {
-					return do(func() error { return f.Store.DeleteRunner(c, r.ID) }, "runner deleted", refreshCmd)
+					return do(func() error { return f.DeleteRunner(c, ctx.User, r.ID) }, "runner deleted", refreshCmd)
 				})), true
 			}
 		}
@@ -659,17 +654,13 @@ func usersTab(ctx *Ctx) *Tab {
 				{Label: "SSH public key"},
 				{Label: "Access", Options: keyAccessChoices, Value: store.KeyAccessFull, Hint: keyAccessHint},
 			}, func(v map[string]string) (tea.Cmd, error) {
-				if err := f.AddKeyWithAccess(c, u, v["SSH public key"], v["Access"]); err != nil {
+				if err := f.AddKeyWithAccess(c, ctx.User, u, v["SSH public key"], v["Access"]); err != nil {
 					return nil, err
 				}
 				return tea.Sequence(pop, toast("key added")), nil
 			})), true
 		case "a":
-			if u.ID == ctx.User.ID {
-				return toastErr(fmt.Errorf("you cannot change your own admin flag")), true
-			}
-			u.IsAdmin = !u.IsAdmin
-			return do(func() error { return f.Store.UpdateUser(c, u) }, "updated", refreshCmd), true
+			return do(func() error { return f.SetAdmin(c, ctx.User, u, !u.IsAdmin) }, "updated", refreshCmd), true
 		case "d":
 			if u.ID == ctx.User.ID {
 				return toastErr(fmt.Errorf("you cannot delete yourself")), true

@@ -357,7 +357,7 @@ func (cmd *adminCmd) Run() error {
 	if u.ID == 0 && len(args) > 0 && args[0] != "user" && args[0] != "runner" && args[0] != "help" {
 		return errors.New("no admin user exists yet; create one first: frg admin user create --admin <name> <ssh-key>")
 	}
-	c := &sshd.CLI{F: f, User: u, In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Ctx: ctx, Prog: "frg admin"}
+	c := &sshd.CLI{F: f, User: u, In: os.Stdin, Out: os.Stdout, Err: os.Stderr, Ctx: ctx, Prog: "frg admin", Local: true}
 	if code := c.Run(args); code != 0 {
 		return exitCode(code)
 	}

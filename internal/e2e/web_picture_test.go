@@ -107,12 +107,12 @@ func TestWebPictures(t *testing.T) {
 	}
 	hasNot(t, "commits, unknown author", out.ok("commits", 200, "")(out.get("/admin/app/commits")), "/-/picture/")
 	bob.Email = strings.ToUpper(cs[0].AuthorEmail)
-	f.Store.UpdateUser(ctx, bob)
+	f.Store.SetProfile(ctx, bob.ID, bob.FullName, bob.Email)
 	for _, p := range []string{"/commits", "", "/commit/" + cs[0].SHA} {
 		has(t, "commit author "+p, out.ok("commits", 200, "")(out.get("/admin/app"+p)), "/-/picture/bob?v=")
 	}
 	eve.Email = cs[0].AuthorEmail
-	f.Store.UpdateUser(ctx, eve)
+	f.Store.SetProfile(ctx, eve.ID, eve.FullName, eve.Email)
 	hasNot(t, "commits, claimed twice", out.ok("commits", 200, "")(out.get("/admin/app/commits")), "/-/picture/")
 
 	// renamed, removed by a site admin, deleted

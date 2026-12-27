@@ -455,8 +455,9 @@ func (s *Server) createOrg(w http.ResponseWriter, r *http.Request, u *store.User
 		return err
 	}
 	if req.FullName != "" {
-		org.FullName = req.FullName
-		s.F.Store.UpdateUser(r.Context(), org)
+		if err := s.F.UpdateProfile(r.Context(), u, org, req.FullName, org.Email); err != nil {
+			return err
+		}
 	}
 	writeJSON(w, 201, toUser(org, false))
 	return nil
@@ -804,7 +805,7 @@ func (s *Server) putCollab(w http.ResponseWriter, r *http.Request, u *store.User
 	if err != nil {
 		return err
 	}
-	if err := s.F.Store.SetCollaborator(r.Context(), rp.ID, x.ID, req.Role); err != nil {
+	if err := s.F.SetCollaborator(r.Context(), u, rp, x.Name, req.Role); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -820,7 +821,7 @@ func (s *Server) deleteCollab(w http.ResponseWriter, r *http.Request, u *store.U
 	if err != nil {
 		return err
 	}
-	if err := s.F.Store.RemoveCollaborator(r.Context(), rp.ID, x.ID); err != nil {
+	if err := s.F.RemoveCollaborator(r.Context(), u, rp, x.ID); err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -1684,12 +1685,12 @@ func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.Use
 		return err
 	}
 	if req.Labels != nil {
-		if err := s.F.Store.SetRunnerLabels(r.Context(), rn.ID, *req.Labels); err != nil {
+		if err := s.F.SetRunnerLabels(r.Context(), u, rn.ID, *req.Labels); err != nil {
 			return err
 		}
 	}
 	if req.Enabled != nil {
-		if err := s.F.Store.SetRunnerEnabled(r.Context(), rn.ID, *req.Enabled); err != nil {
+		if err := s.F.SetRunnerEnabled(r.Context(), u, rn.ID, *req.Enabled); err != nil {
 			return err
 		}
 	}
@@ -1711,7 +1712,7 @@ func (s *Server) createRunner(w http.ResponseWriter, r *http.Request, u *store.U
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	tok, err := s.F.Store.CreateRunner(r.Context(), req.Name, req.Labels)
+	tok, err := s.F.CreateRunner(r.Context(), u, req.Name, req.Labels)
 	if err != nil {
 		return err
 	}

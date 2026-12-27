@@ -50,7 +50,7 @@ func (x *gpgAddCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	k, err := c.F.AddGPGKey(c.Ctx, c.User, armored)
+	k, err := c.F.AddGPGKey(c.Ctx, c.User, c.User, armored)
 	if err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func (x *userAddGPGCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	k, err := c.F.AddGPGKey(c.Ctx, u, armored)
+	k, err := c.F.AddGPGKey(c.Ctx, c.User, u, armored)
 	if err != nil {
 		return err
 	}

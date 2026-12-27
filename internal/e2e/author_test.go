@@ -50,7 +50,7 @@ func TestCommitAccounts(t *testing.T) {
 		t.Helper()
 		u, _ := f.Store.UserByName(ctx, who)
 		u.Email = mail
-		if err := f.Store.UpdateUser(ctx, u); err != nil {
+		if err := f.Store.SetProfile(ctx, u.ID, u.FullName, u.Email); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +76,7 @@ func TestCommitAccounts(t *testing.T) {
 	// someone else claims the address: only the signature can tell
 	setMail("eve", "bob@example.com")
 	want("two claim it", "", "")
-	if _, err := f.AddGPGKey(ctx, bob, armored); err != nil {
+	if _, err := f.AddGPGKey(ctx, bob, bob, armored); err != nil {
 		t.Fatal(err)
 	}
 	want("two claim it, bob's key", "bob", "")

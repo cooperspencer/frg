@@ -245,6 +245,10 @@ func (s *Store) RunnerByName(ctx context.Context, name string) (*Runner, error) 
 	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE name=?`, name))
 }
 
+func (s *Store) RunnerByID(ctx context.Context, id int64) (*Runner, error) {
+	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE id=?`, id))
+}
+
 func (s *Store) RunnerByToken(ctx context.Context, token string) (*Runner, error) {
 	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE token_hash=?`, HashToken(token)))
 }

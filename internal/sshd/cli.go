@@ -33,6 +33,8 @@ type CLI struct {
 	Ctx    context.Context
 	// Prog is the program name in usage lines (default: the ssh command).
 	Prog string
+	// Local: run by the server's operator (frg admin), not over SSH.
+	Local bool
 }
 
 var Version = "dev"

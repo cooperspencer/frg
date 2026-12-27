@@ -262,6 +262,9 @@ func TestWebOrgsAndAdmin(t *testing.T) {
 	b.ok("remove secret", 200, org)(b.post(org, "do", "remove", "id", "KEY"))
 	b.ok("rename", 200, "/-/orgs/apex")(b.post(org, "do", "rename", "name", "apex"))
 	b.ok("remove", 200, "")(b.post("/-/orgs/apex", "do", "member-remove", "id", fmt.Sprint(eve.ID)))
+	b.ok("the last owner leaves", 422, "")(b.post("/-/orgs/apex", "do", "member-remove", "id", fmt.Sprint(bob.ID)))
+	b.ok("the last owner steps down", 422, "")(b.post("/-/orgs/apex", "do", "member", "user", "bob", "role", "member"))
+	b.ok("another owner", 200, "")(b.post("/-/orgs/apex", "do", "member", "user", "admin", "role", "owner"))
 	b.ok("leave", 200, "/-/orgs")(b.post("/-/orgs/apex", "do", "member-remove", "id", fmt.Sprint(bob.ID)))
 
 	// administration is for site admins

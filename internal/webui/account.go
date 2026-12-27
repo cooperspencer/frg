@@ -83,9 +83,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 	var err error
 	switch what {
 	case ":profile":
-		c := *me
-		c.FullName, c.Email = line(r, "full_name"), line(r, "email")
-		err = u.F.Store.UpdateUser(ctx, &c)
+		err = u.F.UpdateProfile(ctx, me, me, line(r, "full_name"), line(r, "email"))
 	case ":rename":
 		err = u.F.RenameUser(ctx, me, me, line(r, "name"))
 	case ":theme":
@@ -101,7 +99,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 			http.SetCookie(w, &http.Cookie{Name: themeCookie, Path: "/", MaxAge: -1})
 		}
 	case "keys:add":
-		err = u.F.AddKeyWithAccess(ctx, me, line(r, "key"), r.PostFormValue("access"))
+		err = u.F.AddKeyWithAccess(ctx, me, me, line(r, "key"), r.PostFormValue("access"))
 	case "keys:access":
 		var id int64
 		if id, err = formID(r); err == nil {
@@ -113,7 +111,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 			err = u.F.DeleteKey(ctx, me, id)
 		}
 	case "keys:gpg":
-		_, err = u.F.AddGPGKey(ctx, me, text(r, "key"))
+		_, err = u.F.AddGPGKey(ctx, me, me, text(r, "key"))
 	case "keys:gpg-remove":
 		var id int64
 		if id, err = formID(r); err == nil {

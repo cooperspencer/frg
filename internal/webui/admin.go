@@ -93,17 +93,13 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 	case "mfa":
 		err = u.F.ResetMFA(ctx, me, x)
 	case "key":
-		err = u.F.AddKeyWithAccess(ctx, x, line(r, "key"), r.PostFormValue("access"))
+		err = u.F.AddKeyWithAccess(ctx, me, x, line(r, "key"), r.PostFormValue("access"))
 	case "gpg":
-		_, err = u.F.AddGPGKey(ctx, x, text(r, "key"))
+		_, err = u.F.AddGPGKey(ctx, me, x, text(r, "key"))
 	case "rename":
 		err = u.F.RenameUser(ctx, me, x, line(r, "name"))
 	case "admin":
-		if x.ID == me.ID {
-			return errors.New("you cannot change your own admin flag")
-		}
-		x.IsAdmin = r.PostFormValue("id") == "yes"
-		err = u.F.Store.UpdateUser(ctx, x)
+		err = u.F.SetAdmin(ctx, me, x, r.PostFormValue("id") == "yes")
 	case "delete":
 		if err = confirmed(r, x.Name); err == nil {
 			err = u.F.DeleteUser(ctx, me, x)
@@ -140,13 +136,13 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
-	ctx, do := r.Context(), r.PostFormValue("do")
+	ctx, me, do := r.Context(), viewer(r), r.PostFormValue("do")
 	labels, err := store.ParseLabels(line(r, "labels"))
 	if err != nil {
 		return err
 	}
 	if do == "create" {
-		tok, err := u.F.Store.CreateRunner(ctx, line(r, "name"), labels)
+		tok, err := u.F.CreateRunner(ctx, me, line(r, "name"), labels)
 		if err != nil {
 			return err
 		}
@@ -164,11 +160,11 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 	}
 	switch do {
 	case "labels":
-		err = u.F.Store.SetRunnerLabels(ctx, id, labels)
+		err = u.F.SetRunnerLabels(ctx, me, id, labels)
 	case "enable", "disable":
-		err = u.F.Store.SetRunnerEnabled(ctx, id, do == "enable")
+		err = u.F.SetRunnerEnabled(ctx, me, id, do == "enable")
 	case "delete":
-		err = u.F.Store.DeleteRunner(ctx, id)
+		err = u.F.DeleteRunner(ctx, me, id)
 	default:
 		err = store.ErrNotFound
 	}

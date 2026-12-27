@@ -76,10 +76,23 @@ func (f *Forge) RemoveCollaborator(ctx context.Context, actor *store.User, r *st
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
-	return f.Store.RemoveCollaborator(ctx, r.ID, userID)
+	cs, err := f.Store.Collaborators(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	if err := f.Store.RemoveCollaborator(ctx, r.ID, userID); err != nil {
+		return err
+	}
+	for _, c := range cs {
+		if c.User.ID == userID {
+			f.Store.RecordEvent(ctx, r.ID, actor.ID, "access", fmt.Sprintf("%s removed the %s access of %s", actor.Name, c.Role, c.User.Name))
+		}
+	}
+	return nil
 }
 
-// SetOrgMember adds a member to an organization or changes their role.
+// SetOrgMember adds a member to an organization or changes their role. The
+// last owner stays one, here and in RemoveOrgMember.
 func (f *Forge) SetOrgMember(ctx context.Context, actor, org *store.User, name, role string) error {
 	if !org.IsOrg || !f.CanManageOrg(ctx, actor, org) {
 		return ErrForbidden
@@ -88,17 +101,29 @@ func (f *Forge) SetOrgMember(ctx context.Context, actor, org *store.User, name, 
 	if err != nil {
 		return err
 	}
-	return f.Store.SetOrgMember(ctx, org.ID, u.ID, role)
+	if err := f.Store.SetOrgMember(ctx, org.ID, u.ID, role); err != nil {
+		return err
+	}
+	f.audit(actor).Str("org", org.Name).Str("user", u.Name).Str("role", role).Msg("organization member set")
+	return nil
 }
 
 func (f *Forge) RemoveOrgMember(ctx context.Context, actor, org *store.User, userID int64) error {
 	if !org.IsOrg || !f.CanManageOrg(ctx, actor, org) {
 		return ErrForbidden
 	}
-	return f.Store.RemoveOrgMember(ctx, org.ID, userID)
+	if err := f.Store.RemoveOrgMember(ctx, org.ID, userID); err != nil {
+		return err
+	}
+	name := fmt.Sprint(userID)
+	if u, err := f.Store.UserByID(ctx, userID); err == nil {
+		name = u.Name
+	}
+	f.audit(actor).Str("org", org.Name).Str("user", name).Msg("organization member removed")
+	return nil
 }
 
-// SetKeyAccess and DeleteKey protect the last login key in the same transaction as the change.
+// SetKeyAccess and DeleteKey change u's own keys. They protect the last login key in the same transaction as the change.
 func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, access string) error {
 	access, err := store.NormalizeKeyAccess(access)
 	if err != nil {
