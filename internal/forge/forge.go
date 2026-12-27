@@ -55,7 +55,7 @@ type Forge struct {
 	mirrors      mirrorRunner           // mirror sync scheduling
 	webhooks     webhookSender          // webhook deliveries
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
-	prSyncMu     sync.Mutex             // pushes update pull request heads in order
+	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
 	expireMu     sync.Mutex             // reruns and uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
@@ -340,8 +340,10 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	}
 	var paths []string
 	var jobs []int64
+	var repoIDs []int64
 	for _, r := range repos {
 		if r.OwnerID == target.ID {
+			repoIDs = append(repoIDs, r.ID)
 			paths = append(paths, f.RepoPath(r), f.WikiPath(r))
 			ids, err := f.Store.RepoJobIDs(ctx, r.ID)
 			if err != nil {
@@ -353,6 +355,7 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	if err := f.Store.DeleteUser(ctx, target.ID); err != nil {
 		return err
 	}
+	f.removeSchedules(repoIDs...)
 	f.audit(actor).Str("user", target.Name).Bool("org", target.IsOrg).Msg("user deleted")
 	for _, id := range jobs {
 		f.CI.RemoveJobFiles(id)
@@ -576,6 +579,10 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 		f.Store.DeleteRepo(ctx, r.ID)
 		return nil, err
 	}
+	// Empty repository has no schedules; indexed when the default branch changes.
+	if err := f.Store.SetRepoSchedules(ctx, store.RepoSchedules{RepoID: r.ID}); err != nil {
+		f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("pipeline schedules")
+	}
 	if opt.LFS {
 		r.LFS = true
 		if err := f.Store.UpdateRepo(ctx, r); err != nil {
@@ -652,6 +659,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if err := f.Store.DeleteRepo(ctx, r.ID); err != nil {
 		return err
 	}
+	f.removeSchedules(r.ID)
 	for _, id := range jobs {
 		f.CI.RemoveJobFiles(id)
 	}
@@ -710,7 +718,10 @@ func (f *Forge) UpdateRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if err := f.Git(r).SetHead(ctx, r.DefaultBranch); err != nil {
 		return err
 	}
-	return f.Store.UpdateRepo(ctx, r)
+	if err := f.Store.UpdateRepo(ctx, r); err != nil {
+		return err
+	}
+	return f.indexSchedules(ctx, r) // default branch may have changed
 }
 
 // ------------------------------------------------------------------ push handling

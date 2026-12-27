@@ -95,3 +95,67 @@ jobs:
 		}
 	}
 }
+
+// TestCronNext compares Next against minute-by-minute matching across daylight
+// saving changes, fractional-hour offsets, leap-year gaps, and impossible dates.
+func TestCronNext(t *testing.T) {
+	exprs := []string{"* * * * *", "*/15 * * * *", "0 18 * * *", "30 2 * * *", "0 0 29 2 *", "0 9 * * mon-fri",
+		"5 4 13 * fri", "0 0 1 * *", "59 23 31 12 *", "0 */6 * * 0", "@hourly"}
+	zones := []string{"UTC", "Europe/Vienna", "America/New_York", "Asia/Kolkata", "Asia/Kathmandu"}
+	starts := []time.Time{
+		time.Date(2026, 3, 28, 22, 17, 30, 0, time.UTC), // before spring DST in Europe
+		time.Date(2026, 10, 24, 23, 59, 59, 0, time.UTC),
+		time.Date(2026, 11, 1, 5, 0, 0, 0, time.UTC), // autumn DST in New York
+		time.Date(2027, 2, 27, 12, 0, 0, 0, time.UTC),
+	}
+	for _, expr := range exprs {
+		c, err := ParseCron(expr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, zone := range zones {
+			loc, err := time.LoadLocation(zone)
+			if err != nil {
+				t.Skip(err)
+			}
+			for _, start := range starts {
+				start := start.In(loc)
+				want := time.Time{}
+				m := start.Truncate(time.Minute).Add(time.Minute)
+				for limit := m.Add(2 * 366 * 24 * time.Hour); m.Before(limit); m = m.Add(time.Minute) {
+					if c.Matches(m.In(loc)) {
+						want = m
+						break
+					}
+				}
+				if want.IsZero() {
+					continue
+				}
+				if got := c.Next(start); !got.Equal(want) {
+					t.Errorf("%q in %s after %s: Next %s, want %s", expr, zone, start, got, want)
+				}
+			}
+		}
+	}
+
+	for _, tc := range []struct{ cron, zone, at, want string }{
+		{"@daily", "Asia/Kathmandu", "2026-01-01T10:00:00Z", "2026-01-01T18:15:00Z"},
+		{"30 2 * * *", "Europe/Vienna", "2026-03-28T04:30:00Z", "2026-03-30T00:30:00Z"}, // missing hour
+		{"30 2 * * *", "Europe/Vienna", "2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z"}, // repeated hour
+		{"0 0 29 feb *", "", "2096-02-29T00:00:00Z", "2104-02-29T00:00:00Z"},            // 8-year leap gap
+		{"0 0 30 feb *", "", "2026-12-01T00:00:00Z", "0001-01-01T00:00:00Z"},
+		{"0 0 31 feb *", "", "2026-12-01T00:00:00Z", "0001-01-01T00:00:00Z"},
+	} {
+		s, err := NewSchedule(tc.cron, tc.zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, err := time.Parse(time.RFC3339, tc.at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Next(at).UTC().Format(time.RFC3339); got != tc.want {
+			t.Errorf("%+v: Next %s, want %s", tc, got, tc.want)
+		}
+	}
+}

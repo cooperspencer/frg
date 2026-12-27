@@ -112,13 +112,33 @@ func (s *Schedule) compile() error {
 	return nil
 }
 
+// NewSchedule compiles a stored cron entry and timezone.
+func NewSchedule(cron, timezone string) (Schedule, error) {
+	s := Schedule{Cron: cron, Timezone: timezone}
+	return s, s.compile()
+}
+
+// Matches reports whether s fires in the minute containing t.
+func (s *Schedule) Matches(t time.Time) bool {
+	return s.cron != nil && s.cron.Matches(t.In(s.loc))
+}
+
+// Next returns the first minute after the one containing t in which s fires,
+// or the zero time if there is none within eight years (such as 30 February).
+func (s *Schedule) Next(t time.Time) time.Time {
+	if s.cron == nil {
+		return time.Time{}
+	}
+	return s.cron.Next(t.In(s.loc))
+}
+
 // DueAt reports whether any schedule fires in the minute containing t.
 func (p *Pipeline) DueAt(t time.Time) bool {
 	if p.On == nil {
 		return false
 	}
-	for _, s := range p.On.Schedule {
-		if s.cron != nil && s.cron.Matches(t.In(s.loc)) {
+	for i := range p.On.Schedule {
+		if p.On.Schedule[i].Matches(t) {
 			return true
 		}
 	}

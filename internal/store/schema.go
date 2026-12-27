@@ -751,4 +751,14 @@ CREATE UNIQUE INDEX webhook_deliveries_key ON webhook_deliveries(hook_id, event_
 CREATE INDEX webhook_deliveries_hook ON webhook_deliveries(hook_id, id);
 CREATE INDEX webhook_deliveries_due ON webhook_deliveries(next_at) WHERE status = 'pending';
 `,
+
+	// 31: parsed pipeline schedules for each repository's default branch,
+	// updated on default-branch changes so the scheduler sleeps until the next due run.
+	`
+CREATE TABLE repo_schedules (
+	repo_id   INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+	sha       TEXT NOT NULL, -- default branch commit they were read at, '' if none
+	schedules TEXT NOT NULL  -- JSON: [{"file", "cron", "timezone"}]
+);
+`,
 }
