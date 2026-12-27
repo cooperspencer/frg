@@ -42,7 +42,7 @@ func (s *Store) BoardColumns(ctx context.Context, repoID int64) ([]BoardColumn, 
 }
 
 func (s *Store) boardColumns(ctx context.Context, repoID int64) ([]BoardColumn, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, repo_id, name, position FROM board_columns WHERE repo_id=? ORDER BY position, id`, repoID)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, repo_id, name, position FROM board_columns WHERE repo_id=? ORDER BY position, id`, repoID)
 	if err != nil {
 		return nil, err
 	}

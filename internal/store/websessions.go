@@ -61,7 +61,7 @@ func (s *Store) CreateWebLogin(ctx context.Context, keyID int64) (string, error)
 // WebLoginUser says who a code signs in, without using it up.
 func (s *Store) WebLoginUser(ctx context.Context, code string) (*User, error) {
 	var id int64
-	err := s.db.QueryRowContext(ctx, `SELECT k.user_id FROM web_logins l JOIN ssh_keys k ON k.id=l.ssh_key_id
+	err := s.read.QueryRowContext(ctx, `SELECT k.user_id FROM web_logins l JOIN ssh_keys k ON k.id=l.ssh_key_id
 		WHERE l.code_hash=? AND l.expires_at>=? AND `+webKeyOK, HashToken(code), now()).Scan(&id)
 	if err != nil {
 		return nil, notFound(err)
@@ -78,7 +78,7 @@ func (s *Store) RedeemWebLogin(ctx context.Context, code string) (u *User, keyID
 		return nil, 0, notFound(err)
 	}
 	var uid int64
-	if err := s.db.QueryRowContext(ctx, `SELECT k.user_id FROM ssh_keys k WHERE k.id=? AND `+webKeyOK, keyID).Scan(&uid); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT k.user_id FROM ssh_keys k WHERE k.id=? AND `+webKeyOK, keyID).Scan(&uid); err != nil {
 		return nil, 0, notFound(err)
 	}
 	u, err = s.UserByID(ctx, uid)
@@ -121,7 +121,7 @@ func (s *Store) OpenWebSession(ctx context.Context, in WebSignIn) (string, error
 // signed in to, or when it was asked for the second factor again.
 func (s *Store) WebSessionVerified(ctx context.Context, id int64) (time.Time, error) {
 	var t int64
-	err := s.db.QueryRowContext(ctx, `SELECT verified_at FROM web_sessions WHERE id=?`, id).Scan(&t)
+	err := s.read.QueryRowContext(ctx, `SELECT verified_at FROM web_sessions WHERE id=?`, id).Scan(&t)
 	return time.Unix(t, 0), notFound(err)
 }
 
@@ -140,7 +140,7 @@ func (s *Store) DeleteOtherWebSessions(ctx context.Context, userID, keep int64) 
 func (s *Store) UserByWebSession(ctx context.Context, token string) (*User, int64, error) {
 	var id, uid, seen int64
 	t := time.Now()
-	err := s.db.QueryRowContext(ctx, `SELECT s.id, s.user_id, s.last_seen FROM web_sessions s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id
+	err := s.read.QueryRowContext(ctx, `SELECT s.id, s.user_id, s.last_seen FROM web_sessions s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id
 		WHERE s.token_hash=? AND s.last_seen>=? AND s.created_at>=? AND (s.ssh_key_id IS NULL OR `+webKeyOK+`)`,
 		HashToken(token), t.Add(-WebSessionIdle).Unix(), t.Add(-WebSessionMax).Unix()).Scan(&id, &uid, &seen)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -162,7 +162,7 @@ func (s *Store) UserByWebSession(ctx context.Context, token string) (*User, int6
 func (s *Store) WebSessions(ctx context.Context, userID int64) ([]WebSession, error) {
 	t := time.Now()
 	s.db.ExecContext(ctx, `DELETE FROM web_sessions WHERE last_seen<? OR created_at<?`, t.Add(-WebSessionIdle).Unix(), t.Add(-WebSessionMax).Unix())
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.method, COALESCE(k.title,''), COALESCE(p.name,''), s.user_agent, s.created_at, s.last_seen
+	rows, err := s.read.QueryContext(ctx, `SELECT s.id, s.method, COALESCE(k.title,''), COALESCE(p.name,''), s.user_agent, s.created_at, s.last_seen
 		FROM web_sessions s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id LEFT JOIN passkeys p ON p.id=s.passkey_id WHERE s.user_id=? ORDER BY s.last_seen DESC, s.id DESC`, userID)
 	if err != nil {
 		return nil, err

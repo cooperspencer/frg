@@ -130,7 +130,7 @@ func (s *Store) AllSecrets(ctx context.Context) ([]Secret, error) {
 }
 
 func (s *Store) scanSecrets(ctx context.Context, q string, args ...any) ([]Secret, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.read.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -256,7 +256,7 @@ func (s *Store) CreateRunner(ctx context.Context, name string, labels []string) 
 }
 
 func (s *Store) Runners(ctx context.Context) ([]*Runner, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+runnerCols+` FROM runners ORDER BY name`)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+runnerCols+` FROM runners ORDER BY name`)
 	if err != nil {
 		return nil, err
 	}
@@ -273,15 +273,15 @@ func (s *Store) Runners(ctx context.Context) ([]*Runner, error) {
 }
 
 func (s *Store) RunnerByName(ctx context.Context, name string) (*Runner, error) {
-	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE name=?`, name))
+	return scanRunner(s.read.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE name=?`, name))
 }
 
 func (s *Store) RunnerByID(ctx context.Context, id int64) (*Runner, error) {
-	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE id=?`, id))
+	return scanRunner(s.read.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE id=?`, id))
 }
 
 func (s *Store) RunnerByToken(ctx context.Context, token string) (*Runner, error) {
-	return scanRunner(s.db.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE token_hash=?`, HashToken(token)))
+	return scanRunner(s.read.QueryRowContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE token_hash=?`, HashToken(token)))
 }
 
 func (s *Store) RunnerSeen(ctx context.Context, id int64, version string, labels []string) {
@@ -536,7 +536,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 // HeldRuns returns ids of a pull request's runs of one pipeline still
 // waiting for approval.
 func (s *Store) HeldRuns(ctx context.Context, repoID, prNumber int64, pipeline string) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM pipeline_runs WHERE repo_id=? AND pr_number=? AND pipeline=? AND status=?`,
+	rows, err := s.read.QueryContext(ctx, `SELECT id FROM pipeline_runs WHERE repo_id=? AND pr_number=? AND pipeline=? AND status=?`,
 		repoID, prNumber, pipeline, StatusApproval)
 	if err != nil {
 		return nil, err
@@ -555,20 +555,20 @@ func (s *Store) HeldRuns(ctx context.Context, repoID, prNumber int64, pipeline s
 
 // RunByChange is the run of a pipeline file that a ref change started already.
 func (s *Store) RunByChange(ctx context.Context, changeID, repoID int64, trigger string, prNumber int64, file string) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.change_id=? AND r.repo_id=? AND r.trigger=? AND r.pr_number=? AND r.file=?`,
+	return scanRun(s.read.QueryRowContext(ctx, runSelect+` WHERE r.change_id=? AND r.repo_id=? AND r.trigger=? AND r.pr_number=? AND r.file=?`,
 		changeID, repoID, trigger, prNumber, file))
 }
 
 func (s *Store) RunByID(ctx context.Context, id int64) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.id=?`, id))
+	return scanRun(s.read.QueryRowContext(ctx, runSelect+` WHERE r.id=?`, id))
 }
 
 func (s *Store) RunByNumber(ctx context.Context, repoID, n int64) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.repo_id=? AND r.number=?`, repoID, n))
+	return scanRun(s.read.QueryRowContext(ctx, runSelect+` WHERE r.repo_id=? AND r.number=?`, repoID, n))
 }
 
 func (s *Store) Runs(ctx context.Context, repoID int64, limit int) ([]*Run, error) {
-	rows, err := s.db.QueryContext(ctx, runSelect+` WHERE r.repo_id=? ORDER BY r.id DESC LIMIT ?`, repoID, limit)
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.repo_id=? ORDER BY r.id DESC LIMIT ?`, repoID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -586,7 +586,7 @@ func (s *Store) Runs(ctx context.Context, repoID int64, limit int) ([]*Run, erro
 
 // LatestRunForSHA returns the most recent run status for a commit (for PR checks).
 func (s *Store) RunsForSHA(ctx context.Context, repoID int64, sha string) ([]*Run, error) {
-	rows, err := s.db.QueryContext(ctx, runSelect+` WHERE r.repo_id=? AND r.sha=? ORDER BY r.id DESC`, repoID, sha)
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.repo_id=? AND r.sha=? ORDER BY r.id DESC`, repoID, sha)
 	if err != nil {
 		return nil, err
 	}
@@ -603,7 +603,7 @@ func (s *Store) RunsForSHA(ctx context.Context, repoID int64, sha string) ([]*Ru
 }
 
 func (s *Store) Jobs(ctx context.Context, runID int64) ([]*Job, error) {
-	rows, err := s.db.QueryContext(ctx, jobSelect+` WHERE j.run_id=? ORDER BY j.id`, runID)
+	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.run_id=? ORDER BY j.id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -621,7 +621,7 @@ func (s *Store) Jobs(ctx context.Context, runID int64) ([]*Job, error) {
 
 // RepoJobIDs lists all jobs of a repository.
 func (s *Store) RepoJobIDs(ctx context.Context, repoID int64) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE r.repo_id=?`, repoID)
+	rows, err := s.read.QueryContext(ctx, `SELECT j.id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE r.repo_id=?`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +648,7 @@ type JobFiles struct {
 func (s *Store) JobFiles(ctx context.Context, jobID int64) (*JobFiles, error) {
 	var f JobFiles
 	var fin int64
-	err := s.db.QueryRowContext(ctx, `SELECT p.finished_at, r.keep_log_days, r.keep_artifact_days, j.spec
+	err := s.read.QueryRowContext(ctx, `SELECT p.finished_at, r.keep_log_days, r.keep_artifact_days, j.spec
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id WHERE j.id=?`, jobID).
 		Scan(&fin, &f.RepoLogDays, &f.RepoArtifactDays, &f.Spec)
 	if err != nil {
@@ -664,7 +664,7 @@ func (s *Store) JobFiles(ctx context.Context, jobID int64) (*JobFiles, error) {
 // with artifacts of its pipeline, either on the default branch or for a tag.
 func (s *Store) LatestArtifacts(ctx context.Context, jobID int64) (bool, error) {
 	var ok bool
-	err := s.db.QueryRowContext(ctx, `SELECT p.status='success' AND (p.ref='refs/heads/'||r.default_branch OR p.ref GLOB 'refs/tags/*')
+	err := s.read.QueryRowContext(ctx, `SELECT p.status='success' AND (p.ref='refs/heads/'||r.default_branch OR p.ref GLOB 'refs/tags/*')
 		AND NOT EXISTS (SELECT 1 FROM pipeline_runs n WHERE n.repo_id=p.repo_id AND n.id>p.id AND n.file=p.file AND n.status='success'
 			AND (n.ref=p.ref OR (n.ref GLOB 'refs/tags/*' AND p.ref GLOB 'refs/tags/*'))
 			AND EXISTS (SELECT 1 FROM jobs nj JOIN artifacts a ON a.job_id=nj.id WHERE nj.run_id=n.id))
@@ -690,7 +690,7 @@ func (s *Store) ReserveJobIDs(ctx context.Context, id int64) error {
 }
 
 func (s *Store) JobByID(ctx context.Context, id int64) (*Job, error) {
-	return scanJob(s.db.QueryRowContext(ctx, jobSelect+` WHERE j.id=?`, id))
+	return scanJob(s.read.QueryRowContext(ctx, jobSelect+` WHERE j.id=?`, id))
 }
 
 // QueuedJob is what decides which runner may take a job.
@@ -705,7 +705,7 @@ type QueuedJob struct {
 // QueuedJobs lists the queued jobs that match, oldest first, up to limit (0 =
 // all). match must not use the database.
 func (s *Store) QueuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool) ([]QueuedJob, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
+	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
 		WHERE j.status='queued' ORDER BY j.id`)
 	if err != nil {
@@ -859,7 +859,7 @@ func (s *Store) ResetJobsForRetry(ctx context.Context, runID int64, failedOnly b
 
 // StaleJobs returns running jobs whose heartbeat is older than d.
 func (s *Store) StaleJobs(ctx context.Context, d time.Duration) ([]*Job, error) {
-	rows, err := s.db.QueryContext(ctx, jobSelect+` WHERE j.status='running' AND j.heartbeat<?`, time.Now().Add(-d).Unix())
+	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.status='running' AND j.heartbeat<?`, time.Now().Add(-d).Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +877,7 @@ func (s *Store) StaleJobs(ctx context.Context, d time.Duration) ([]*Job, error) 
 
 // ActiveRuns returns runs that are not yet terminal (used by the scheduler).
 func (s *Store) ActiveRunIDs(ctx context.Context) ([]int64, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM pipeline_runs WHERE status IN ('pending','running')`)
+	rows, err := s.read.QueryContext(ctx, `SELECT id FROM pipeline_runs WHERE status IN ('pending','running')`)
 	if err != nil {
 		return nil, err
 	}
@@ -922,14 +922,14 @@ type ArtifactUse struct {
 }
 
 func (s *Store) ArtifactUse(ctx context.Context, repoID, jobID int64) (u ArtifactUse, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0), COUNT(CASE WHEN job_id=?1 THEN 1 END), COALESCE(SUM(CASE WHEN job_id=?1 THEN size END),0)
+	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0), COUNT(CASE WHEN job_id=?1 THEN 1 END), COALESCE(SUM(CASE WHEN job_id=?1 THEN size END),0)
 		FROM artifacts WHERE repo_id=?2`, jobID, repoID).Scan(&u.Count, &u.Bytes, &u.JobCount, &u.JobBytes)
 	return u, err
 }
 
 // JobArtifactNames are the names of a job's artifacts.
 func (s *Store) JobArtifactNames(ctx context.Context, jobID int64) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM artifacts WHERE job_id=?`, jobID)
+	rows, err := s.read.QueryContext(ctx, `SELECT name FROM artifacts WHERE job_id=?`, jobID)
 	if err != nil {
 		return nil, err
 	}
@@ -952,7 +952,7 @@ func (s *Store) DeleteJobArtifacts(ctx context.Context, jobID int64) error {
 }
 
 func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.job_id, a.name, a.size, a.path, a.created_at FROM artifacts a JOIN jobs j ON j.id=a.job_id
+	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, a.name, a.size, a.path, a.created_at FROM artifacts a JOIN jobs j ON j.id=a.job_id
 		WHERE j.run_id=? ORDER BY a.id`, runID)
 	if err != nil {
 		return nil, err
@@ -974,7 +974,7 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 func (s *Store) ArtifactByID(ctx context.Context, id int64) (*Artifact, error) {
 	var a Artifact
 	var ts int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, job_id, name, size, path, created_at FROM artifacts WHERE id=?`, id).
+	err := s.read.QueryRowContext(ctx, `SELECT id, job_id, name, size, path, created_at FROM artifacts WHERE id=?`, id).
 		Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

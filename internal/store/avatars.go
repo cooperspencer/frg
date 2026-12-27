@@ -30,7 +30,7 @@ func (s *Store) DeleteAvatar(ctx context.Context, userID int64) error {
 // Avatar returns the picture of the user or organization called name.
 func (s *Store) Avatar(ctx context.Context, name string) (*Avatar, error) {
 	var a Avatar
-	err := s.db.QueryRowContext(ctx, `SELECT a.type, a.version, a.data FROM avatars a JOIN users u ON u.id=a.user_id WHERE u.name=?`, name).
+	err := s.read.QueryRowContext(ctx, `SELECT a.type, a.version, a.data FROM avatars a JOIN users u ON u.id=a.user_id WHERE u.name=?`, name).
 		Scan(&a.Type, &a.Version, &a.Data)
 	if err != nil {
 		return nil, notFound(err)
@@ -41,6 +41,6 @@ func (s *Store) Avatar(ctx context.Context, name string) (*Avatar, error) {
 // AvatarVersion is the version of name's picture, "" without one.
 func (s *Store) AvatarVersion(ctx context.Context, name string) string {
 	var v string
-	s.db.QueryRowContext(ctx, `SELECT a.version FROM avatars a JOIN users u ON u.id=a.user_id WHERE u.name=?`, name).Scan(&v)
+	s.read.QueryRowContext(ctx, `SELECT a.version FROM avatars a JOIN users u ON u.id=a.user_id WHERE u.name=?`, name).Scan(&v)
 	return v
 }

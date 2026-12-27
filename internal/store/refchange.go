@@ -43,7 +43,7 @@ func (s *Store) AddRefChanges(ctx context.Context, cs []RefChange) error {
 
 // RefChanges lists the changes that aren't finished, oldest first.
 func (s *Store) RefChanges(ctx context.Context) ([]RefChange, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, repo_id, COALESCE(actor_id,0), who, no_ci, wiki, ref, old_sha, new_sha, COALESCE(merged_pr,0), push, moved, attempts
+	rows, err := s.read.QueryContext(ctx, `SELECT id, repo_id, COALESCE(actor_id,0), who, no_ci, wiki, ref, old_sha, new_sha, COALESCE(merged_pr,0), push, moved, attempts
 		FROM ref_changes ORDER BY id`)
 	if err != nil {
 		return nil, err

@@ -32,7 +32,7 @@ func SigningKeyBinding(ownerID int64, kind string) string {
 func (s *Store) SigningKey(ctx context.Context, ownerID int64, kind string) (*PkgSigningKey, error) {
 	var k PkgSigningKey
 	var c int64
-	err := s.db.QueryRowContext(ctx,
+	err := s.read.QueryRowContext(ctx,
 		`SELECT owner_id, kind, public_key, private_key, fingerprint, created_at FROM pkg_signing_keys WHERE owner_id=? AND kind=?`,
 		ownerID, kind).Scan(&k.OwnerID, &k.Kind, &k.PublicKey, &k.PrivateKey, &k.Fingerprint, &c)
 	if err != nil {
@@ -54,7 +54,7 @@ func (s *Store) PutSigningKey(ctx context.Context, k *PkgSigningKey) error {
 }
 
 func (s *Store) AllSigningKeys(ctx context.Context) ([]*PkgSigningKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT owner_id, kind, public_key, private_key, fingerprint, created_at FROM pkg_signing_keys`)
+	rows, err := s.read.QueryContext(ctx, `SELECT owner_id, kind, public_key, private_key, fingerprint, created_at FROM pkg_signing_keys`)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func scanLinuxFile(sc interface{ Scan(...any) error }) (*LinuxPkgFile, error) {
 }
 
 func (s *Store) queryLinuxFiles(ctx context.Context, q string, args ...any) ([]*LinuxPkgFile, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.read.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -181,21 +181,21 @@ func (s *Store) LinuxFilesByOwnerAlpine(ctx context.Context, ownerID int64, bran
 
 // LinuxFileDeb finds a single .deb file in pool/<dist>/<comp>/<name>/<file>.
 func (s *Store) LinuxFileDeb(ctx context.Context, ownerID int64, dist, comp, pkgName, filename string) (*LinuxPkgFile, error) {
-	return scanLinuxFile(s.db.QueryRowContext(ctx,
+	return scanLinuxFile(s.read.QueryRowContext(ctx,
 		linuxFileSelect+` WHERE p.owner_id=? AND p.type=? AND p.name=? AND f.distribution=? AND f.component=? AND f.filename=?`,
 		ownerID, PkgDebian, pkgName, dist, comp, filename))
 }
 
 // LinuxFileRPM finds a single .rpm file in [group/]packages/<arch>/<file>.
 func (s *Store) LinuxFileRPM(ctx context.Context, ownerID int64, group, arch, filename string) (*LinuxPkgFile, error) {
-	return scanLinuxFile(s.db.QueryRowContext(ctx,
+	return scanLinuxFile(s.read.QueryRowContext(ctx,
 		linuxFileSelect+` WHERE p.owner_id=? AND p.type=? AND f.distribution=? AND f.arch=? AND f.filename=?`,
 		ownerID, PkgRPM, group, arch, filename))
 }
 
 // LinuxFileAlpine finds a single .apk file in <branch>/<repo>/<arch>/<file>.
 func (s *Store) LinuxFileAlpine(ctx context.Context, ownerID int64, branch, repo, arch, filename string) (*LinuxPkgFile, error) {
-	return scanLinuxFile(s.db.QueryRowContext(ctx,
+	return scanLinuxFile(s.read.QueryRowContext(ctx,
 		linuxFileSelect+` WHERE p.owner_id=? AND p.type=? AND f.distribution=? AND f.component=? AND f.arch=? AND f.filename=?`,
 		ownerID, PkgAlpine, branch, repo, arch, filename))
 }

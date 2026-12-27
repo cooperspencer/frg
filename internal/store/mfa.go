@@ -30,13 +30,13 @@ func (s *Store) MFAHandle(ctx context.Context, userID int64) ([]byte, error) {
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO web_mfa(user_id,handle) VALUES(?,?) ON CONFLICT(user_id) DO NOTHING`, userID, h); err != nil {
 		return nil, err
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT handle FROM web_mfa WHERE user_id=?`, userID).Scan(&h)
+	err := s.read.QueryRowContext(ctx, `SELECT handle FROM web_mfa WHERE user_id=?`, userID).Scan(&h)
 	return h, err
 }
 
 func (s *Store) UserByMFAHandle(ctx context.Context, handle []byte) (*User, error) {
 	var id int64
-	if err := s.db.QueryRowContext(ctx, `SELECT user_id FROM web_mfa WHERE handle=?`, handle).Scan(&id); err != nil {
+	if err := s.read.QueryRowContext(ctx, `SELECT user_id FROM web_mfa WHERE handle=?`, handle).Scan(&id); err != nil {
 		return nil, notFound(err)
 	}
 	return s.UserByID(ctx, id)
@@ -47,7 +47,7 @@ func (s *Store) UserByMFAHandle(ctx context.Context, handle []byte) (*User, erro
 // TOTP returns the encrypted secret of a user's authenticator app, "" for none.
 func (s *Store) TOTP(ctx context.Context, userID int64) (string, error) {
 	var t string
-	err := s.db.QueryRowContext(ctx, `SELECT totp FROM web_mfa WHERE user_id=?`, userID).Scan(&t)
+	err := s.read.QueryRowContext(ctx, `SELECT totp FROM web_mfa WHERE user_id=?`, userID).Scan(&t)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -56,7 +56,7 @@ func (s *Store) TOTP(ctx context.Context, userID int64) (string, error) {
 
 // AllTOTP maps user IDs to encrypted secrets.
 func (s *Store) AllTOTP(ctx context.Context) (map[int64]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id, totp FROM web_mfa WHERE totp<>''`)
+	rows, err := s.read.QueryContext(ctx, `SELECT user_id, totp FROM web_mfa WHERE totp<>''`)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +116,7 @@ func (s *Store) AddPasskey(ctx context.Context, userID int64, credID []byte, nam
 
 // Passkeys lists a user's passkeys, the oldest first.
 func (s *Store) Passkeys(ctx context.Context, userID int64) ([]Passkey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, user_id, name, data, created_at, last_used FROM passkeys WHERE user_id=? ORDER BY id`, userID)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, user_id, name, data, created_at, last_used FROM passkeys WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -174,7 +174,7 @@ func (s *Store) SetRecoveryCodes(ctx context.Context, userID int64, codes []stri
 
 func (s *Store) CountRecoveryCodes(ctx context.Context, userID int64) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_codes WHERE user_id=?`, userID).Scan(&n)
+	err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM recovery_codes WHERE user_id=?`, userID).Scan(&n)
 	return n, err
 }
 

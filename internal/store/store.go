@@ -20,28 +20,52 @@ import (
 
 var ErrNotFound = errors.New("not found")
 
+// Store has one connection for writing and some for reading. SQLite has one
+// writer at a time anyway, so a single connection avoids waiting for locks; in
+// WAL mode, readers and the writer don't wait for each other.
+//
+// A read sees everything that was committed before it started. It doesn't see
+// the changes of a transaction in progress: inside one, use the transaction.
+// To write something that depends on a read, do both in a transaction of db.
 type Store struct {
-	db *sql.DB
+	db   *writer
+	read *sql.DB // can't write
 }
 
+// pragmas are for every connection to the database.
+const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+
 func Open(path string) (*Store, error) {
-	dsn := fmt.Sprintf("file:%s?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(1)", path)
-	db, err := sql.Open("sqlite", dsn)
+	// Transactions take the write lock at once. Otherwise one that reads first
+	// fails if another process, such as frg admin, writes in between.
+	db, err := sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
-	// SQLite serialises writers anyway; a single connection avoids SQLITE_BUSY
-	// storms and keeps transactions simple.
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	s := &Store{db: &writer{DB: db, wal: path + "-wal"}}
 	if err := s.migrate(path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if s.read, err = sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=query_only(1)"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s.read.SetMaxOpenConns(maxReaders)
+	s.read.SetMaxIdleConns(maxReaders)
+	s.read.SetConnMaxIdleTime(time.Minute)
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+// maxReaders: more aren't faster, not even with many processors, and with 8
+// small reads got slower (BenchmarkReads).
+const maxReaders = 4
+
+// driverName is changed by tests.
+var driverName = "sqlite"
+
+func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 
 func (s *Store) migrate(path string) (err error) {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
@@ -279,15 +303,15 @@ func (s *Store) RegisterUser(ctx context.Context, name string, keys []SSHKey, al
 }
 
 func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=?`, id))
+	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=?`, id))
 }
 
 func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
-	return scanUser(s.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE name=?`, name))
+	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE name=?`, name))
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+userCols+` FROM users ORDER BY is_org, name`)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+userCols+` FROM users ORDER BY is_org, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +355,7 @@ func (s *Store) AccountByEmail(ctx context.Context, email string) string {
 	if email = strings.TrimSpace(email); email == "" {
 		return ""
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND lower(trim(email))=lower(?) LIMIT 2`, email)
+	rows, err := s.read.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND lower(trim(email))=lower(?) LIMIT 2`, email)
 	if err != nil {
 		return ""
 	}
@@ -353,7 +377,7 @@ func (s *Store) AccountByEmail(ctx context.Context, email string) string {
 // UserTheme is the TUI theme the user picked, "" for the server's default.
 func (s *Store) UserTheme(ctx context.Context, id int64) string {
 	var t string
-	s.db.QueryRowContext(ctx, `SELECT theme FROM users WHERE id=?`, id).Scan(&t)
+	s.read.QueryRowContext(ctx, `SELECT theme FROM users WHERE id=?`, id).Scan(&t)
 	return t
 }
 
@@ -383,7 +407,7 @@ func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_org=0`).Scan(&n)
+	err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE is_org=0`).Scan(&n)
 	return n, err
 }
 
@@ -448,7 +472,7 @@ func (s *Store) RemoveOrgMember(ctx context.Context, orgID, userID int64) error 
 
 func (s *Store) OrgRole(ctx context.Context, orgID, userID int64) (string, error) {
 	var role string
-	err := s.db.QueryRowContext(ctx, `SELECT role FROM org_members WHERE org_id=? AND user_id=?`, orgID, userID).Scan(&role)
+	err := s.read.QueryRowContext(ctx, `SELECT role FROM org_members WHERE org_id=? AND user_id=?`, orgID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -463,7 +487,7 @@ type OrgMembership struct {
 
 // UserOrgs lists the organizations userID belongs to.
 func (s *Store) UserOrgs(ctx context.Context, userID int64) ([]OrgMembership, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
 		FROM org_members m JOIN users u ON u.id=m.org_id WHERE m.user_id=? ORDER BY u.name`, userID)
 	if err != nil {
 		return nil, err
@@ -485,7 +509,7 @@ func (s *Store) UserOrgs(ctx context.Context, userID int64) ([]OrgMembership, er
 }
 
 func (s *Store) OrgMembers(ctx context.Context, orgID int64) ([]OrgMember, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
 		FROM org_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, orgID)
 	if err != nil {
 		return nil, err
@@ -623,7 +647,7 @@ func (s *Store) DeleteSSHKey(ctx context.Context, userID, keyID int64) error {
 }
 
 func (s *Store) SSHKeys(ctx context.Context, userID int64) ([]SSHKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,title,fingerprint,public_key,access,created_at FROM ssh_keys WHERE user_id=? ORDER BY id`, userID)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,user_id,title,fingerprint,public_key,access,created_at FROM ssh_keys WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -651,7 +675,7 @@ func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, 
 	var k SSHKey
 	var adm, org int
 	var uts, kts int64
-	err := s.db.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at,
+	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at,
 		k.id, k.user_id, k.title, k.fingerprint, k.public_key, k.access, k.created_at
 		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp).
 		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &adm, &org, &uts,

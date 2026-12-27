@@ -73,11 +73,11 @@ func (s *Store) CreateRepo(ctx context.Context, ownerID int64, name, desc string
 }
 
 func (s *Store) RepoByID(ctx context.Context, id int64) (*Repo, error) {
-	return scanRepo(s.db.QueryRowContext(ctx, repoSelect+` WHERE r.id=?`, id))
+	return scanRepo(s.read.QueryRowContext(ctx, repoSelect+` WHERE r.id=?`, id))
 }
 
 func (s *Store) RepoByName(ctx context.Context, owner, name string) (*Repo, error) {
-	return scanRepo(s.db.QueryRowContext(ctx, repoSelect+` WHERE u.name=? AND r.name=?`, owner, strings.TrimSuffix(name, ".git")))
+	return scanRepo(s.read.QueryRowContext(ctx, repoSelect+` WHERE u.name=? AND r.name=?`, owner, strings.TrimSuffix(name, ".git")))
 }
 
 func (s *Store) UpdateRepo(ctx context.Context, r *Repo) error {
@@ -122,7 +122,7 @@ func (s *Store) VisibleRepos(ctx context.Context, u *User) ([]*Repo, error) {
 			args = append(args, u.ID, u.ID, u.ID)
 		}
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY r.updated_at DESC, r.id DESC`, args...)
+	rows, err := s.read.QueryContext(ctx, q+` ORDER BY r.updated_at DESC, r.id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func (s *Store) accessLevel(ctx context.Context, u *User, r *Repo) Access {
 		base = AccessWrite
 	}
 	var role string
-	err := s.db.QueryRowContext(ctx, `SELECT role FROM collaborators WHERE repo_id=? AND user_id=?`, r.ID, u.ID).Scan(&role)
+	err := s.read.QueryRowContext(ctx, `SELECT role FROM collaborators WHERE repo_id=? AND user_id=?`, r.ID, u.ID).Scan(&role)
 	if err == nil {
 		if a, err := ParseAccess(role); err == nil && a > base {
 			base = a
@@ -229,7 +229,7 @@ func (s *Store) RemoveCollaborator(ctx context.Context, repoID, userID int64) er
 }
 
 func (s *Store) Collaborators(ctx context.Context, repoID int64) ([]Collaborator, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, c.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, c.role
 		FROM collaborators c JOIN users u ON u.id=c.user_id WHERE c.repo_id=? ORDER BY u.name`, repoID)
 	if err != nil {
 		return nil, err
@@ -282,7 +282,7 @@ func (s *Store) Watch(ctx context.Context, userID, repoID int64, on bool) error 
 
 func (s *Store) IsWatching(ctx context.Context, userID, repoID int64) bool {
 	var x int
-	err := s.db.QueryRowContext(ctx, `SELECT 1 FROM watches WHERE user_id=? AND repo_id=?`, userID, repoID).Scan(&x)
+	err := s.read.QueryRowContext(ctx, `SELECT 1 FROM watches WHERE user_id=? AND repo_id=?`, userID, repoID).Scan(&x)
 	return !errors.Is(err, sql.ErrNoRows) && err == nil
 }
 

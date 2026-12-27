@@ -71,11 +71,11 @@ func (s *Store) UpdateMirror(ctx context.Context, m *Mirror) error {
 }
 
 func (s *Store) MirrorByID(ctx context.Context, id int64) (*Mirror, error) {
-	return scanMirror(s.db.QueryRowContext(ctx, `SELECT `+mirrorCols+` FROM mirrors WHERE id=?`, id))
+	return scanMirror(s.read.QueryRowContext(ctx, `SELECT `+mirrorCols+` FROM mirrors WHERE id=?`, id))
 }
 
 func (s *Store) queryMirrors(ctx context.Context, where string, args ...any) ([]*Mirror, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+mirrorCols+` FROM mirrors WHERE `+where, args...)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+mirrorCols+` FROM mirrors WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}

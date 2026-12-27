@@ -50,7 +50,7 @@ func scanPackage(sc interface{ Scan(...any) error }) (*Package, error) {
 }
 
 func (s *Store) queryPackages(ctx context.Context, q string, args ...any) ([]*Package, error) {
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := s.read.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -67,11 +67,11 @@ func (s *Store) queryPackages(ctx context.Context, q string, args ...any) ([]*Pa
 }
 
 func (s *Store) PackageByName(ctx context.Context, ownerID int64, typ, name string) (*Package, error) {
-	return scanPackage(s.db.QueryRowContext(ctx, pkgSelect+` WHERE p.owner_id=? AND p.type=? AND p.name=?`, ownerID, typ, name))
+	return scanPackage(s.read.QueryRowContext(ctx, pkgSelect+` WHERE p.owner_id=? AND p.type=? AND p.name=?`, ownerID, typ, name))
 }
 
 func (s *Store) PackageByID(ctx context.Context, id int64) (*Package, error) {
-	return scanPackage(s.db.QueryRowContext(ctx, pkgSelect+` WHERE p.id=?`, id))
+	return scanPackage(s.read.QueryRowContext(ctx, pkgSelect+` WHERE p.id=?`, id))
 }
 
 // EnsurePackage returns the package, creating it on first use.
@@ -110,7 +110,7 @@ func (s *Store) PutBlob(ctx context.Context, digest string, size int64) error {
 
 func (s *Store) BlobSize(ctx context.Context, digest string) (int64, error) {
 	var n int64
-	err := s.db.QueryRowContext(ctx, `SELECT size FROM pkg_blobs WHERE digest=?`, digest).Scan(&n)
+	err := s.read.QueryRowContext(ctx, `SELECT size FROM pkg_blobs WHERE digest=?`, digest).Scan(&n)
 	return n, notFound(err)
 }
 
@@ -124,7 +124,7 @@ func (s *Store) LinkBlob(ctx context.Context, pkgID int64, digest string) error 
 
 func (s *Store) BlobLinked(ctx context.Context, pkgID int64, digest string) bool {
 	var one int
-	return s.db.QueryRowContext(ctx, `SELECT 1 FROM oci_blob_links WHERE package_id=? AND digest=?`, pkgID, digest).Scan(&one) == nil
+	return s.read.QueryRowContext(ctx, `SELECT 1 FROM oci_blob_links WHERE package_id=? AND digest=?`, pkgID, digest).Scan(&one) == nil
 }
 
 type Upload struct {
@@ -142,7 +142,7 @@ func (s *Store) CreateUpload(ctx context.Context, id string, pkgID int64) error 
 func (s *Store) UploadByID(ctx context.Context, id string) (*Upload, error) {
 	var u Upload
 	var c int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, package_id, size, created_at FROM oci_uploads WHERE id=?`, id).Scan(&u.ID, &u.PackageID, &u.Size, &c)
+	err := s.read.QueryRowContext(ctx, `SELECT id, package_id, size, created_at FROM oci_uploads WHERE id=?`, id).Scan(&u.ID, &u.PackageID, &u.Size, &c)
 	if err != nil {
 		return nil, notFound(err)
 	}
@@ -182,7 +182,7 @@ func (s *Store) ManifestByDigest(ctx context.Context, pkgID int64, digest string
 	var m Manifest
 	var refs string
 	var c int64
-	err := s.db.QueryRowContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? AND digest=?`,
+	err := s.read.QueryRowContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? AND digest=?`,
 		pkgID, digest).Scan(&m.PackageID, &m.Digest, &m.MediaType, &m.Size, &refs, &c)
 	if err != nil {
 		return nil, notFound(err)
@@ -192,7 +192,7 @@ func (s *Store) ManifestByDigest(ctx context.Context, pkgID int64, digest string
 }
 
 func (s *Store) Manifests(ctx context.Context, pkgID int64) ([]*Manifest, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? ORDER BY created_at DESC`, pkgID)
+	rows, err := s.read.QueryContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? ORDER BY created_at DESC`, pkgID)
 	if err != nil {
 		return nil, err
 	}
@@ -248,13 +248,13 @@ func (s *Store) SetTag(ctx context.Context, pkgID int64, tag, digest string) err
 
 func (s *Store) TagDigest(ctx context.Context, pkgID int64, tag string) (string, error) {
 	var d string
-	err := s.db.QueryRowContext(ctx, `SELECT digest FROM oci_tags WHERE package_id=? AND tag=?`, pkgID, tag).Scan(&d)
+	err := s.read.QueryRowContext(ctx, `SELECT digest FROM oci_tags WHERE package_id=? AND tag=?`, pkgID, tag).Scan(&d)
 	return d, notFound(err)
 }
 
 // Tags lists tags, most recently updated first.
 func (s *Store) Tags(ctx context.Context, pkgID int64) ([]Tag, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT tag, digest, updated_at FROM oci_tags WHERE package_id=? ORDER BY updated_at DESC, tag`, pkgID)
+	rows, err := s.read.QueryContext(ctx, `SELECT tag, digest, updated_at FROM oci_tags WHERE package_id=? ORDER BY updated_at DESC, tag`, pkgID)
 	if err != nil {
 		return nil, err
 	}
@@ -332,12 +332,12 @@ func scanFile(sc interface{ Scan(...any) error }) (*PkgFile, error) {
 }
 
 func (s *Store) File(ctx context.Context, pkgID int64, version, filename string) (*PkgFile, error) {
-	return scanFile(s.db.QueryRowContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? AND version=? AND filename=?`, pkgID, version, filename))
+	return scanFile(s.read.QueryRowContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? AND version=? AND filename=?`, pkgID, version, filename))
 }
 
 // Files lists a package's files, newest version first.
 func (s *Store) Files(ctx context.Context, pkgID int64) ([]*PkgFile, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? ORDER BY created_at DESC, version, filename`, pkgID)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? ORDER BY created_at DESC, version, filename`, pkgID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,7 +389,7 @@ type GCState struct {
 
 func (s *Store) LoadGCState(ctx context.Context) (*GCState, error) {
 	st := &GCState{Referenced: map[string]bool{}}
-	rows, err := s.db.QueryContext(ctx, `SELECT digest, '' FROM pkg_files UNION ALL SELECT digest, '' FROM pkg_linux_files UNION ALL SELECT digest, refs FROM oci_manifests`)
+	rows, err := s.read.QueryContext(ctx, `SELECT digest, '' FROM pkg_files UNION ALL SELECT digest, '' FROM pkg_linux_files UNION ALL SELECT digest, refs FROM oci_manifests`)
 	if err != nil {
 		return nil, err
 	}
@@ -405,7 +405,7 @@ func (s *Store) LoadGCState(ctx context.Context) (*GCState, error) {
 		}
 	}
 	rows.Close()
-	rows, err = s.db.QueryContext(ctx, `SELECT package_id, digest, created_at FROM oci_blob_links`)
+	rows, err = s.read.QueryContext(ctx, `SELECT package_id, digest, created_at FROM oci_blob_links`)
 	if err != nil {
 		return nil, err
 	}
@@ -424,7 +424,7 @@ func (s *Store) LoadGCState(ctx context.Context) (*GCState, error) {
 		st.Links = append(st.Links, l)
 	}
 	rows.Close()
-	rows, err = s.db.QueryContext(ctx, `SELECT digest, created_at FROM pkg_blobs`)
+	rows, err = s.read.QueryContext(ctx, `SELECT digest, created_at FROM pkg_blobs`)
 	if err != nil {
 		return nil, err
 	}
@@ -456,7 +456,7 @@ func (s *Store) DeleteBlobRow(ctx context.Context, digest string) error {
 
 // StaleUploads returns ids of uploads started before t.
 func (s *Store) StaleUploads(ctx context.Context, t time.Time) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM oci_uploads WHERE created_at < ?`, t.Unix())
+	rows, err := s.read.QueryContext(ctx, `SELECT id FROM oci_uploads WHERE created_at < ?`, t.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -475,7 +475,7 @@ func (s *Store) StaleUploads(ctx context.Context, t time.Time) ([]string, error)
 // UploadExists reports whether an upload session row exists (for orphan file cleanup).
 func (s *Store) UploadExists(ctx context.Context, id string) bool {
 	var one int
-	return s.db.QueryRowContext(ctx, `SELECT 1 FROM oci_uploads WHERE id=?`, id).Scan(&one) == nil
+	return s.read.QueryRowContext(ctx, `SELECT 1 FROM oci_uploads WHERE id=?`, id).Scan(&one) == nil
 }
 
 // DeleteEmptyPackages removes packages with no content left that were last
