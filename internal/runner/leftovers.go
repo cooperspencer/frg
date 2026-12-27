@@ -195,7 +195,8 @@ func removeWorkspace(ws string) error {
 	return nil
 }
 
-// removeContainers removes the containers of the runner process named owner.
+// removeContainers removes the containers and networks of the runner process
+// named owner.
 func (r *Runner) removeContainers(ctx context.Context, owner string) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -210,12 +211,24 @@ func (r *Runner) removeContainers(ctx context.Context, owner string) (int, error
 		return out, err
 	}
 	out, err := docker("ps", "-aq", "--filter", "label="+ownerLabel+"="+owner)
-	ids := strings.Fields(string(out))
-	if err != nil || len(ids) == 0 {
+	if err != nil {
 		return 0, err
 	}
-	if _, err := docker(append([]string{"rm", "-f"}, ids...)...); err != nil {
-		return 0, err
+	ids := strings.Fields(string(out))
+	if len(ids) > 0 {
+		if _, err := docker(append([]string{"rm", "-f"}, ids...)...); err != nil {
+			return 0, err
+		}
+	}
+	// the networks of jobs with services, once nothing uses them
+	out, err = docker("network", "ls", "-q", "--filter", "label="+ownerLabel+"="+owner)
+	if err != nil {
+		return len(ids), err
+	}
+	if nets := strings.Fields(string(out)); len(nets) > 0 {
+		if _, err := docker(append([]string{"network", "rm"}, nets...)...); err != nil {
+			return len(ids), err
+		}
 	}
 	return len(ids), nil
 }

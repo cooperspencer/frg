@@ -125,6 +125,15 @@ func (d *dockerEnv) clean() {
 			d.t.Errorf("container left: %s", name)
 		}
 	}
+	// the networks of jobs with services; they have no mounts to tell whose
+	// they are, and only the test's runner makes them on CI
+	out, err = exec.Command(d.bin, "network", "ls", "--filter", "label=frg.job=1", "--format", "{{.Name}}").CombinedOutput()
+	if err != nil {
+		d.t.Fatalf("docker network ls: %v: %s", err, out)
+	}
+	if left := strings.Fields(string(out)); len(left) > 0 {
+		d.t.Errorf("networks left: %v", left)
+	}
 }
 
 // files that only root can delete, in each place that is easy to miss

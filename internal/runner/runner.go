@@ -273,7 +273,7 @@ func retry(ctx context.Context, fn func() (int, error)) error {
 
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 	var p ci.JobPayload
-	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true}, &p)
+	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true, "features": ci.RunnerFeatures}, &p)
 	if err != nil {
 		return nil, err
 	}
@@ -655,10 +655,15 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 	var ex executor
 	switch r.cfg.Executor {
 	case "shell":
+		if len(p.Spec.Services) > 0 {
+			out.Printf("%s[frg] this job has services:, which need a runner with the docker executor; this one uses the shell executor%s\n", cRed, cReset)
+			return "error", -1
+		}
 		ex = &shellExecutor{dir: ws, env: env}
 	default:
 		d := r.dockerExecutor(r.area, ws, p.Spec.Image)
 		d.env = env
+		d.services = p.Spec.Services
 		if err := os.WriteFile(ws+imageSuffix, []byte(p.Spec.Image), 0o600); err != nil {
 			out.Printf("%s[frg] cannot prepare the workspace: %v%s\n", cRed, err, cReset)
 			return "error", -1
@@ -671,7 +676,16 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		}
 		ex = d
 	}
-	out.Printf("%s%s▸ prepare%s %s%s executor, image %s%s\n", cBold, cCyan, cReset, cDim, r.cfg.Executor, p.Spec.Image, cReset)
+	services := ""
+	for i, svc := range p.Spec.Services {
+		if i == 0 {
+			services = ", services "
+		} else {
+			services += ", "
+		}
+		services += svc.Name
+	}
+	out.Printf("%s%s▸ prepare%s %s%s executor, image %s%s%s\n", cBold, cCyan, cReset, cDim, r.cfg.Executor, p.Spec.Image, services, cReset)
 	if err := ex.Start(ctx, out); err != nil {
 		out.Printf("%s[frg] could not start environment: %v%s\n", cRed, err, cReset)
 		ex.Stop()

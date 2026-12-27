@@ -71,6 +71,10 @@ type dockerExecutor struct {
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
 	created                       bool              // there may be a container
 	started                       bool
+
+	services []ci.Service // see ci.Service; they need a network of their own
+	jobNet   string       // that network, once it may exist
+	svcRun   []string     // names of service containers that may exist
 }
 
 // cmd builds a host docker CLI command with a clean host environment. Job
@@ -236,12 +240,17 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	}
 	d.multi = multi
 
-	if err := d.pullImage(ctx, out); err != nil {
+	if err := d.pullImage(ctx, out, d.image); err != nil {
+		return err
+	}
+	if err := d.startServices(ctx, out, limits); err != nil {
 		return err
 	}
 	args := append([]string{"run", "-d", "--name", d.name,
 		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}, limits...)
-	if d.network != "" {
+	if d.jobNet != "" {
+		args = append(args, "--network", d.jobNet)
+	} else if d.network != "" {
 		args = append(args, "--network", d.network)
 	}
 	if d.socket != "" {
@@ -262,15 +271,20 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("docker run: %v: %s", err, b)
 	}
 	d.started = true
-	return nil
+	if d.jobNet != "" && d.network != "" {
+		if b, err := d.cmd(ctx, "network", "connect", d.network, d.name).CombinedOutput(); err != nil {
+			return fmt.Errorf("connecting the job to network %s: %v: %s", d.network, err, b)
+		}
+	}
+	return d.waitServices(ctx, out)
 }
 
 // pullImage gets the image. A tag can point at a newer image than the one that
 // is here, so the registry is asked even then; if that fails, for example for an
 // image that was built on this machine, the one that is here does.
-func (d *dockerExecutor) pullImage(ctx context.Context, out io.Writer) error {
+func (d *dockerExecutor) pullImage(ctx context.Context, out io.Writer, image string) error {
 	id := func() string {
-		b, err := d.cmd(ctx, "image", "inspect", "-f", "{{.Id}}", d.image).Output()
+		b, err := d.cmd(ctx, "image", "inspect", "-f", "{{.Id}}", image).Output()
 		if err != nil {
 			return ""
 		}
@@ -278,26 +292,26 @@ func (d *dockerExecutor) pullImage(ctx context.Context, out io.Writer) error {
 	}
 	have := id()
 	if have == "" {
-		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, d.image, cReset)
-		pull := d.cmd(ctx, "pull", "-q", d.image) // progress is visible in the log
+		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, image, cReset)
+		pull := d.cmd(ctx, "pull", "-q", image) // progress is visible in the log
 		pull.Stdout, pull.Stderr = out, out
 		if err := pull.Run(); err != nil {
-			return fmt.Errorf("pull %s: %w", d.image, err)
+			return fmt.Errorf("pull %s: %w", image, err)
 		}
 		return nil
 	}
-	if d.pull == "missing" || strings.Contains(d.image, "@") { // a digest never changes
+	if d.pull == "missing" || strings.Contains(image, "@") { // a digest never changes
 		return nil
 	}
-	if b, err := d.cmd(ctx, "pull", "-q", d.image).CombinedOutput(); err != nil {
+	if b, err := d.cmd(ctx, "pull", "-q", image).CombinedOutput(); err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("pull %s: %w", d.image, ctx.Err())
+			return fmt.Errorf("pull %s: %w", image, ctx.Err())
 		}
 		why := strings.TrimSpace(string(b))
 		why = why[strings.LastIndexByte(why, '\n')+1:]
-		fmt.Fprintf(out, "%s[frg] couldn't check for a newer %s, using the one on this machine: %s%s\n", cDim, d.image, why, cReset)
+		fmt.Fprintf(out, "%s[frg] couldn't check for a newer %s, using the one on this machine: %s%s\n", cDim, image, why, cReset)
 	} else if id() != have {
-		fmt.Fprintf(out, "%s[frg] updated %s%s\n", cDim, d.image, cReset)
+		fmt.Fprintf(out, "%s[frg] updated %s%s\n", cDim, image, cReset)
 	}
 	return nil
 }
@@ -337,15 +351,20 @@ func (d *dockerExecutor) quietly(args ...string) {
 	d.cmd(ctx, args...).Run()
 }
 
-// Stop removes the container and the workspace.
+// Stop removes the containers, the network and the workspace.
 func (d *dockerExecutor) Stop() {
-	if !d.created {
-		return
+	if d.created {
+		if d.started {
+			d.quietly("exec", d.name, "sh", "-c", emptyWorkspace)
+		}
+		d.quietly("rm", "-f", d.name)
 	}
-	if d.started {
-		d.quietly("exec", d.name, "sh", "-c", emptyWorkspace)
+	if len(d.svcRun) > 0 {
+		d.quietly(append([]string{"rm", "-f"}, d.svcRun...)...)
 	}
-	d.quietly("rm", "-f", d.name)
+	if d.jobNet != "" {
+		d.quietly("network", "rm", d.jobNet)
+	}
 	if d.started {
 		d.removeFiles()
 	}
