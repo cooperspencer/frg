@@ -182,6 +182,10 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 		s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[33m[frg] warning: this job runs without the protected secrets it lists: %s\x1b[0m\n\x1b[33m[frg] why: %s\x1b[0m\n",
 			strings.Join(secrets.Withheld, ", "), secrets.Reason)))
 	}
+	cache, err := s.F.JobCacheScope(ctx, repo, run, &spec)
+	if err != nil {
+		return nil, err
+	}
 	branch := ""
 	if strings.HasPrefix(run.Ref, "refs/heads/") {
 		branch = strings.TrimPrefix(run.Ref, "refs/heads/")
@@ -222,7 +226,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	return &ci.JobPayload{
 		Attempt: j.Attempt, JobID: j.ID, RunID: run.ID, RunNumber: run.Number, Repo: repo.FullName(),
 		CloneURL: s.F.Cfg.HTTPCloneURL(repo.FullName()), CloneUser: "frg-job", CloneToken: s.F.JobToken(j.ID, j.Attempt), LFS: repo.LFS,
-		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets.Values, Env: env, Downloads: downloads,
+		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets.Values, Env: env, Downloads: downloads, Cache: cache,
 	}, nil
 }
 

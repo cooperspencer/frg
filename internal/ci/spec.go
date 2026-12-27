@@ -172,6 +172,7 @@ type Job struct {
 	Packages         []PackagePublish `yaml:"packages"`
 	// Services run beside the job, reachable by their key as host name.
 	Services   map[string]*Service `yaml:"services"`
+	Cache      *Cache              `yaml:"cache"`
 	Timeout    string              `yaml:"timeout"`
 	Retry      *Retry              `yaml:"retry"`
 	Deployment bool                `yaml:"deployment"`
@@ -530,6 +531,7 @@ type JobSpec struct {
 	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
 	Packages         []PackagePublish  `json:"packages,omitempty"`
 	Services         []Service         `json:"services,omitempty"` // sorted by name
+	Cache            *Cache            `json:"cache,omitempty"`
 	Timeout          time.Duration     `json:"timeout"`
 	Labels           []string          `json:"labels"`
 	Needs            []string          `json:"needs"`
@@ -696,6 +698,16 @@ func (p *Pipeline) validate() error {
 			}
 			if j.Retry.Max > 0 && (j.Deployment || len(j.Packages) > 0) {
 				return fmt.Errorf("job %q: deployments and package publishing cannot be automatically retried", k)
+			}
+		}
+		if err := j.Cache.Validate(); err != nil {
+			return fmt.Errorf("job %q: %w", k, err)
+		}
+		if j.Cache != nil {
+			for _, cell := range j.cells() {
+				if err := j.cache(cell).Validate(); err != nil {
+					return fmt.Errorf("job %q: %w", k, err)
+				}
 			}
 		}
 		for _, n := range j.Needs {
@@ -1022,7 +1034,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Timeout: timeout,
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
 				Retry: j.Retry, Deployment: j.Deployment,
 			})
@@ -1080,10 +1092,13 @@ const RunnerProtocol = 2
 
 // Features that a runner names in its claim. A job that needs one fails at
 // once on a runner without it, instead of running without what it asked for.
-const FeatureServices = "services"
+const (
+	FeatureServices = "services"
+	FeatureCache    = "cache"
+)
 
 // RunnerFeatures are the features of this version's runner.
-var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload}
+var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload, FeatureCache}
 
 // RunnerNeeds describes what a runner must offer for the job beyond its labels, for
 // ci lint.
@@ -1103,6 +1118,9 @@ func (s *JobSpec) Missing(have []string) []string {
 	var out []string
 	if len(s.Services) > 0 && !slices.Contains(have, FeatureServices) {
 		out = append(out, FeatureServices)
+	}
+	if s.Cache != nil && !slices.Contains(have, FeatureCache) {
+		out = append(out, FeatureCache)
 	}
 	return out
 }
@@ -1125,6 +1143,7 @@ type JobPayload struct {
 	Env        map[string]string `json:"env"`
 	// Downloads are the artifacts that Spec.Downloads selects, in order.
 	Downloads []ArtifactDownload `json:"downloads,omitempty"`
+	Cache     *CacheScope        `json:"cache,omitempty"`
 }
 
 // ArtifactDownload is one artifact a runner fetches for a job before its

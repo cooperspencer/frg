@@ -773,4 +773,12 @@ ALTER TABLE jobs ADD COLUMN retry_reason TEXT NOT NULL DEFAULT '';
 UPDATE jobs SET runner_name=COALESCE((SELECT name FROM runners WHERE id=jobs.runner_id),'') WHERE runner_id IS NOT NULL;
 CREATE INDEX jobs_current ON jobs(run_id) WHERE archived=0;
 `,
+
+	// 33: non-reusable repository namespaces for runner-local dependency caches.
+	`
+CREATE TABLE cache_scopes (
+	repo_id INTEGER PRIMARY KEY REFERENCES repos(id) ON DELETE CASCADE,
+	scope   TEXT NOT NULL
+);
+`,
 }
