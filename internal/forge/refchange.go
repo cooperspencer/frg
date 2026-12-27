@@ -78,12 +78,7 @@ func (f *Forge) applyChanges(ctx context.Context, r *store.Repo, cs []store.RefC
 		}
 		f.queuePushMirrors(ctx, r)
 	}
-	who := cs[0].Who
-	if u, err := f.Store.UserByID(ctx, cs[0].ActorID); err == nil {
-		who = u.Name
-	} else if who == "" {
-		who = "someone"
-	}
+	who := f.actorName(ctx, cs[0].ActorID, cs[0].Who)
 	for _, c := range cs {
 		err := f.Store.StartRefChange(ctx, c.ID)
 		if err == nil {
@@ -99,6 +94,16 @@ func (f *Forge) applyChanges(ctx context.Context, r *store.Repo, cs []store.RefC
 		}
 	}
 	f.Broker.Publish(fmt.Sprintf("repo:%d", r.ID))
+}
+
+// actorName is what to call who made a change.
+func (f *Forge) actorName(ctx context.Context, id int64, who string) string {
+	if u, err := f.Store.UserByID(ctx, id); err == nil {
+		return u.Name
+	} else if who == "" {
+		return "someone"
+	}
+	return who
 }
 
 func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChange, who string) error {
@@ -127,21 +132,28 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 		}
 	}
 	var err error
+	var commits []gitx.Commit
 	switch {
 	case c.New == gitx.ZeroSHA:
-		return event("push", "deleted %s", name)
+		if err := event("push", "deleted %s", name); err != nil {
+			return err
+		}
+		return f.pushWebhook(ctx, r, c, who, nil)
 	case isTag:
 		err = event("tag", "pushed tag %s", name)
 	case c.Old == gitx.ZeroSHA:
 		err = event("push", "created branch %s", name)
 	default:
-		cs, _ := g.CommitsBetween(ctx, c.Old, c.New)
-		err = event("push", "pushed %d commit(s) to %s", len(cs), name)
+		commits, _ = g.CommitsBetween(ctx, c.Old, c.New)
+		err = event("push", "pushed %d commit(s) to %s", len(commits), name)
 	}
 	if err != nil {
 		return err
 	}
 	f.step("push event")
+	if err := f.pushWebhook(ctx, r, c, who, commits); err != nil {
+		return err
+	}
 
 	var changed []string
 	if c.Old != gitx.ZeroSHA {
@@ -178,6 +190,10 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 		return err
 	}
 	f.step("merge event")
+	i.State, i.PR.MergeSHA = "merged", c.New
+	if err := f.prWebhook(ctx, r, i, "merged", f.actorName(ctx, c.ActorID, c.Who), fmt.Sprintf("change:%d:merged", c.ID)); err != nil {
+		return err
+	}
 	if err := f.retargetStack(ctx, r, i, c); err != nil {
 		return err
 	}
@@ -227,6 +243,14 @@ func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, h
 	if pr.PR.HeadSHA != "" && pr.PR.HeadSHA != sha {
 		if err := f.Store.RecordChangeEvent(ctx, c.ID, base.ID, c.ActorID, "pr", fmt.Sprintf("PR #%d updated to %s", pr.Number, sha[:8])); err != nil {
 			return err
+		}
+		if c.ID != 0 {
+			now := *pr
+			pr := *pr.PR
+			pr.HeadSHA, now.PR = sha, &pr
+			if err := f.prWebhook(ctx, base, &now, "updated", f.actorName(ctx, c.ActorID, c.Who), fmt.Sprintf("change:%d:pr:%d", c.ID, now.Number)); err != nil {
+				return err
+			}
 		}
 	}
 	f.step("pr event")

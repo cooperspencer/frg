@@ -36,7 +36,7 @@ Without --with-keys, keep a copy of <data_dir>/secret.key somewhere else.`
 type restoreCmd struct {
 	File       string `arg:"" help:"The backup, or - for the standard input."`
 	KeyFile    string `placeholder:"PATH" help:"The secret.key of the server, if the backup was made without it."`
-	WithoutKey bool   `help:"Restore without the key. The CI secrets, mirror credentials, package signing keys and authenticator secrets are lost."`
+	WithoutKey bool   `help:"Restore without the key. The CI secrets, mirror credentials, webhook secrets, package signing keys and authenticator secrets are lost."`
 }
 
 func (restoreCmd) Help() string {

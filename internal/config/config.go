@@ -370,8 +370,8 @@ ci:
   # keep_log_days: 180            # delete logs this many days after the run finished
   # keep_artifact_days: 180       # the same for artifacts, except the latest builds
 mirror:
-  allow_loopback: false  # let mirrors use remotes on this machine (localhost)
-  allow_private: false   # let mirrors use remotes on private networks (RFC 1918, ULA, CGNAT)
+  allow_loopback: false  # let mirrors and webhooks connect to this machine (localhost)
+  allow_private: false   # let mirrors and webhooks connect to private networks (RFC 1918, ULA, CGNAT)
 lfs:
   max_object_mb: 5120    # largest Git LFS object accepted (0 = no limit)
 `
