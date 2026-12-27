@@ -9,7 +9,7 @@ import (
 
 // Protections returns a repository's branch protection rules.
 func (s *Store) Protections(ctx context.Context, repoID int64) ([]protect.Rule, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT pattern, push, allow_force, allow_delete, approvals, checks, block_changes, admin_bypass, require_signed
+	rows, err := s.read.QueryContext(ctx, `SELECT pattern, push, allow_force, allow_delete, approvals, checks, block_changes, admin_bypass, require_signed
 		FROM branch_protections WHERE repo_id=? ORDER BY pattern`, repoID)
 	if err != nil {
 		return nil, err

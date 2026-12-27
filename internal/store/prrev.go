@@ -45,7 +45,7 @@ func (s *Store) AddPRRevision(ctx context.Context, issueID int64, head, base str
 
 // PRRevisions lists a pull request's revisions, oldest first.
 func (s *Store) PRRevisions(ctx context.Context, issueID int64) ([]PRRevision, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.n, r.head_sha, r.base_sha, COALESCE(u.name,''), r.created_at
+	rows, err := s.read.QueryContext(ctx, `SELECT r.n, r.head_sha, r.base_sha, COALESCE(u.name,''), r.created_at
 		FROM pr_revisions r LEFT JOIN users u ON u.id=r.pusher_id WHERE r.issue_id=? ORDER BY r.n`, issueID)
 	if err != nil {
 		return nil, err
@@ -67,7 +67,7 @@ func (s *Store) PRRevisions(ctx context.Context, issueID int64) ([]PRRevision, e
 // OpenPRsForBase lists open pull requests into repoID's branch (the PRs
 // stacked on a PR whose head is that branch).
 func (s *Store) OpenPRsForBase(ctx context.Context, repoID int64, branch string) ([]*Issue, error) {
-	rows, err := s.db.QueryContext(ctx, issueSelect+` WHERE i.state='open' AND i.repo_id=? AND p.base_branch=? ORDER BY i.number`, repoID, branch)
+	rows, err := s.read.QueryContext(ctx, issueSelect+` WHERE i.state='open' AND i.repo_id=? AND p.base_branch=? ORDER BY i.number`, repoID, branch)
 	if err != nil {
 		return nil, err
 	}

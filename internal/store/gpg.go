@@ -48,7 +48,7 @@ func (s *Store) AddGPGKey(ctx context.Context, k *GPGKey) (*GPGKey, error) {
 
 // GPGKeys lists a user's registered GPG public keys.
 func (s *Store) GPGKeys(ctx context.Context, userID int64) ([]GPGKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,user_id,key_id,fingerprint,subkey_ids,emails,primary_uid,public_key,expires_at,created_at
+	rows, err := s.read.QueryContext(ctx, `SELECT id,user_id,key_id,fingerprint,subkey_ids,emails,primary_uid,public_key,expires_at,created_at
 		FROM gpg_keys WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
@@ -87,7 +87,7 @@ func (s *Store) DeleteGPGKey(ctx context.Context, userID, id int64) error {
 
 // AllGPGKeys returns every registered GPG key along with its owner's username and email.
 func (s *Store) AllGPGKeys(ctx context.Context) ([]GPGKey, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT k.id,k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.primary_uid,k.public_key,k.expires_at,k.created_at
+	rows, err := s.read.QueryContext(ctx, `SELECT k.id,k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.primary_uid,k.public_key,k.expires_at,k.created_at
 		FROM gpg_keys k JOIN users u ON u.id=k.user_id ORDER BY k.id`)
 	if err != nil {
 		return nil, err
@@ -123,7 +123,7 @@ type SSHKeyOwner struct {
 
 // AllSSHKeysWithUser returns every registered SSH key with its owner's username and email.
 func (s *Store) AllSSHKeysWithUser(ctx context.Context) ([]SSHKeyOwner, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
+	rows, err := s.read.QueryContext(ctx, `SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
 		FROM ssh_keys k JOIN users u ON u.id=k.user_id ORDER BY k.id`)
 	if err != nil {
 		return nil, err

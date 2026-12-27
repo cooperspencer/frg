@@ -116,11 +116,11 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 }
 
 func (s *Store) IssueByID(ctx context.Context, id int64) (*Issue, error) {
-	return scanIssue(s.db.QueryRowContext(ctx, issueSelect+` WHERE i.id=?`, id))
+	return scanIssue(s.read.QueryRowContext(ctx, issueSelect+` WHERE i.id=?`, id))
 }
 
 func (s *Store) IssueByNumber(ctx context.Context, repoID, number int64) (*Issue, error) {
-	return scanIssue(s.db.QueryRowContext(ctx, issueSelect+` WHERE i.repo_id=? AND i.number=?`, repoID, number))
+	return scanIssue(s.read.QueryRowContext(ctx, issueSelect+` WHERE i.repo_id=? AND i.number=?`, repoID, number))
 }
 
 type IssueFilter struct {
@@ -143,7 +143,7 @@ func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]
 		like := "%" + f.Query + "%"
 		args = append(args, like, like)
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY i.number DESC`, args...)
+	rows, err := s.read.QueryContext(ctx, q+` ORDER BY i.number DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]
 
 // OpenPRsForBranch finds open PRs whose head is repoID:branch (used to update head SHA on push).
 func (s *Store) OpenPRsForHead(ctx context.Context, headRepoID int64, branch string) ([]*Issue, error) {
-	rows, err := s.db.QueryContext(ctx, issueSelect+` WHERE i.state='open' AND p.head_repo_id=? AND p.head_branch=?`, headRepoID, branch)
+	rows, err := s.read.QueryContext(ctx, issueSelect+` WHERE i.state='open' AND p.head_repo_id=? AND p.head_branch=?`, headRepoID, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -236,7 +236,7 @@ func (s *Store) AddComment(ctx context.Context, c *Comment) error {
 }
 
 func (s *Store) Comments(ctx context.Context, issueID int64) ([]Comment, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at
+	rows, err := s.read.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at
 		FROM comments c LEFT JOIN users u ON u.id=c.author_id WHERE c.issue_id=? ORDER BY c.id`, issueID)
 	if err != nil {
 		return nil, err
@@ -292,7 +292,7 @@ func (s *Store) CreateRelease(ctx context.Context, repoID, authorID int64, tag, 
 }
 
 func (s *Store) Releases(ctx context.Context, repoID int64) ([]*Release, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.repo_id, r.tag, r.title, r.notes, COALESCE(u.name,'deleted'), r.created_at
+	rows, err := s.read.QueryContext(ctx, `SELECT r.id, r.repo_id, r.tag, r.title, r.notes, COALESCE(u.name,'deleted'), r.created_at
 		FROM releases r LEFT JOIN users u ON u.id=r.author_id WHERE r.repo_id=? ORDER BY r.id DESC`, repoID)
 	if err != nil {
 		return nil, err
@@ -394,7 +394,7 @@ func scanEvents(rows *sql.Rows, withRead bool) ([]Event, error) {
 }
 
 func (s *Store) RepoEvents(ctx context.Context, repoID int64, limit int) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, eventSelect+` WHERE e.repo_id=? ORDER BY e.id DESC LIMIT ?`, repoID, limit)
+	rows, err := s.read.QueryContext(ctx, eventSelect+` WHERE e.repo_id=? ORDER BY e.id DESC LIMIT ?`, repoID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -419,7 +419,7 @@ func (s *Store) FeedIn(ctx context.Context, repos []*Repo, limit int) ([]Event, 
 	for i, r := range repos {
 		ids[i] = fmt.Sprint(r.ID)
 	}
-	rows, err := s.db.QueryContext(ctx, eventSelect+` WHERE e.repo_id IN (`+strings.Join(ids, ",")+`) ORDER BY e.id DESC LIMIT ?`, limit)
+	rows, err := s.read.QueryContext(ctx, eventSelect+` WHERE e.repo_id IN (`+strings.Join(ids, ",")+`) ORDER BY e.id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -427,7 +427,7 @@ func (s *Store) FeedIn(ctx context.Context, repos []*Repo, limit int) ([]Event, 
 }
 
 func (s *Store) Notifications(ctx context.Context, userID int64, limit int) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		JOIN repos r ON r.id=e.repo_id
@@ -451,7 +451,7 @@ func (s *Store) NotificationsIn(ctx context.Context, userID int64, repos []*Repo
 	for i, r := range repos {
 		ids[i] = fmt.Sprint(r.ID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		JOIN repos r ON r.id=e.repo_id
@@ -467,7 +467,7 @@ func (s *Store) NotificationsIn(ctx context.Context, userID int64, repos []*Repo
 
 func (s *Store) UnreadCount(ctx context.Context, userID int64) int {
 	var n int
-	s.db.QueryRowContext(ctx, `SELECT COUNT(*)
+	s.read.QueryRowContext(ctx, `SELECT COUNT(*)
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		JOIN repos r ON r.id=e.repo_id
@@ -486,7 +486,7 @@ func (s *Store) UnreadCountIn(ctx context.Context, userID int64, repos []*Repo) 
 		ids[i] = fmt.Sprint(r.ID)
 	}
 	var n int
-	s.db.QueryRowContext(ctx, `SELECT COUNT(*)
+	s.read.QueryRowContext(ctx, `SELECT COUNT(*)
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		WHERE n.user_id=? AND n.read=0 AND e.repo_id IN (`+strings.Join(ids, ",")+`)`, userID).Scan(&n)
@@ -532,7 +532,7 @@ func (s *Store) ContributionsIn(ctx context.Context, repos []*Repo, actorID int6
 	for i, r := range repos {
 		ids[i] = fmt.Sprint(r.ID)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT created_at/900*900 AS b, COUNT(*) FROM events
+	rows, err := s.read.QueryContext(ctx, `SELECT created_at/900*900 AS b, COUNT(*) FROM events
 		WHERE actor_id=? AND created_at>=? AND kind IN (`+contributionKinds+`) AND summary NOT LIKE 'PR #%'
 		AND repo_id IN (`+strings.Join(ids, ",")+`) GROUP BY b ORDER BY b`, actorID, since.Unix())
 	if err != nil {
@@ -552,7 +552,7 @@ func (s *Store) ContributionsIn(ctx context.Context, repos []*Repo, actorID int6
 
 // CountOpen returns how many issues and pull requests of a repository are open.
 func (s *Store) CountOpen(ctx context.Context, repoID int64) (issues, prs int, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(is_pr=0),0), COALESCE(SUM(is_pr=1),0) FROM issues WHERE repo_id=? AND state='open'`, repoID).
+	err = s.read.QueryRowContext(ctx, `SELECT COALESCE(SUM(is_pr=0),0), COALESCE(SUM(is_pr=1),0) FROM issues WHERE repo_id=? AND state='open'`, repoID).
 		Scan(&issues, &prs)
 	return issues, prs, err
 }

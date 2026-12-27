@@ -13,7 +13,7 @@ import (
 // ErrNotFound if the repository has no such object.
 func (s *Store) LFSObjectSize(ctx context.Context, repoID int64, oid string) (int64, error) {
 	var n int64
-	err := s.db.QueryRowContext(ctx, `SELECT o.size FROM lfs_repo_objects ro JOIN lfs_objects o ON o.oid=ro.oid
+	err := s.read.QueryRowContext(ctx, `SELECT o.size FROM lfs_repo_objects ro JOIN lfs_objects o ON o.oid=ro.oid
 		WHERE ro.repo_id=? AND ro.oid=?`, repoID, oid).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -25,7 +25,7 @@ func (s *Store) LFSObjectSize(ctx context.Context, repoID int64, oid string) (in
 // any repository).
 func (s *Store) LFSObjectKnown(ctx context.Context, oid string) bool {
 	var one int
-	return s.db.QueryRowContext(ctx, `SELECT 1 FROM lfs_objects WHERE oid=?`, oid).Scan(&one) == nil
+	return s.read.QueryRowContext(ctx, `SELECT 1 FROM lfs_objects WHERE oid=?`, oid).Scan(&one) == nil
 }
 
 // LinkLFSObject records a stored object and makes it servable by repoID.
@@ -77,7 +77,7 @@ func (s *Store) CopyLFSLinks(ctx context.Context, from, to int64, oids []string)
 
 // LFSUsage is the number and total size of objects repoID can serve.
 func (s *Store) LFSUsage(ctx context.Context, repoID int64) (count int, bytes int64, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(o.size),0) FROM lfs_repo_objects ro
+	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(o.size),0) FROM lfs_repo_objects ro
 		JOIN lfs_objects o ON o.oid=ro.oid WHERE ro.repo_id=?`, repoID).Scan(&count, &bytes)
 	return
 }

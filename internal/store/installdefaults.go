@@ -32,7 +32,7 @@ func saveInstallDefaults(tx *sql.Tx) error {
 // InstallDefault is the default of the setting name in this installation.
 func (s *Store) InstallDefault(ctx context.Context, name string) (int, error) {
 	var v int
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE name=?`, name).Scan(&v)
+	err := s.read.QueryRowContext(ctx, `SELECT value FROM settings WHERE name=?`, name).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}

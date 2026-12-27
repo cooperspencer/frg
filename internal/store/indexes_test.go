@@ -79,7 +79,7 @@ func recordingStore(t *testing.T) *Store {
 	}
 	db.SetMaxOpenConns(1)
 	t.Cleanup(func() { db.Close() })
-	return &Store{db: db}
+	return &Store{db: &writer{DB: db}, read: db}
 }
 
 var wholeTable = regexp.MustCompile(`^SCAN (\w+)`)

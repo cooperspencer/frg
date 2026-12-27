@@ -263,7 +263,7 @@ func loadGrant(scopes, repos string) *Grant {
 }
 
 func (s *Store) AccessTokens(ctx context.Context, userID int64) ([]AccessToken, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,name,created_at,last_used,scopes,repos,expires_at FROM access_tokens WHERE user_id=? ORDER BY id`, userID)
+	rows, err := s.read.QueryContext(ctx, `SELECT id,name,created_at,last_used,scopes,repos,expires_at FROM access_tokens WHERE user_id=? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -293,9 +293,9 @@ func (s *Store) DeleteAccessToken(ctx context.Context, userID, id int64) error {
 // UserByToken returns the token's user with the token's Grant attached.
 func (s *Store) UserByToken(ctx context.Context, token string) (*User, error) {
 	h := HashToken(token)
-	var id, exp int64
+	var id, exp, used int64
 	var scopes, repos string
-	err := s.db.QueryRowContext(ctx, `SELECT user_id, scopes, repos, expires_at FROM access_tokens WHERE token_hash=?`, h).Scan(&id, &scopes, &repos, &exp)
+	err := s.read.QueryRowContext(ctx, `SELECT user_id, scopes, repos, expires_at, last_used FROM access_tokens WHERE token_hash=?`, h).Scan(&id, &scopes, &repos, &exp, &used)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {
@@ -309,6 +309,8 @@ func (s *Store) UserByToken(ctx context.Context, token string) (*User, error) {
 		return nil, err
 	}
 	u.Grant = loadGrant(scopes, repos)
-	s.db.ExecContext(ctx, `UPDATE access_tokens SET last_used=? WHERE token_hash=?`, now(), h)
+	if t := now(); t-used >= 60 { // not on every request, which would have to wait for others that write
+		s.db.ExecContext(ctx, `UPDATE access_tokens SET last_used=? WHERE token_hash=?`, t, h)
+	}
 	return u, nil
 }
