@@ -60,6 +60,14 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | SetKeyAccess | PATCH /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
 | DeleteKey | DELETE /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
 | MergeBlockers | GET .../pulls/{n} | issues:read | — | yes | yes |
+| Webhooks | GET .../hooks | admin | yes | yes | yes |
+| AddWebhook | POST .../hooks | admin | yes | yes | yes |
+| UpdateWebhook | PATCH .../hooks/{id} | admin | yes | yes | yes |
+| RemoveWebhook | DELETE .../hooks/{id} | admin | yes | yes | yes |
+| PingWebhook | POST .../hooks/{id}/ping | admin | yes | yes | yes |
+| WebhookDeliveries | GET .../hooks/{id}/deliveries | admin | yes | yes | yes |
+| WebhookDelivery | GET .../hooks/{id}/deliveries/{delivery} | admin | yes | yes | yes |
+| RedeliverWebhook | POST .../hooks/{id}/deliveries/{delivery}/redeliver | admin | yes | yes | yes |
 
 ## Code search
     GET    /api/v1/search/code?q=&repo=owner/name&limit=
@@ -107,6 +115,27 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     Remotes: https/http (credentials stored encrypted) or ssh (git@host:x/y.git; frg
     generates a deploy key, returned as deploy_key). interval: 10m … 30d; push mirrors
     default to 0 = only after pushes. Mirrors copy refs/heads and refs/tags exactly.
+
+## Webhooks (repo admin; for an owner: that user, org owners, site admin)
+    GET    .../hooks                            webhooks with their latest delivery
+    POST   .../hooks                            {url, secret?, events?, active?} -> 201 with secret
+    PATCH  .../hooks/{id}                       {url?, secret?, events?, active?}
+    DELETE .../hooks/{id}                       also deletes its deliveries
+    POST   .../hooks/{id}/ping                  send a ping event (202 {delivery})
+    GET    .../hooks/{id}/deliveries            the latest 100, newest first
+    GET    .../hooks/{id}/deliveries/{d}        with payload and the start of the response
+    POST   .../hooks/{id}/deliveries/{d}/redeliver   send it again as a new delivery (202 {delivery})
+    The same routes under /api/v1/users/{owner}/hooks get the events of all the
+    owner's repositories.
+
+    events: push, tag, pull_request, issue, comment, pipeline (or "all"; default
+    push). frg POSTs JSON with the headers X-Frg-Event, X-Frg-Delivery and
+    X-Frg-Signature-256: sha256=<hex HMAC-SHA256 of the body with the secret>.
+    Without a secret, frg makes one; it is returned only when it is created.
+    A delivery that doesn't get a 2xx answer within 10 seconds is retried after
+    15s, 1m, 4m, 16m and then hourly, for 24 hours. Redirects are not followed.
+    Receivers on this machine or private networks need mirror.allow_loopback or
+    mirror.allow_private.
 
 ## Protection of branches and tags
     GET    .../protections                      rules (readers)
