@@ -43,6 +43,15 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Title(), rule.Summary()))
+	if !rule.IsTag() && rule.MergeResult {
+		if prs, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{PRs: true, State: "open", Limit: maxBaseSyncPRs}); err == nil {
+			for _, pr := range prs {
+				if pr.PR != nil && rule.Matches(pr.PR.BaseBranch) {
+					f.refreshPRMergeResult(ctx, r, pr, actor.ID)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -221,27 +230,63 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 		out = append(out, "changes requested by "+strings.Join(st.Changes, ", "))
 	}
 	if len(rule.Checks) > 0 {
-		status := map[string]string{}
-		for _, run := range st.Checks {
-			status[run.Pipeline] = run.Status
-		}
-		if rule.Checks[0] == "*" {
-			switch {
-			case len(st.Checks) == 0:
-				out = append(out, "required checks haven't run for the latest commit")
-			case !st.ChecksDone:
-				out = append(out, "required checks are still running")
-			case !st.ChecksOK:
-				out = append(out, "required checks failed")
+		if rule.MergeResult && !st.Mergeable {
+			if len(st.Conflicts) > 0 {
+				out = append(out, fmt.Sprintf("merge conflict with %s (%s): resolve conflicts so merge-result checks can run", i.PR.BaseBranch, strings.Join(st.Conflicts, ", ")))
+			} else {
+				out = append(out, fmt.Sprintf("cannot merge with %s: resolve conflicts so merge-result checks can run", i.PR.BaseBranch))
 			}
 		} else {
-			for _, name := range rule.Checks {
-				switch s := status[name]; s {
-				case store.StatusSuccess:
-				case "":
-					out = append(out, fmt.Sprintf("required check %q hasn't run for the latest commit", name))
-				default:
-					out = append(out, fmt.Sprintf("required check %q is %s", name, s))
+			status := map[string]string{}
+			for _, run := range st.Checks {
+				status[run.Pipeline] = run.Status
+			}
+			if rule.Checks[0] == "*" {
+				switch {
+				case len(st.Checks) == 0:
+					if rule.MergeResult {
+						if st.MergeResultStale {
+							out = append(out, "required merge-result checks are outdated for the current "+i.PR.BaseBranch)
+						} else {
+							out = append(out, "required merge-result checks haven't run for the current "+i.PR.BaseBranch)
+						}
+					} else {
+						out = append(out, "required checks haven't run for the latest commit")
+					}
+				case !st.ChecksDone:
+					if rule.MergeResult {
+						out = append(out, "required merge-result checks are still running")
+					} else {
+						out = append(out, "required checks are still running")
+					}
+				case !st.ChecksOK:
+					if rule.MergeResult {
+						out = append(out, "required merge-result checks failed")
+					} else {
+						out = append(out, "required checks failed")
+					}
+				}
+			} else {
+				for _, name := range rule.Checks {
+					switch s := status[name]; s {
+					case store.StatusSuccess:
+					case "":
+						if rule.MergeResult {
+							if st.MergeResultStale {
+								out = append(out, fmt.Sprintf("required merge-result check %q is outdated for the current %s", name, i.PR.BaseBranch))
+							} else {
+								out = append(out, fmt.Sprintf("required merge-result check %q hasn't run for the current %s", name, i.PR.BaseBranch))
+							}
+						} else {
+							out = append(out, fmt.Sprintf("required check %q hasn't run for the latest commit", name))
+						}
+					default:
+						if rule.MergeResult {
+							out = append(out, fmt.Sprintf("required merge-result check %q is %s", name, s))
+						} else {
+							out = append(out, fmt.Sprintf("required check %q is %s", name, s))
+						}
+					}
 				}
 			}
 		}

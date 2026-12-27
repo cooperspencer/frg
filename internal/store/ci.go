@@ -384,6 +384,8 @@ type Run struct {
 	Trigger    string
 	Ref        string
 	SHA        string
+	HeadSHA    string // merge-result run: PR head SHA
+	BaseSHA    string // merge-result run: target base branch SHA
 	PRNumber   int64
 	Actor      string
 	Status     string
@@ -395,6 +397,8 @@ type Run struct {
 	StartedAt  time.Time
 	FinishedAt time.Time
 }
+
+func (r *Run) IsMergeResult() bool { return r.HeadSHA != "" && r.BaseSHA != "" }
 
 func (r *Run) Duration() time.Duration {
 	if r.StartedAt.Unix() == 0 {
@@ -452,14 +456,14 @@ func (j *Job) Duration() time.Duration {
 	return end.Sub(j.StartedAt).Round(time.Second)
 }
 
-const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.pr_number, COALESCE(u.name,''),
+const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.head_sha, r.base_sha, r.pr_number, COALESCE(u.name,''),
 	r.status, r.error, r.warnings, r.protected, r.concurrency_group, r.supersede, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var warn string
 	var c, st, f int64
-	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.PRNumber, &r.Actor,
+	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.HeadSHA, &r.BaseSHA, &r.PRNumber, &r.Actor,
 		&r.Status, &r.Error, &warn, &r.Protected, &r.Group, &r.Supersede, &c, &st, &f); err != nil {
 		return nil, notFound(err)
 	}
@@ -511,8 +515,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id,concurrency_group,supersede)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID), r.Group, r.Supersede)
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id,concurrency_group,supersede)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID), r.Group, r.Supersede)
 	if err != nil {
 		return nil, err
 	}
@@ -623,6 +627,69 @@ func (s *Store) RunsForSHA(ctx context.Context, repoID int64, sha string) ([]*Ru
 			return nil, err
 		}
 		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunsForPRMerge returns merge-result runs for a pull request matching the exact
+// PR head SHA and target base branch SHA, newest first.
+func (s *Store) RunsForPRMerge(ctx context.Context, repoID, prNumber int64, headSHA, baseSHA string) ([]*Run, error) {
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.repo_id=? AND r.pr_number=? AND r.pr_number>0 AND r.head_sha=? AND r.head_sha<>'' AND r.base_sha=? ORDER BY r.id DESC`,
+		repoID, prNumber, headSHA, baseSHA)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunsForPRMergeHead returns merge-result runs for a pull request head SHA
+// across any base branch SHA, newest first.
+func (s *Store) RunsForPRMergeHead(ctx context.Context, repoID, prNumber int64, headSHA string) ([]*Run, error) {
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.repo_id=? AND r.pr_number=? AND r.pr_number>0 AND r.head_sha=? AND r.head_sha<>'' ORDER BY r.id DESC`,
+		repoID, prNumber, headSHA)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// StaleMergeRuns returns IDs of active or held merge-result runs for a pull
+// request that do not match the current (headSHA, baseSHA) pair.
+func (s *Store) StaleMergeRuns(ctx context.Context, repoID, prNumber int64, headSHA, baseSHA string) ([]int64, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT id FROM pipeline_runs
+		WHERE repo_id=? AND pr_number=? AND pr_number>0 AND head_sha<>''
+		AND status IN ('approval','pending','running')
+		AND NOT (head_sha=? AND base_sha=?)`,
+		repoID, prNumber, headSHA, baseSHA)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
 	}
 	return out, rows.Err()
 }

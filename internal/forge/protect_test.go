@@ -223,3 +223,92 @@ func TestApprovalOfOwnCommits(t *testing.T) {
 		t.Errorf("merge: %v", err)
 	}
 }
+
+// TestMergeResultStaleBaseBlocksMerge verifies that a passing merge-result run
+// for an older base commit does not satisfy required checks once the target
+// branch moves, even before a new run is dispatched or completed.
+func TestMergeResultStaleBaseBlocksMerge(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	admin, _ := f.Store.CreateUser(ctx, "admin", true, false)
+	r, err := f.CreateRepo(ctx, admin, "admin", "mr", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := f.Git(r)
+	sig := gitx.Signature{Name: "admin", Email: "admin@forge"}
+	base0, err := g.WriteFiles(ctx, "main", map[string][]byte{"a.txt": []byte("1\n")}, "init", sig, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.UpdateRef(ctx, "refs/heads/feat", base0, gitx.ZeroSHA); err != nil {
+		t.Fatal(err)
+	}
+	headSHA, err := g.WriteFiles(ctx, "feat", map[string][]byte{"b.txt": []byte("2\n")}, "feat", sig, base0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetProtection(ctx, admin, r, protect.Rule{
+		Pattern:     "main",
+		Push:        protect.PushNone,
+		Checks:      []string{"ci"},
+		MergeResult: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pr, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "feature", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a passing merge-result run for (headSHA, base0).
+	mergeSHA, err := g.ResolveRef(ctx, mergeRef(pr.Number))
+	if err != nil {
+		t.Fatalf("refs/pull/1/merge not created: %v", err)
+	}
+	run, err := f.Store.CreateRun(ctx, &store.Run{
+		RepoID: r.ID, Pipeline: "ci", File: ".frg.yml", Trigger: "pull_request",
+		Ref: mergeRef(pr.Number), SHA: mergeSHA, HeadSHA: headSHA, BaseSHA: base0,
+		PRNumber: pr.Number, Status: store.StatusSuccess,
+	}, admin.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetRunStatus(ctx, run.ID, store.StatusSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// On base0, PR has zero merge blockers.
+	st, err := f.PRStatus(ctx, r, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := f.MergeBlockers(ctx, admin, r, pr, st); len(b) != 0 {
+		t.Fatalf("unexpected blockers on base0: %v", b)
+	}
+
+	// Move main to base1 without dispatching a new run: old run must be stale and block merge.
+	base1, err := g.WriteFiles(ctx, "main", map[string][]byte{"c.txt": []byte("3\n")}, "other change", sig, base0)
+	if err != nil || base1 == base0 {
+		t.Fatalf("advance main: %v", err)
+	}
+	st, err = f.PRStatus(ctx, r, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.MergeResultStale || st.BaseSHA != base1 || len(st.Checks) != 0 {
+		t.Fatalf("expected stale merge-result status on base1: %+v", st)
+	}
+	if _, err := f.MergePR(ctx, admin, r, pr, "merge"); err == nil || !strings.Contains(err.Error(), "outdated") {
+		t.Fatalf("merge should be blocked by outdated merge-result check, got: %v", err)
+	}
+}

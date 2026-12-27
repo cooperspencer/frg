@@ -53,6 +53,7 @@ type Rule struct {
 	BlockOnChanges bool     `json:"block_on_requested_changes"`
 	AdminBypass    bool     `json:"admins_bypass"`
 	RequireSigned  bool     `json:"require_signed_commits"`
+	MergeResult    bool     `json:"merge_result_pipelines"`
 }
 
 // Validate normalises and checks a rule.
@@ -80,8 +81,8 @@ func (r *Rule) Validate() error {
 	}
 	r.Checks = normalizeChecks(r.Checks)
 	if r.IsTag() {
-		if r.Approvals > 0 || len(r.Checks) > 0 || r.RequireSigned {
-			return fmt.Errorf("required approvals, checks and signed commits are for branches, not for tags")
+		if r.Approvals > 0 || len(r.Checks) > 0 || r.RequireSigned || r.MergeResult {
+			return fmt.Errorf("required approvals, checks, merge-result pipelines and signed commits are for branches, not for tags")
 		}
 		r.BlockOnChanges = false // on by default, and about merging
 	}
@@ -172,6 +173,9 @@ func (r Rule) Summary() string {
 	if r.RequireSigned {
 		p = append(p, "signed commits")
 	}
+	if r.MergeResult {
+		p = append(p, "merge-result pipelines")
+	}
 	if r.AdminBypass {
 		p = append(p, "admins bypass")
 	}
@@ -233,6 +237,7 @@ func effective(rules []Rule, name string, tag bool) (Rule, bool) {
 		out.BlockOnChanges = out.BlockOnChanges || r.BlockOnChanges
 		out.AdminBypass = out.AdminBypass && r.AdminBypass
 		out.RequireSigned = out.RequireSigned || r.RequireSigned
+		out.MergeResult = out.MergeResult || r.MergeResult
 		out.Pattern += ", " + r.Pattern
 	}
 	if found {

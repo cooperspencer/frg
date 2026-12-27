@@ -22,15 +22,15 @@ func TestRules(t *testing.T) {
 		t.Error("pattern matching")
 	}
 	rules := []Rule{
-		{Pattern: "*", Push: PushAdmin, Approvals: 1, AllowForce: true, AdminBypass: true, RequireSigned: true, Checks: []string{"lint"}},
+		{Pattern: "*", Push: PushAdmin, Approvals: 1, AllowForce: true, AdminBypass: true, RequireSigned: true, MergeResult: true, Checks: []string{"lint"}},
 		{Pattern: "main", Push: PushNone, Approvals: 2, AllowDelete: true, Checks: []string{"ci"}},
 	}
 	e, ok := Effective(rules, "main")
-	if !ok || e.Push != PushNone || e.Approvals != 2 || e.AllowForce || e.AllowDelete || e.AdminBypass || !e.RequireSigned || strings.Join(e.Checks, ",") != "lint,ci" {
+	if !ok || e.Push != PushNone || e.Approvals != 2 || e.AllowForce || e.AllowDelete || e.AdminBypass || !e.RequireSigned || !e.MergeResult || strings.Join(e.Checks, ",") != "lint,ci" {
 		t.Errorf("effective: %+v", e)
 	}
-	if !strings.Contains(e.Summary(), "signed commits") {
-		t.Errorf("summary missing signed commits: %q", e.Summary())
+	if !strings.Contains(e.Summary(), "signed commits") || !strings.Contains(e.Summary(), "merge-result pipelines") {
+		t.Errorf("summary missing expected fields: %q", e.Summary())
 	}
 	if _, ok := Effective(rules[1:], "dev"); ok {
 		t.Error("dev is not protected")
@@ -128,7 +128,7 @@ func TestTagRules(t *testing.T) {
 		t.Errorf("combined: %+v", r)
 	}
 	for _, bad := range []Rule{{Pattern: "refs/tags/"}, {Pattern: "refs/tags/-x"}, {Pattern: "refs/tags/[a"}, {Pattern: "refs/tags/v*", Approvals: 1},
-		{Pattern: "refs/tags/v*", Checks: []string{"ci"}}, {Pattern: "refs/tags/v*", RequireSigned: true}} {
+		{Pattern: "refs/tags/v*", Checks: []string{"ci"}}, {Pattern: "refs/tags/v*", RequireSigned: true}, {Pattern: "refs/tags/v*", MergeResult: true}} {
 		if bad.Validate() == nil {
 			t.Errorf("accepted %+v", bad)
 		}
