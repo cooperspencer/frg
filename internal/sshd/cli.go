@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/alecthomas/kong"
-	"github.com/cooperspencer/frg/internal/ci"
+
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
@@ -351,8 +351,6 @@ func indentLines(s, p string) string {
 	}
 	return strings.Join(ls, "\n")
 }
-
-var loadPipelines = ci.LoadPipelines
 
 func short(s string, n int) string {
 	if len(s) > n {

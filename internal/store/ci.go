@@ -367,6 +367,8 @@ func (s *Store) DeleteRunner(ctx context.Context, id int64) error {
 // ------------------------------------------------------------------ runs
 
 type Run struct {
+	Group      string
+	Supersede  bool
 	ID         int64
 	RepoID     int64
 	Number     int64
@@ -429,14 +431,14 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.pr_number, COALESCE(u.name,''),
-	r.status, r.error, r.warnings, r.protected, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.protected, r.concurrency_group, r.supersede, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var warn string
 	var c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.PRNumber, &r.Actor,
-		&r.Status, &r.Error, &warn, &r.Protected, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &r.Protected, &r.Group, &r.Supersede, &c, &st, &f); err != nil {
 		return nil, notFound(err)
 	}
 	if warn != "" {
@@ -464,6 +466,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 
 // NewJob is the input for CreateRun.
 type NewJob struct {
+	Blocked         bool
 	Key, Name, Spec string
 	Needs, Labels   []string
 }
@@ -486,15 +489,15 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID))
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id,concurrency_group,supersede)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID), r.Group, r.Supersede)
 	if err != nil {
 		return nil, err
 	}
 	runID, _ := res.LastInsertId()
 	for _, j := range jobs {
 		st := StatusQueued
-		if len(j.Needs) > 0 {
+		if j.Blocked || len(j.Needs) > 0 {
 			st = StatusBlocked
 		}
 		if status == StatusApproval {
@@ -526,7 +529,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' THEN 'queued' ELSE 'blocked' END
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END
 		WHERE run_id=? AND status=?`, runID, StatusApproval); err != nil {
 		return err
 	}
@@ -707,7 +710,7 @@ type QueuedJob struct {
 func (s *Store) QueuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool) ([]QueuedJob, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
-		WHERE j.status='queued' ORDER BY j.id`)
+		WHERE j.status='queued' AND `+groupReady+` ORDER BY j.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -741,7 +744,7 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
 	defer tx.Rollback()
 	t := now()
 	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND status='queued'
- AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1)`, runnerID, t, t, jobID, runnerID)
+ AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, t, t, jobID, runnerID)
 	if err != nil {
 		return nil, err
 	}
@@ -847,11 +850,11 @@ func (s *Store) ResetJobsForRetry(ctx context.Context, runID int64, failedOnly b
 	if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id IN (SELECT id FROM jobs WHERE run_id=? AND `+cond+`)`, runID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
 		runner_id=NULL, exit_code=0, started_at=0, finished_at=0 WHERE run_id=? AND `+cond, runID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='pending', error='', finished_at=0 WHERE id=?`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='pending', error='', started_at=0, finished_at=0 WHERE id=?`, runID); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -124,13 +124,14 @@ func (s *Store) IssueByNumber(ctx context.Context, repoID, number int64) (*Issue
 }
 
 type IssueFilter struct {
-	PRs   bool   // list pull requests instead of issues
-	State string // "" = all, open, closed (closed includes merged)
-	Query string
+	Limit, Offset int
+	PRs           bool   // list pull requests instead of issues
+	State         string // "" = all, open, closed (closed includes merged)
+	Query         string
 }
 
-func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]*Issue, error) {
-	q := issueSelect + ` WHERE i.repo_id=? AND i.is_pr=?`
+func (f IssueFilter) where(repoID int64) (string, []any) {
+	q := ` WHERE i.repo_id=? AND i.is_pr=?`
 	args := []any{repoID, b2i(f.PRs)}
 	switch f.State {
 	case "open":
@@ -143,7 +144,24 @@ func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]
 		like := "%" + f.Query + "%"
 		args = append(args, like, like)
 	}
-	rows, err := s.read.QueryContext(ctx, q+` ORDER BY i.number DESC`, args...)
+	return q, args
+}
+
+func (s *Store) CountIssues(ctx context.Context, repoID int64, f IssueFilter) (int, error) {
+	where, args := f.where(repoID)
+	var count int
+	err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM issues i`+where, args...).Scan(&count)
+	return count, err
+}
+
+func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]*Issue, error) {
+	where, args := f.where(repoID)
+	q := issueSelect + where + ` ORDER BY i.number DESC`
+	if f.Limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		args = append(args, f.Limit, f.Offset)
+	}
+	rows, err := s.read.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}

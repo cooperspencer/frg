@@ -289,10 +289,15 @@ func (x *ciLintCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	pipes, errs := loadPipelines(c.Ctx, g, sha)
+	pipes, errs := c.F.CI.LoadPipelines(c.Ctx, g, sha)
 	for f, p := range pipes {
 		jobs := p.Expand("")
 		fmt.Fprintf(c.Out, "ok    %s (%d job(s) after matrix expansion)\n", f, len(jobs))
+		if len(p.Include) > 0 {
+			for _, j := range jobs {
+				fmt.Fprintf(c.Out, "      %s (%s)\n", j.Name, j.Image)
+			}
+		}
 		c.printWarnings(p.Warnings)
 	}
 	for f, e := range errs {

@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/cooperspencer/frg/internal/ci"
+
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
@@ -93,7 +93,7 @@ func (s *repoState) globalKeys(k string) (tea.Cmd, bool) {
 		if !on {
 			msg = "stopped watching"
 		}
-		return do(func() error { return f.Store.Watch(c, u.ID, s.repo.ID, on) }, msg), true
+		return do(func() error { return f.WatchRepo(c, u, s.repo, on) }, msg), true
 	case "f":
 		if u == nil {
 			return toastErr(fmt.Errorf("sign in to fork")), true
@@ -811,7 +811,7 @@ func (s *repoState) triggerForm() Page {
 	f, c := s.ctx.F, s.ctx.Ctx
 	names := []string{"(all manual pipelines)"}
 	if sha, err := s.git.ResolveRef(c, s.ref); err == nil {
-		pipes, _ := ci.LoadPipelines(c, s.git, sha)
+		pipes, _ := f.CI.LoadPipelines(c, s.git, sha)
 		for file, p := range pipes {
 			n := p.Name
 			if n == "" {

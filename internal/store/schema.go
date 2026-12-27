@@ -699,4 +699,11 @@ CREATE TABLE settings (
 	value INTEGER NOT NULL
 );
 `,
+
+	// 28: concurrency groups are local to a repository and exact ref.
+	`
+ALTER TABLE pipeline_runs ADD COLUMN concurrency_group TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_runs ADD COLUMN supersede INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX runs_group ON pipeline_runs(repo_id,ref,pr_number,protected,concurrency_group,id) WHERE status IN ('pending','running');
+`,
 }

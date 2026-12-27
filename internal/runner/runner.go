@@ -690,7 +690,26 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 			out.Printf("%s%s$%s %s%s%s\n", cBold, cMag, cReset, cDim, l, cReset)
 		}
 		start := time.Now()
-		code, err := ex.Exec(ctx, step.Run, out)
+		stepCtx := ctx
+		var cancel context.CancelFunc
+		if step.Timeout != "" {
+			d, err := time.ParseDuration(step.Timeout)
+			if err != nil || d <= 0 {
+				out.Printf("[frg] invalid step timeout\n")
+				return "error", -1
+			}
+			stepCtx, cancel = context.WithTimeout(ctx, d)
+		}
+		code, err := ex.Exec(stepCtx, step.Run, out)
+		if cancel != nil {
+			timedOut := stepCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+			cancel()
+			if timedOut {
+				out.Printf("[frg] step timed out after %s\n", step.Timeout)
+				status, exit = "failure", -1
+				break
+			}
+		}
 		took := time.Since(start).Round(100 * time.Millisecond)
 		if err != nil && ctx.Err() == nil {
 			out.Printf("%s[frg] step error: %v%s\n", cRed, err, cReset)

@@ -410,6 +410,51 @@ To keep a build for good, publish it as a [package](#packages).
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
+**Conditions.** A job waits for all its direct dependencies. By default all must succeed.
+Use `if: failure` on a cleanup job to run only after a failure or error, or `if: always` to
+ignore dependency results. Jobs and steps accept up to 512 bytes of conditions joined by
+`&&`, including `success`, `failure` (also `on_failure`), `always`, `ref == 'refs/heads/main'`,
+`event != 'manual'` and `needs.build.result == 'failure'`. Use single or double quotes.
+An explicit result test replaces the default success requirement. Matrix results use the worst
+cell (error, failure, cancelled, skipped, success). The server selects steps from the same
+dependency results before execution. A failed step still ends the job. Set a step's own
+`timeout: 30s` within the job timeout.
+
+Alongside `matrix: {os: [linux, mac], arch: [amd64, arm64]}`, write `exclude: [{os: mac}]`
+to drop both Mac cells and `include: [{os: mac, arch: arm64}]` to add one back. Each include
+needs every axis. Set `fail-fast: true` to stop sibling cells on failure. With
+`allow_failure: true`, failed steps remain visible but count as successful for dependencies
+and the overall result. Infrastructure errors still fail the run.
+
+**Concurrent runs.** Add `concurrency: {group: build, cancel-in-progress: true}` at the top
+level to supersede older builds on each push. Runs in a group execute one at a time, in order.
+Only runs that opt in can be cancelled by another run. Omit `cancel-in-progress` for deployments.
+Groups are separate for each repository, full ref, PR number and protection level.
+Running jobs stop at their next heartbeat. A run waiting for fork approval cannot cancel other runs.
+
+**Including jobs.** Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
+relative to the repository root. Keep templates outside `.frg/pipelines/` to avoid starting
+them as standalone pipelines. Job names must be unique. Use `needs` across files as usual.
+Templates may contain `jobs`, nested `include` and typed `inputs`. The limits per pipeline are
+eight levels, 32 files and 1 MiB combined. Reruns use the stored expanded job specifications.
+
+A template with `inputs: {version: int, verbose: bool, target: string}` receives all three
+values as `INPUT_VERSION`, `INPUT_VERBOSE` and `INPUT_TARGET` in its jobs' environment.
+For instance, a template in another repository on the same forge can be imported with
+
+```yaml
+include:
+  - repo: tools/builds
+    ref: refs/tags/v1
+    file: ci/check.yml
+    with: {version: 2, verbose: true, target: linux}
+```
+
+Use a full commit ID or a protected tag. Expanded jobs are visible to readers of the consuming
+repository, so external templates must be readable anonymously and cannot request secrets.
+Only include trusted code. It runs with the job's ordinary workspace and token permissions.
+Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.
+
 **Building images.** Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
 serves (`runner repos`). Only jobs explicitly requesting `runs-on: docker-socket` on this
@@ -420,7 +465,7 @@ Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branc
 A broken pipeline file shows up as an errored run with the parse error.
 
 Parts of a pipeline file that have no effect give a warning, in `ci lint` and on the run: unknown keys (often a typo),
-an `if:` other than `always`, a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
+a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
 doesn't exist, and `${{ … }}` in `artifacts`. The pipeline still runs, but **the next release will refuse such files**.
 A matrix key without values is an error already. Top-level keys starting with `x-` are ignored, so you can keep YAML
 anchors there.

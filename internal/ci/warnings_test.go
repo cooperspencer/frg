@@ -18,7 +18,7 @@ func TestWarnings(t *testing.T) {
 		"top level":           {"cache: x\n" + job(""), []string{`line 1: unknown key "cache"`}},
 		"anchors":             {"x-env: &e {A: \"1\"}\n" + job("    env:\n      <<: *e\n      B: \"2\"\n"), nil},
 		"merged job":          {"x-base: &b\n  image: x\n  tiemout: 5m\n  steps: [x]\njobs:\n  a:\n    <<: *b\n  b:\n    <<: *b\n", []string{`line 3: unknown key "tiemout" in jobs.a`, `line 3: unknown key "tiemout" in jobs.b`}},
-		"merged list":         {"x-a: &a {image: x}\nx-b: &b {steps: [x], if: never}\njobs:\n  a:\n    <<: [*a, *b]\n", []string{`line 2: job "a": "if: never" is not supported, only "if: always" is`}},
+		"merged list":         {"x-a: &a {image: x}\nx-b: &b {steps: [x], opt: never}\njobs:\n  a:\n    <<: [*a, *b]\n", []string{`line 2: unknown key "opt" in jobs.a`}},
 		"job":                 {job("    services: [db]\n    tiemout: 5m\n"), []string{`line 5: unknown key "services" in jobs.a`, `line 6: unknown key "tiemout" in jobs.a`}},
 		"env names are free":  {job("    env: {services: x}\n"), nil},
 		"step":                {"jobs:\n  a:\n    image: x\n    steps:\n      - run: x\n        shell: bash\n", []string{`line 6: unknown key "shell" in jobs.a.steps`}},
@@ -28,13 +28,13 @@ func TestWarnings(t *testing.T) {
 		"schedule":            {"on:\n  schedule:\n    - cron: \"@daily\"\n      tz: UTC\n" + job(""), []string{`line 4: unknown key "tz" in on.schedule`}},
 		"trigger, no value":   {"on:\n  push:\n" + job(""), []string{`line 2: "push" in "on" has no value, so it starts nothing: write push: {}`}},
 		"always":              {job("    if: always\n"), nil},
-		"if":                  {job("    if: on_failure\n"), []string{`line 5: job "a": "if: on_failure" is not supported, only "if: always" is`}},
+		"if":                  {job("    if: on_failure\n"), nil},
 		"matrix in the image": {"jobs:\n  a:\n    image: x:${{ matrix.nope }}\n    steps: [x]\n", []string{`line 3: job "a": there is no matrix value "nope"`}},
 		"matrix":              {job("    matrix: {v: [\"1\"]}\n    env: {A: \"${{ matrix.v }}\"}\n"), nil},
 		"matrix in env":       {"env: {A: \"${{ matrix.v }}\", B: \"${{ matrix.w }}\"}\n" + job("    matrix: {v: [\"1\"]}\n"), []string{`line 1: env: there is no matrix value "w"`}},
 		"matrix in artifacts": {job("    matrix: {v: [\"1\"]}\n    artifacts: [\"${{ matrix.v }}\"]\n"), []string{`line 6: job "a": ${{ … }} is not replaced in artifacts`}},
 		"control characters":  {job("    \"a\\e[31m\\nb\": 1\n"), []string{`line 5: unknown key "a\x1b[31m\nb" in jobs.a`}},
-		"alias as key":        {"x-k: &k a\njobs:\n  *k :\n    image: x\n    steps: [x]\n    if: never\n", []string{`job "a": "if: never" is not supported, only "if: always" is`}},
+		"alias as key":        {"x-k: &k a\njobs:\n  *k :\n    image: x\n    steps: [x]\n    opt: never\n", []string{`line 6: unknown key "opt" in jobs.a`}},
 	} {
 		p, err := Parse([]byte(c.yaml))
 		if err != nil {

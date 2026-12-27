@@ -92,7 +92,7 @@ func NewHome(ctx *Ctx) Page {
 		openRepo := openEventRepo(ctx)
 		notif.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 			if k == "m" {
-				return do(func() error { return f.Store.MarkNotificationsRead(c, ctx.User.ID) }, "marked as read", refreshCmd), true
+				return do(func() error { return f.ReadNotifications(c, ctx.User) }, "marked as read", refreshCmd), true
 			}
 			return openRepo(k, row)
 		}

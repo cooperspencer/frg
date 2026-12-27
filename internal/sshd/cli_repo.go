@@ -269,7 +269,7 @@ func (x *repoWatchCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.Store.Watch(c.Ctx, c.User.ID, r.ID, x.Off != "off")
+	return c.F.WatchRepo(c.Ctx, c.User, r, x.Off != "off")
 }
 
 type repoTreeCmd struct {

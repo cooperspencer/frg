@@ -32,6 +32,35 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
                                                 (site admins: ?all=true for every organization)
     POST   /api/v1/orgs                         {name, full_name?}  you become its owner
 
+## Account, repository and CI actions
+
+A name at the end of a branch, tag or release URL may include slashes.
+POST users accepts {name, key?, access?, admin?}. Deletion removes the user's repositories.
+PUT members accepts {role: owner|member}. SSH keys require a full-access token. POST takes
+{key, access?} and PATCH takes {access: full|git|git-read}. Lint accepts ?ref= and returns
+expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_blockers.
+
+| Action | API | Scopes | SSH CLI | TUI | Web |
+| --- | --- | --- | --- | --- | --- |
+| DeleteBranch | DELETE .../branches/{name...} | code:write | — | yes | yes |
+| DeleteTag | DELETE .../tags/{name...} | code:write | — | yes | yes |
+| DeleteRelease | DELETE .../releases/{name...} | code:write | — | yes | yes |
+| LoadPipelines | GET .../ci/lint | code:read ci:read | yes | yes | yes |
+| WatchRepo | PUT .../watch | issues:write | yes | yes | yes |
+| WatchRepo | DELETE .../watch | issues:write | yes | yes | yes |
+| ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
+| AdminCreateUserWithAccess | POST /api/v1/users | site-admin | yes | yes | yes |
+| DeleteUser | DELETE /api/v1/users/{name} | site-admin | yes | yes | yes |
+| DeleteRunner | DELETE /api/v1/runners/{runner} | site-admin | yes | yes | yes |
+| OrgMembers | GET /api/v1/orgs/{org}/members | admin | yes | yes | yes |
+| SetOrgMember | PUT /api/v1/orgs/{org}/members/{user} | admin | yes | yes | yes |
+| RemoveOrgMember | DELETE /api/v1/orgs/{org}/members/{user} | admin | yes | yes | yes |
+| SSHKeys | GET /api/v1/user/ssh-keys | * | yes | yes | yes |
+| AddKeyWithAccess | POST /api/v1/user/ssh-keys | * | yes | yes | yes |
+| SetKeyAccess | PATCH /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
+| DeleteKey | DELETE /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
+| MergeBlockers | GET .../pulls/{n} | issues:read | — | yes | yes |
+
 ## Code search
     GET    /api/v1/search/code?q=&repo=owner/name&limit=
                                                 matches on each repository's default branch,

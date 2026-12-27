@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +19,7 @@ import (
 // Orchestrator turns repository events into pipeline runs and advances job
 // state machines. It never executes anything itself.
 type Orchestrator struct {
+	Template TemplateResolver
 	// Step is set by tests to stop at a point where the server could.
 	Step func(string)
 	// Serialize multi-step state transitions and publication of attempt files.
@@ -55,7 +57,7 @@ type Trigger struct {
 }
 
 // LoadPipelines reads all pipeline definitions at sha.
-func LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
+func (o *Orchestrator) LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
 	pipes := map[string]*Pipeline{}
 	errs := map[string]error{}
 	var files []string
@@ -83,12 +85,8 @@ func LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*P
 		files = files[:MaxPipelineFiles]
 	}
 	for _, f := range files {
-		data, _, err := g.Blob(ctx, sha, f, 1<<20)
-		if err != nil {
-			errs[f] = err
-			continue
-		}
-		p, err := Parse(data)
+		loader := pipelineLoader{resolve: o.Template, stack: map[string]bool{}}
+		p, err := loader.load(ctx, g, sha, Include{File: f}, false)
 		if err != nil {
 			errs[f] = err
 			continue
@@ -112,7 +110,7 @@ func pipelineName(file string, p *Pipeline) string {
 // Dispatch creates runs for every pipeline matching t. It returns the runs created.
 func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger) ([]*store.Run, error) {
 	g := gitx.Open(o.RepoPath(repo))
-	pipes, errs := LoadPipelines(ctx, g, t.SHA)
+	pipes, errs := o.LoadPipelines(ctx, g, t.SHA)
 	ev := Event{Kind: t.Kind, Ref: t.Ref, BaseBranch: t.BaseBranch, ChangedFiles: t.ChangedFiles}
 	var runs []*store.Run
 	for file, perr := range errs {
@@ -143,6 +141,9 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		if r, err := o.started(ctx, repo, t, file); err == nil {
 			// before the server stopped; only its event may be missing
+			if err := o.supersede(ctx, r); err != nil {
+				return runs, err
+			}
 			if err := o.recordStart(ctx, repo, t, r); err != nil {
 				return runs, err
 			}
@@ -153,12 +154,14 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		specs := p.Expand(name)
 		var jobs []store.NewJob
+		conditional := false
 		for _, s := range specs {
 			if t.FromFork {
 				s.Secrets, s.Fork = nil, true
 			}
 			b, _ := json.Marshal(s)
-			jobs = append(jobs, store.NewJob{Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
+			conditional = conditional || s.Condition != ""
+			jobs = append(jobs, store.NewJob{Blocked: s.Condition != "", Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
 		}
 		status := ""
 		if t.Hold {
@@ -170,14 +173,30 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 				}
 			}
 		}
-		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
+		var group Concurrency
+		if p.Concurrency != nil {
+			group = *p.Concurrency
+		}
+		r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
 			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
 		}
+		if conditional && !t.Hold {
+			if err := o.Advance(ctx, r.ID); err != nil {
+				return runs, err
+			}
+			r, err = o.Store.RunByID(ctx, r.ID)
+			if err != nil {
+				return runs, err
+			}
+		}
 		runs = append(runs, r)
 		if o.Step != nil {
 			o.Step("run created")
+		}
+		if err := o.supersede(ctx, r); err != nil {
+			return runs, err
 		}
 		if err := o.recordStart(ctx, repo, t, r); err != nil {
 			return runs, err
@@ -244,6 +263,27 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			byKey[j.Key] = append(byKey[j.Key], j)
 		}
 		changed := false
+		for key, cells := range byKey {
+			if len(cells) < 2 {
+				continue
+			}
+			for _, cell := range cells {
+				if (cell.Status != store.StatusFailure && cell.Status != store.StatusError) || allowedFailure(cell) {
+					continue
+				}
+				var spec JobSpec
+				if err := json.Unmarshal([]byte(cell.Spec), &spec); err != nil {
+					return err
+				}
+				if spec.FailFast && slices.ContainsFunc(cells, func(j *store.Job) bool { return !store.IsTerminal(j.Status) && !j.CancelReq }) {
+					if err := o.Store.StopMatrix(ctx, runID, key); err != nil {
+						return err
+					}
+					changed = true
+				}
+				break
+			}
+		}
 		for _, j := range jobs {
 			if j.Status != store.StatusBlocked {
 				continue
@@ -252,21 +292,16 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
 				return err
 			}
-			ready, failed := true, false
-			for _, need := range j.Needs {
-				for _, dep := range byKey[need] {
-					if !store.IsTerminal(dep.Status) {
-						ready = false
-					} else if dep.Status != store.StatusSuccess {
-						failed = true
-					}
-				}
-			}
+			res, ready := dependencyResults(run, j.Needs, byKey)
 			if !ready {
 				continue
 			}
 			next := store.StatusQueued
-			if failed && !spec.Always {
+			match, err := res.matches(spec.Condition, j.Needs)
+			if err != nil {
+				return err
+			}
+			if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
 				next = store.StatusSkipped
 			}
 			ok, err := o.Store.UnblockJob(ctx, j, next)
@@ -313,7 +348,7 @@ func aggregate(jobs []*store.Job) string {
 		case store.StatusQueued, store.StatusBlocked:
 			waiting = true
 		case store.StatusFailure:
-			failure = true
+			failure = failure || !allowedFailure(j)
 		case store.StatusCancelled:
 			cancelled = true
 		case store.StatusError:
@@ -480,4 +515,20 @@ func (o *Orchestrator) Loop(ctx context.Context) {
 			o.Reap(ctx)
 		}
 	}
+}
+
+func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {
+	if !r.Supersede || r.Group == "" || r.Status == store.StatusApproval || store.IsTerminal(r.Status) {
+		return nil
+	}
+	ids, err := o.Store.SupersededRuns(ctx, r)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := o.Cancel(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
