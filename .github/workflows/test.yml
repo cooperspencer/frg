@@ -54,4 +54,4 @@ jobs:
       - name: Test the Docker executor
         env:
           FRG_TEST_DOCKER: docker
-        run: go test ./internal/e2e -run '^TestDocker' -race -v
+        run: go test ./internal/e2e -run '^(TestDocker|TestKilledRunner)' -race -v

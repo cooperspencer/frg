@@ -77,6 +77,12 @@ services:
       # Docker defaults, so apt/apk/dnf work; set CAP_DROP=ALL to lock down).
       FRG_RUNNER_CAP_DROP: ${FRG_RUNNER_CAP_DROP:-}
       FRG_RUNNER_CAP_ADD: ${FRG_RUNNER_CAP_ADD:-}
+      # Optional limits for each job (empty = as much as the machine has).
+      FRG_RUNNER_MEMORY: ${FRG_RUNNER_MEMORY:-}
+      FRG_RUNNER_CPUS: ${FRG_RUNNER_CPUS:-}
+      # always: ask the registry for a newer image before each job; missing:
+      # only for images that aren't here.
+      FRG_RUNNER_PULL: ${FRG_RUNNER_PULL:-always}
       # Must be the same path inside and outside the container: job
       # containers bind-mount workspaces from the host.
       FRG_RUNNER_WORKDIR: /var/lib/frg-runner
