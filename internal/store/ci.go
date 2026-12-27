@@ -299,6 +299,7 @@ type Run struct {
 	Actor      string
 	Status     string
 	Error      string
+	Warnings   []string // parts of the pipeline file that have no effect
 	CreatedAt  time.Time
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -346,14 +347,18 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.pr_number, COALESCE(u.name,''),
-	r.status, r.error, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
+	var warn string
 	var c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.PRNumber, &r.Actor,
-		&r.Status, &r.Error, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &c, &st, &f); err != nil {
 		return nil, notFound(err)
+	}
+	if warn != "" {
+		r.Warnings = strings.Split(warn, "\n")
 	}
 	r.CreatedAt, r.StartedAt, r.FinishedAt = time.Unix(c, 0), time.Unix(st, 0), time.Unix(f, 0)
 	return &r, nil
@@ -399,8 +404,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), now())
 	if err != nil {
 		return nil, err
 	}

@@ -373,6 +373,12 @@ machine — only enable it on runners for code you trust. Jobs from fork pull re
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
 A broken pipeline file shows up as an errored run with the parse error.
 
+Parts of a pipeline file that have no effect give a warning, in `ci lint` and on the run: unknown keys (often a typo),
+an `if:` other than `always`, a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
+doesn't exist, and `${{ … }}` in `artifacts`. The pipeline still runs, but **the next release will refuse such files**.
+A matrix key without values is an error already. Top-level keys starting with `x-` are ignored, so you can keep YAML
+anchors there.
+
 ### Secrets
 
 - **Scopes**: repository secrets (repo admins), and user/organization secrets that every

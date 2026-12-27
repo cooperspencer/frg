@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -123,6 +124,13 @@ func (p *RunPage) subscribe() tea.Cmd {
 		return nil
 	}
 	p.jobID = j.ID
+	if len(p.run.Warnings) > 0 {
+		p.logBuf.WriteString(p.ctx.St.StatusRun.Render(ci.WarningNote) + "\n")
+		for _, w := range p.run.Warnings {
+			p.logBuf.WriteString("  " + SanitizeText(w) + "\n")
+		}
+		p.logBuf.WriteString("\n")
+	}
 	snap, ch, cancel := p.ctx.F.Logs.Subscribe(j.ID)
 	p.logBuf.Write(snap)
 	p.logCh, p.unsub = ch, cancel

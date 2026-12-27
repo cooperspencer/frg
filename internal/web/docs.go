@@ -146,7 +146,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
 ## CI/CD
     GET    .../runs?limit=
     POST   .../runs                             {ref?, pipeline?}   manual trigger
-    GET    .../runs/{n}                         run + jobs
+    GET    .../runs/{n}                         run + jobs; "warnings" lists parts of the pipeline file that have no effect
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)
     POST   .../runs/{n}/cancel
     POST   .../runs/{n}/rerun?failed=true

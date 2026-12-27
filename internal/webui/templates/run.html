@@ -9,6 +9,7 @@
 {{else}}<form method="post" action="{{$at}}/rerun"><button class="btn">Rerun all jobs</button></form>
 {{if ne .Run.Status "success"}}<form method="post" action="{{$at}}/rerun-failed"><button class="btn">Rerun failed jobs</button></form>{{end}}{{end}}</div>{{end}}
 {{with .Run.Error}}<p class="alert">{{.}}</p>{{end}}
+{{template "pipewarn" .Run.Warnings}}
 {{if eq .Run.Status "approval"}}<p class="alert">This run waits for approval by a maintainer.</p>{{end}}
 {{if .Jobs}}<div class="runcols">
 <nav class="jobs" aria-label="Jobs">{{range .Jobs}}

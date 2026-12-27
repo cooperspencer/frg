@@ -248,6 +248,7 @@ type lintFile struct {
 	File, Name string
 	Jobs       []string
 	Err        string
+	Warnings   []string
 }
 
 // lint checks the pipeline files of a branch, tag or commit.
@@ -279,7 +280,7 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 		}
 		pipes, errs := ci.LoadPipelines(ctx, g, sha)
 		for _, f := range slices.Sorted(maps.Keys(pipes)) {
-			x := lintFile{File: f, Name: pipes[f].Name}
+			x := lintFile{File: f, Name: pipes[f].Name, Warnings: pipes[f].Warnings}
 			for _, j := range pipes[f].Expand("") {
 				x.Jobs = append(x.Jobs, j.Name)
 			}

@@ -51,6 +51,9 @@ type Pipeline struct {
 	Env  map[string]string `yaml:"env"`
 	Jobs map[string]*Job   `yaml:"jobs"`
 
+	// Warnings are parts of the file that have no effect, see WarningNote.
+	Warnings []string `yaml:"-"`
+
 	order []string // job keys in file order
 }
 
@@ -244,7 +247,10 @@ func Parse(data []byte) (*Pipeline, error) {
 			if m.Content[i].Value == "jobs" {
 				jm := m.Content[i+1]
 				for k := 0; k+1 < len(jm.Content); k += 2 {
-					p.order = append(p.order, jm.Content[k].Value)
+					// not so for aliases: JobOrder then sorts
+					if key := jm.Content[k].Value; p.Jobs[key] != nil {
+						p.order = append(p.order, key)
+					}
 				}
 			}
 		}
@@ -252,6 +258,7 @@ func Parse(data []byte) (*Pipeline, error) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	p.Warnings = p.lint(&root)
 	return &p, nil
 }
 
@@ -330,12 +337,15 @@ func (p *Pipeline) validate() error {
 			if err := ValidEnvName("MATRIX_" + strings.ToUpper(strings.ReplaceAll(mk, "-", "_"))); err != nil {
 				return fmt.Errorf("job %q matrix key %q: %w", k, mk, err)
 			}
+			if len(mvs) == 0 { // would leave out the job, and run the ones that need it
+				return fmt.Errorf("job %q: matrix %q has no values", k, mk)
+			}
 			for _, mv := range mvs {
 				if strings.IndexByte(mv, 0) >= 0 {
 					return fmt.Errorf("job %q matrix %q: value contains NUL byte", k, mk)
 				}
 			}
-			if len(mvs) > MaxMatrixCells || (len(mvs) > 0 && cells > MaxMatrixCells/len(mvs)) {
+			if len(mvs) > MaxMatrixCells || cells > MaxMatrixCells/len(mvs) {
 				return fmt.Errorf("job %q: matrix expands beyond %d combinations", k, MaxMatrixCells)
 			}
 			cells *= len(mvs)
