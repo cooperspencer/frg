@@ -32,10 +32,12 @@ func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo,
 	if err := f.checkTag(ctx, actor, r, name, old, gitx.ZeroSHA); err != nil {
 		return err
 	}
-	if err := g.DeleteRef(ctx, ref); err != nil {
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: gitx.ZeroSHA},
+		func(ctx context.Context) error { return g.DeleteRef(ctx, ref) })
+	if err != nil {
 		return err
 	}
-	f.RefChanged(ctx, actor, r, ref, old, gitx.ZeroSHA)
+	apply()
 	return nil
 }
 

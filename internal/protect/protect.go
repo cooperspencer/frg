@@ -318,8 +318,10 @@ const (
 	EnvDB     = "FRG_PROTECT_DB"   // SQLite DB path for verifying signed commits
 )
 
-// EnvUpdates names the file the post-receive hook writes a push's ref
-// updates to, for the server to read.
+// EnvUpdates names the file the post-receive hook writes a push's ref updates
+// to, for the server to read. Before anything moves, the pre-receive hook
+// writes the ones that the push wants to the same name with ".pre" added. If
+// the server stops meanwhile, it finds both at the next start.
 const EnvUpdates = "FRG_PUSH_UPDATES"
 
 // HookEnv is the environment that makes the pre-receive hook enforce rules.
@@ -332,7 +334,11 @@ func HookEnv(rules []Rule, access, hint string) []string {
 // protected repositories. A repository's own pre-receive hook runs after it.
 func HookScript(exe string) string {
 	return `#!/bin/sh
-# installed by frg: enforces protection rules
+# installed by frg: notes what a push wants to change, enforces protection rules
+if [ -n "${` + EnvUpdates + `}" ]; then
+	cat > "$` + EnvUpdates + `.pre" || exit 1
+	exec < "$` + EnvUpdates + `.pre"
+fi
 if [ -z "${` + EnvRules + `+x}" ]; then
 	own="${GIT_DIR:-.}/hooks/pre-receive"
 	[ -x "$own" ] && exec "$own"

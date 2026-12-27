@@ -265,7 +265,6 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		return fail("%v", err)
 	}
 	path := s.F.RepoPath(r)
-	g := s.F.Git(r)
 	if service == "git-receive-pack" && r.Mirror && !isWiki {
 		return fail("%v", s.F.ReadOnlyError(ctx, r))
 	}
@@ -278,14 +277,13 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		} else if _, err := os.Stat(path); err != nil {
 			return fail("the wiki of %s has no pages yet", r.FullName())
 		}
-		g = gitx.Open(path)
 	}
 	args := []string{}
 	var hookEnv []string
 	var pu *forge.Push
 	gitCtx := context.Context(ctx)
 	if service == "git-receive-pack" {
-		if pu, err = s.F.BeginPush(ctx, u, r, g, isWiki); err != nil {
+		if pu, err = s.F.BeginPush(ctx, u, r, isWiki); err != nil {
 			return fail("%v", err)
 		}
 		// refs/pull/* are managed by forge; refuse client updates to them.
@@ -310,16 +308,7 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 	}
 	err = c.Run()
 	if pu != nil {
-		ups, uerr := pu.Updates()
-		if uerr != nil {
-			s.F.Log.Error().Err(uerr).Str("repo", r.FullName()).Msg("reading what a push changed")
-		}
-		if len(ups) > 0 && isWiki {
-			s.F.WikiPostPush(context.Background(), u, r)
-		} else if len(ups) > 0 {
-			// Run post-receive work detached from the session so a client
-			// disconnect doesn't abort CI dispatch.
-			s.F.PostReceive(context.Background(), u, r, ups)
+		if ups := pu.Finish(); len(ups) > 0 && !isWiki {
 			s.printPushHints(stderr, r, ups)
 		}
 	}

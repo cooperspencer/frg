@@ -794,6 +794,10 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
   hook that frg sets up itself (in `data/hooks`) reports which refs a push changed, to record
   activity, update PRs and trigger pipelines.
   PR heads are mirrored to `refs/pull/N/head`, which clients cannot push to.
+- **Stopping in the middle is safe**: a push or merge is noted (in `data/pushes` and the database) before
+  a branch or tag moves, until its activity, PR updates and pipelines are done. If the server stops in between,
+  the next start does the rest, without repeating what was done. A push that git was still
+  working on can take a minute longer. After three failed attempts frg gives up on a change and logs an error.
 - **Permissions**: site admin › owner / org owner › collaborator role (read, write, admin) ›
   org member (write) › public read. Private repositories are invisible to people without access.
 

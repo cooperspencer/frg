@@ -172,8 +172,9 @@ func TestJujutsu(t *testing.T) {
 	if len(revs) != 6 {
 		t.Errorf("revisions: %+v", revs)
 	}
-	if n, _ := f.Store.AddPRRevision(ctx, pr.ID, revs[5].HeadSHA, revs[5].BaseSHA, e.admin.ID); n != 0 {
-		t.Errorf("the same head recorded twice as revision %d", n)
+	n, err := f.Store.AddPRRevision(ctx, pr.ID, revs[5].HeadSHA, revs[5].BaseSHA, e.admin.ID)
+	if again, _ := f.Store.PRRevisions(ctx, pr.ID); err != nil || n != 6 || len(again) != 6 {
+		t.Errorf("the same head recorded twice: revision %d of %d, %v", n, len(again), err)
 	}
 	// old revisions survive garbage collection
 	git(t, f.RepoPath(r), "gc", "-q", "--prune=now")

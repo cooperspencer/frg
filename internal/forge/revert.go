@@ -193,10 +193,12 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 		if err := f.checkSigned(ctx, r, rules, access, u); err != nil {
 			return nil, fmt.Errorf("%w; revert or cherry-pick locally and push", err)
 		}
-		if err := g.UpdateRef(ctx, "refs/heads/"+name, sha, gitx.ZeroSHA); err != nil {
+		apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: u.Ref, Old: gitx.ZeroSHA, New: sha},
+			func(ctx context.Context) error { return g.UpdateRef(ctx, u.Ref, sha, gitx.ZeroSHA) })
+		if err != nil {
 			return nil, err
 		}
-		f.RefChanged(ctx, actor, r, "refs/heads/"+name, gitx.ZeroSHA, sha)
+		apply()
 		pr, err := f.OpenPR(ctx, actor, r, branch, r, name, ch.title, ch.body)
 		if err != nil {
 			return nil, err
@@ -212,9 +214,15 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	if rule, ok := protect.Effective(rules, branch); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
 		return nil, fmt.Errorf("%s is protected: signed commits are required (revert or cherry-pick locally and push)", branch)
 	}
-	if err := g.UpdateRef(ctx, ref, sha, head); err != nil {
-		return nil, fmt.Errorf("%s moved meanwhile; try again", branch)
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: head, New: sha}, func(ctx context.Context) error {
+		if err := g.UpdateRef(ctx, ref, sha, head); err != nil {
+			return fmt.Errorf("%s moved meanwhile; try again", branch)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-	f.RefChanged(ctx, actor, r, ref, head, sha)
+	apply()
 	return res, nil
 }

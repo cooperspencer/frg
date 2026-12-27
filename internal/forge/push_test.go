@@ -31,6 +31,16 @@ func pushForge(t *testing.T) (*Forge, *store.User, *store.Repo) {
 	return f, u, r
 }
 
+// refChanged does what follows from a ref that a test changed.
+func refChanged(t *testing.T, f *Forge, ctx context.Context, actor *store.User, r *store.Repo, ref, old, new string) {
+	t.Helper()
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: new}, func(context.Context) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply()
+}
+
 // TestMergeChecksCurrentHead: a merge requested from a page opened before the
 // last push is judged by the checks of the commit it would merge.
 func TestMergeChecksCurrentHead(t *testing.T) {
@@ -66,7 +76,7 @@ func TestMergeChecksCurrentHead(t *testing.T) {
 	}
 
 	bad := commit("feat", "bad", good)
-	f.RefChanged(ctx, admin, r, "refs/heads/feat", good, bad)
+	refChanged(t, f, ctx, admin, r, "refs/heads/feat", good, bad)
 	if _, err := f.MergePR(ctx, admin, r, stale, "merge"); err == nil || !strings.Contains(err.Error(), "hasn't run for the latest commit") {
 		t.Errorf("merged before the new commit was checked: %v", err)
 	}
@@ -79,7 +89,7 @@ func TestMergeChecksCurrentHead(t *testing.T) {
 	}
 
 	fixed := commit("feat", "fixed", bad)
-	f.RefChanged(ctx, admin, r, "refs/heads/feat", bad, fixed)
+	refChanged(t, f, ctx, admin, r, "refs/heads/feat", bad, fixed)
 	check(fixed, store.StatusSuccess)
 	sha, err := f.MergePR(ctx, admin, r, stale, "merge")
 	if err != nil {
@@ -105,8 +115,8 @@ func TestLatePushKeepsPRHead(t *testing.T) {
 	}
 	c, _ := g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte("3")}, "3", sig, b)
 	d, _ := g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte("4")}, "4", sig, c)
-	f.RefChanged(ctx, admin, r, "refs/heads/feat", c, d)
-	f.RefChanged(ctx, admin, r, "refs/heads/feat", b, c)
+	refChanged(t, f, ctx, admin, r, "refs/heads/feat", c, d)
+	refChanged(t, f, ctx, admin, r, "refs/heads/feat", b, c)
 	pr, _ = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
 	if ref, _ := g.ResolveRef(ctx, "refs/pull/1/head"); pr.PR.HeadSHA != d || ref != d {
 		t.Errorf("PR head %s, ref %s; want %s", pr.PR.HeadSHA, ref, d)
@@ -137,11 +147,11 @@ func TestPushWithoutHooks(t *testing.T) {
 	if err := os.Remove(f.Cfg.Path("hooks", "pre-receive")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.BeginPush(t.Context(), admin, r, f.Git(r), false); err == nil {
+	if _, err := f.BeginPush(t.Context(), admin, r, false); err == nil {
 		t.Fatal("protected push accepted without hook")
 	}
 	f.hooksOK = false
-	if _, err := f.BeginPush(t.Context(), admin, r, f.Git(r), false); err == nil {
+	if _, err := f.BeginPush(t.Context(), admin, r, false); err == nil {
 		t.Fatal("protected push accepted after installation failure")
 	}
 	for _, pattern := range []string{"main", "refs/tags/v*"} {
@@ -158,17 +168,17 @@ func TestPushWithoutHooks(t *testing.T) {
 	if rules, err := f.Protections(ctx, admin, r2); err != nil || len(rules) != 0 {
 		t.Errorf("rules without hooks: %+v, %v", rules, err)
 	}
-	if _, err := f.BeginPush(ctx, admin, r2, f.Git(r2), false); err != nil {
+	if _, err := f.BeginPush(ctx, admin, r2, false); err != nil {
 		t.Errorf("push to a repository without rules: %v", err)
 	}
 	g := f.Git(r)
-	p, err := f.BeginPush(ctx, admin, r, g, false)
+	p, err := f.BeginPush(ctx, admin, r, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sha, _ := g.WriteFiles(ctx, "main", map[string][]byte{"a": []byte("1")}, "1", gitx.Signature{Name: "a", Email: "a@x"}, "")
-	ups, err := p.Updates()
-	if err != nil || len(ups) != 1 || ups[0] != (RefUpdate{"refs/heads/main", gitx.ZeroSHA, sha}) {
-		t.Errorf("%+v, %v", ups, err)
+	ups := p.Finish()
+	if len(ups) != 1 || ups[0] != (RefUpdate{"refs/heads/main", gitx.ZeroSHA, sha}) {
+		t.Errorf("%+v", ups)
 	}
 }

@@ -16,7 +16,7 @@ type PRRevision struct {
 }
 
 // AddPRRevision records a new head unless it equals the latest revision;
-// it returns the revision number (0: nothing recorded).
+// it returns the number of the latest revision.
 func (s *Store) AddPRRevision(ctx context.Context, issueID int64, head, base string, pusherID int64) (int, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -30,7 +30,7 @@ func (s *Store) AddPRRevision(ctx context.Context, issueID int64, head, base str
 		return 0, err
 	}
 	if last == head {
-		return 0, nil
+		return n, nil
 	}
 	var pusher any
 	if pusherID > 0 {

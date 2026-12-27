@@ -91,7 +91,9 @@ func TestBranchProtectionReviewHardening(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.syncPR(ctx, r, pr, r, shaB, admin.ID)
+	if err := f.syncPR(ctx, r, pr, r, shaB, store.RefChange{ActorID: admin.ID}); err != nil {
+		t.Fatal(err)
+	}
 	pr, _ = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
 
 	if _, err := f.MergePR(ctx, admin, r, pr, "merge"); err == nil || !strings.Contains(err.Error(), "needs 1 approval(s), has 0") {
@@ -169,7 +171,7 @@ func TestApprovalOfOwnCommits(t *testing.T) {
 		t.Helper()
 		old := head
 		commit(content)
-		f.syncPRs(ctx, r, RefUpdate{Ref: "refs/heads/feat", Old: old, New: head}, who.ID)
+		must(f.syncPRs(ctx, r, store.RefChange{Ref: "refs/heads/feat", Old: old, New: head, ActorID: who.ID}))
 		pr, err = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
 		must(err)
 	}

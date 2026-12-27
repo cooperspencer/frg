@@ -639,4 +639,32 @@ CREATE TABLE runner_repos (
 );
 CREATE INDEX runner_repos_repo ON runner_repos(repo_id);
 `,
+
+	// 25: ref changes whose consequences (events, pull requests, pipelines)
+	// are still due. A row is written before the ref moves and deleted when
+	// all is done. IDs are never used again, and what a change caused is
+	// unique, so that doing it again after a crash does nothing twice.
+	`
+CREATE TABLE ref_changes (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	actor_id   INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	who        TEXT NOT NULL DEFAULT '',
+	no_ci      INTEGER NOT NULL DEFAULT 0,
+	wiki       INTEGER NOT NULL DEFAULT 0,
+	ref        TEXT NOT NULL,
+	old_sha    TEXT NOT NULL,
+	new_sha    TEXT NOT NULL,            -- '' = whatever the new tag points at
+	merged_pr  INTEGER REFERENCES issues(id) ON DELETE CASCADE,
+	push       TEXT NOT NULL DEFAULT '', -- the push it comes from
+	moved      INTEGER NOT NULL DEFAULT 0, -- known to have happened
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX ref_changes_push ON ref_changes(push, ref) WHERE push <> '';
+ALTER TABLE pipeline_runs ADD COLUMN change_id INTEGER;
+CREATE UNIQUE INDEX pipeline_runs_change ON pipeline_runs(change_id, repo_id, trigger, pr_number, file) WHERE change_id IS NOT NULL;
+ALTER TABLE events ADD COLUMN change_id INTEGER;
+CREATE UNIQUE INDEX events_change ON events(change_id, repo_id, kind, summary) WHERE change_id IS NOT NULL;
+`,
 }

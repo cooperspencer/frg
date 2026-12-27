@@ -166,10 +166,12 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: protect.ZeroSHA, Ref: ref}, nil); err != nil {
 		return err
 	}
-	if err := g.DeleteRef(ctx, ref); err != nil {
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: gitx.ZeroSHA},
+		func(ctx context.Context) error { return g.DeleteRef(ctx, ref) })
+	if err != nil {
 		return err
 	}
-	f.RefChanged(ctx, actor, r, ref, old, gitx.ZeroSHA)
+	apply()
 	return nil
 }
 

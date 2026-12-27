@@ -668,9 +668,10 @@ func (r *Repo) runMergeTree(ctx context.Context, args ...string) (tree string, c
 
 type Signature struct{ Name, Email string }
 
-// Merge creates a merge commit of head into baseBranch and advances the branch.
+// Merge creates a merge commit of head into baseBranch, without moving the
+// branch: the caller does that with UpdateRef.
 // method: "merge" (always a merge commit), "squash", or "ff" (fast-forward only).
-// It returns the branch's new commit and the one it replaced.
+// It returns the commit for the branch and the one the branch has now.
 func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message string, sig Signature) (sha, base string, err error) {
 	if err := safe(baseBranch, head); err != nil {
 		return "", "", err
@@ -684,7 +685,7 @@ func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message stri
 		if !r.IsAncestor(ctx, base, head) {
 			return "", "", fmt.Errorf("cannot fast-forward: %s has diverged", baseBranch)
 		}
-		return head, base, r.UpdateRef(ctx, ref, head, base)
+		return head, base, nil
 	}
 	tree, _, err := r.mergeTree(ctx, base, head)
 	if err != nil {
@@ -704,7 +705,7 @@ func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message stri
 		return "", "", fmt.Errorf("git commit-tree: %w", err)
 	}
 	sha = strings.TrimSpace(string(out))
-	return sha, base, r.UpdateRef(ctx, ref, sha, base)
+	return sha, base, nil
 }
 
 // CheckRefName validates a full ref name ("refs/heads/x") with git's rules.

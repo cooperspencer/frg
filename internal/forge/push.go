@@ -3,6 +3,7 @@ package forge
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,16 +17,72 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-// Push follows one `git receive-pack`. Git tells the post-receive hook which
-// refs that push changed; comparing all refs before and after instead would
-// also pick up what other pushes did meanwhile, and run their pipelines again.
+// Push follows one git command that changes refs on behalf of somebody. Git
+// tells the post-receive hook which refs a `git receive-pack` changed; comparing
+// all refs before and after instead would also pick up what other pushes did
+// meanwhile, and run their pipelines again.
+//
+// What is known about it is in files in <data>/pushes until it is recorded in
+// the database, so that Recover can finish it if the server stops: <id>.json
+// (pushInfo), <id>.pre and <id> (see protect.EnvUpdates).
 type Push struct {
 	// Config (key=value) and Env must be given to the git process.
 	Config, Env []string
 
-	g      *gitx.Repo
-	file   string            // written by the post-receive hook
-	before map[string]string // only when hooks can't run here
+	f    *Forge
+	r    *store.Repo
+	id   string
+	info pushInfo
+}
+
+type pushInfo struct {
+	Repo, Actor int64
+	Who         string // see store.RefChange
+	NoCI, Wiki  bool
+	Before      map[string]string // the refs, if no hook tells which ones change
+}
+
+func (i pushInfo) git(f *Forge, r *store.Repo) *gitx.Repo {
+	if i.Wiki {
+		return gitx.Open(f.WikiPath(r))
+	}
+	return f.Git(r)
+}
+
+func (f *Forge) pushFile(name string) string { return f.Cfg.Path("pushes", name) }
+
+// removePush deletes a push's files. Without the first one the others mean
+// nothing any more.
+func (f *Forge) removePush(id string) {
+	for _, ext := range []string{".json", ".pre", ""} {
+		if err := os.Remove(f.pushFile(id + ext)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			f.Log.Error().Err(err).Msg("removing a finished push")
+		}
+	}
+}
+
+// follow writes down who is about to change refs of r. The caller runs git,
+// then calls Finish.
+func (f *Forge) follow(r *store.Repo, info pushInfo) (*Push, error) {
+	info.Repo = r.ID
+	b, err := json.Marshal(info)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(f.Cfg.Path("pushes"), 0o700); err != nil {
+		return nil, err
+	}
+	t, err := os.CreateTemp(f.Cfg.Path("pushes"), "*.json")
+	if err != nil {
+		return nil, err
+	}
+	p := &Push{f: f, r: r, id: strings.TrimSuffix(filepath.Base(t.Name()), ".json"), info: info}
+	_, err = t.Write(b)
+	if err = errors.Join(err, t.Close()); err != nil {
+		f.removePush(p.id)
+		return nil, err
+	}
+	return p, nil
 }
 
 // HooksReady also checks for a missing or disabled hook after startup.
@@ -42,47 +99,89 @@ func (f *Forge) HooksReady() bool {
 	return err == nil
 }
 
-// BeginPush prepares a push by actor to g: r's repository or, with wiki, its
-// wiki. The caller runs git with Config and Env, then calls Updates.
-func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, g *gitx.Repo, wiki bool) (*Push, error) {
-	p := &Push{g: g, Config: []string{"core.hooksPath=" + f.Cfg.Path("hooks")}}
+// BeginPush prepares a push by actor to r or, with wiki, to its wiki. The
+// caller runs git with Config and Env, then calls Finish.
+func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, wiki bool) (*Push, error) {
+	info := pushInfo{Wiki: wiki}
+	if actor != nil {
+		info.Actor = actor.ID
+	}
+	var env []string
 	var err error
 	if !wiki {
-		if _, p.Env, err = f.PushHook(ctx, actor, r); err != nil { // branch protection
+		if _, env, err = f.PushHook(ctx, actor, r); err != nil { // branch protection
 			return nil, err
 		}
 	}
 	if !f.hooksOK {
-		if p.before, err = g.RefMap(ctx); err != nil {
+		if info.Before, err = info.git(f, r).RefMap(ctx); err != nil {
 			return nil, err
 		}
-		return p, nil
 	}
-	t, err := os.CreateTemp("", "frg-push-*")
+	p, err := f.follow(r, info)
 	if err != nil {
 		return nil, err
 	}
-	p.file = t.Name()
-	p.Env = append(p.Env, protect.EnvUpdates+"="+p.file)
-	return p, t.Close()
+	p.Config = []string{"core.hooksPath=" + f.Cfg.Path("hooks")}
+	p.Env = append(env, protect.EnvUpdates+"="+f.pushFile(p.id))
+	return p, nil
 }
 
-// Updates returns the branches and tags the push changed. Call it once,
-// after git has finished.
-func (p *Push) Updates() ([]RefUpdate, error) {
-	if p.file == "" {
-		after, err := p.g.RefMap(context.Background())
+// Finish records what git changed, then does everything that follows from it:
+// events, pull requests, pipelines. Call it once, after git has ended. It
+// returns the changed branches and tags.
+func (p *Push) Finish() []RefUpdate {
+	ctx := context.Background() // whoever pushed may be gone already
+	log := p.f.Log.With().Str("repo", p.r.FullName()).Logger()
+	ups, err := p.updates(ctx)
+	if err != nil {
+		log.Error().Err(err).Msg("reading what a push changed")
+	}
+	p.f.step("git done")
+	cs := p.info.changes(p.id, ups)
+	for i := range cs {
+		cs[i].Moved = true
+	}
+	if err := p.f.Store.AddRefChanges(ctx, cs); err != nil {
+		log.Error().Err(err).Msg("recording what a push changed")
+		if p.info.Before == nil {
+			return ups // the files stay: the next start tries again
+		}
+		cs = nil // by then, the refs differ for other reasons too
+	}
+	p.f.step("push recorded")
+	p.f.removePush(p.id)
+	p.f.applyChanges(ctx, p.r, cs)
+	return ups
+}
+
+// updates returns the branches and tags that changed.
+func (p *Push) updates(ctx context.Context) ([]RefUpdate, error) {
+	if p.info.Before != nil {
+		after, err := p.info.git(p.f, p.r).RefMap(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return DiffRefs(p.before, after), nil
+		return DiffRefs(p.info.Before, after), nil
 	}
-	defer os.Remove(p.file)
-	b, err := os.ReadFile(p.file)
-	if err != nil {
-		return nil, err
+	b, err := os.ReadFile(p.f.pushFile(p.id))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil // refused, or nothing to change
 	}
-	return parseUpdates(string(b)), nil
+	return parseUpdates(string(b)), err
+}
+
+// changes are the updates of push id as they are recorded.
+func (i pushInfo) changes(id string, ups []RefUpdate) []store.RefChange {
+	if i.Wiki && len(ups) > 1 {
+		ups = ups[:1] // a push to the wiki is one event
+	}
+	var cs []store.RefChange
+	for _, u := range ups {
+		cs = append(cs, store.RefChange{RepoID: i.Repo, ActorID: i.Actor, Who: i.Who, NoCI: i.NoCI, Wiki: i.Wiki,
+			Ref: u.Ref, Old: u.Old, New: u.New, Push: id})
+	}
+	return cs
 }
 
 // parseUpdates reads the "<old> <new> <ref>" lines git gives to hooks,
@@ -98,23 +197,6 @@ func parseUpdates(s string) []RefUpdate {
 	}
 	sortUpdates(ups)
 	return ups
-}
-
-// RefChanged is PostReceive for a single ref that frg changed itself.
-func (f *Forge) RefChanged(ctx context.Context, actor *store.User, r *store.Repo, ref, old, new string) {
-	f.PostReceive(ctx, actor, r, []RefUpdate{{Ref: ref, Old: old, New: new}})
-}
-
-// tagCreated is RefChanged for a new tag (an annotated tag's ref points at
-// the tag object, not at the commit).
-func (f *Forge) tagCreated(ctx context.Context, actor *store.User, r *store.Repo, name string) {
-	ref := "refs/tags/" + name
-	refs, err := f.Git(r).RefMap(ctx)
-	if err != nil || refs[ref] == "" {
-		f.Log.Error().Err(err).Str("repo", r.FullName()).Str("tag", name).Msg("reading the new tag")
-		return
-	}
-	f.RefChanged(ctx, actor, r, ref, gitx.ZeroSHA, refs[ref])
 }
 
 // installHooks writes the hooks used for pushes: pre-receive runs this binary

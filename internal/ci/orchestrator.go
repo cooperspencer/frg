@@ -3,6 +3,7 @@ package ci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -17,6 +18,8 @@ import (
 // Orchestrator turns repository events into pipeline runs and advances job
 // state machines. It never executes anything itself.
 type Orchestrator struct {
+	// Step is set by tests to stop at a point where the server could.
+	Step func(string)
 	// Serialize multi-step state transitions and publication of attempt files.
 	// Network reads (including uploads and long polling) stay outside this lock.
 	mu       sync.Mutex
@@ -47,6 +50,7 @@ type Trigger struct {
 	ActorID      int64
 	ChangedFiles []string
 	Only         string // manual: restrict to a single pipeline name (optional)
+	ChangeID     int64  // the ref change that starts the runs; each starts once
 	Protected    bool   // SHA is on a protected branch or tag: jobs may get protected secrets
 }
 
@@ -115,13 +119,17 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		if t.Only != "" && t.Only != file && t.Only != pipelineName(file, nil) {
 			continue
 		}
+		if _, err := o.started(ctx, repo, t, file); err == nil {
+			continue
+		}
 		// Surface broken definitions as errored runs so authors notice.
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: pipelineName(file, nil), File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error()}, t.ActorID, nil)
-		if err == nil {
-			o.Store.SetRunStatus(ctx, r.ID, store.StatusError, perr.Error())
-			runs = append(runs, r)
+			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(), ChangeID: t.ChangeID}, t.ActorID, nil)
+		if err != nil {
+			return runs, err
 		}
+		o.Store.SetRunStatus(ctx, r.ID, store.StatusError, perr.Error())
+		runs = append(runs, r)
 	}
 	for file, p := range pipes {
 		name := pipelineName(file, p)
@@ -132,6 +140,16 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			// explicit manual trigger of a named pipeline always runs
 		} else if !p.Matches(ev) {
 			continue
+		}
+		if r, err := o.started(ctx, repo, t, file); err == nil {
+			// before the server stopped; only its event may be missing
+			if err := o.recordStart(ctx, repo, t, r); err != nil {
+				return runs, err
+			}
+			runs = append(runs, r)
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return runs, err
 		}
 		specs := p.Expand(name)
 		var jobs []store.NewJob
@@ -153,22 +171,38 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			}
 		}
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected}, t.ActorID, jobs)
+			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
 		}
 		runs = append(runs, r)
-		if t.Hold {
-			o.Store.RecordEvent(ctx, repo.ID, t.ActorID, "pipeline", fmt.Sprintf("pipeline %s #%d for PR #%d (%s) is waiting for approval: it runs code from a fork",
-				name, r.Number, t.PRNumber, short(t.SHA)))
-			continue
+		if o.Step != nil {
+			o.Step("run created")
 		}
-		o.Store.RecordEvent(ctx, repo.ID, t.ActorID, "pipeline", fmt.Sprintf("pipeline %s #%d started for %s (%s)", name, r.Number, shortRef(t.Ref), short(t.SHA)))
+		if err := o.recordStart(ctx, repo, t, r); err != nil {
+			return runs, err
+		}
 	}
 	if len(runs) > 0 {
 		o.Broker.Publish(fmt.Sprintf("runs:%d", repo.ID))
 	}
 	return runs, nil
+}
+
+// started returns the run of file that t's ref change started before.
+func (o *Orchestrator) started(ctx context.Context, repo *store.Repo, t Trigger, file string) (*store.Run, error) {
+	if t.ChangeID == 0 {
+		return nil, store.ErrNotFound
+	}
+	return o.Store.RunByChange(ctx, t.ChangeID, repo.ID, t.Kind, t.PRNumber, file)
+}
+
+func (o *Orchestrator) recordStart(ctx context.Context, repo *store.Repo, t Trigger, r *store.Run) error {
+	msg := fmt.Sprintf("pipeline %s #%d started for %s (%s)", r.Pipeline, r.Number, shortRef(t.Ref), short(t.SHA))
+	if t.Hold {
+		msg = fmt.Sprintf("pipeline %s #%d for PR #%d (%s) is waiting for approval: it runs code from a fork", r.Pipeline, r.Number, t.PRNumber, short(t.SHA))
+	}
+	return o.Store.RecordChangeEvent(ctx, t.ChangeID, repo.ID, t.ActorID, "pipeline", msg)
 }
 
 func short(sha string) string {

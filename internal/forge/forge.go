@@ -727,138 +727,6 @@ func sortUpdates(ups []RefUpdate) {
 	sort.Slice(ups, func(i, j int) bool { return ups[i].Ref < ups[j].Ref })
 }
 
-// PostReceive records events, updates PRs and triggers pipelines after a push.
-func (f *Forge) PostReceive(ctx context.Context, actor *store.User, r *store.Repo, ups []RefUpdate) {
-	f.postReceive(ctx, actor, r, ups, postOpts{})
-}
-
-// postOpts: noCI skips pipelines (mirror syncs); who names the actor in events.
-type postOpts struct {
-	noCI bool
-	who  string
-}
-
-func (f *Forge) postReceive(ctx context.Context, actor *store.User, r *store.Repo, ups []RefUpdate, opt postOpts) {
-	if len(ups) == 0 {
-		return
-	}
-	g := f.Git(r)
-	var actorID int64
-	if actor != nil {
-		actorID = actor.ID
-	}
-	f.Store.TouchRepo(ctx, r.ID)
-	// First push: point HEAD at what was pushed if the default branch doesn't exist.
-	if _, err := g.ResolveRef(ctx, "refs/heads/"+r.DefaultBranch); err != nil {
-		for _, u := range ups {
-			if strings.HasPrefix(u.Ref, "refs/heads/") && u.New != gitx.ZeroSHA {
-				r.DefaultBranch = strings.TrimPrefix(u.Ref, "refs/heads/")
-				g.SetHead(ctx, r.DefaultBranch)
-				f.Store.UpdateRepo(ctx, r)
-				break
-			}
-		}
-	}
-	for _, u := range ups {
-		name := strings.TrimPrefix(strings.TrimPrefix(u.Ref, "refs/heads/"), "refs/tags/")
-		isTag := strings.HasPrefix(u.Ref, "refs/tags/")
-		who := "someone"
-		if actor != nil {
-			who = actor.Name
-		} else if opt.who != "" {
-			who = opt.who
-		}
-		switch {
-		case u.New == gitx.ZeroSHA:
-			f.Store.RecordEvent(ctx, r.ID, actorID, "push", fmt.Sprintf("%s deleted %s", who, name))
-			continue
-		case isTag:
-			f.Store.RecordEvent(ctx, r.ID, actorID, "tag", fmt.Sprintf("%s pushed tag %s", who, name))
-		default:
-			n := 0
-			if u.Old != gitx.ZeroSHA {
-				cs, _ := g.CommitsBetween(ctx, u.Old, u.New)
-				n = len(cs)
-			} else {
-				n = -1
-			}
-			msg := fmt.Sprintf("%s pushed %d commit(s) to %s", who, n, name)
-			if n < 0 {
-				msg = fmt.Sprintf("%s created branch %s", who, name)
-			}
-			f.Store.RecordEvent(ctx, r.ID, actorID, "push", msg)
-		}
-
-		var changed []string
-		if u.Old != gitx.ZeroSHA {
-			changed, _ = g.ChangedFiles(ctx, u.Old, u.New)
-		}
-		kind := "push"
-		if isTag {
-			kind = "tag"
-		}
-		if opt.noCI {
-			// mirrored commits don't run pipelines unless the mirror says so
-		} else if _, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: kind, Ref: u.Ref, SHA: u.New, ActorID: actorID, ChangedFiles: changed, Protected: f.onProtected(ctx, r, u.Ref, u.New)}); err != nil {
-			f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("dispatch")
-		}
-
-		// Update open PRs whose head is this branch.
-		if !isTag {
-			f.syncPRs(ctx, r, u, actorID)
-		}
-	}
-	f.queuePushMirrors(ctx, r)
-	f.Broker.Publish(fmt.Sprintf("repo:%d", r.ID))
-}
-
-// syncPRs updates the open pull requests whose head is the branch u changed.
-// If a later push has moved the branch on, that push updates them instead, so
-// that one finishing late can't set a pull request back to an older commit.
-func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, u RefUpdate, actorID int64) {
-	f.prSyncMu.Lock()
-	defer f.prSyncMu.Unlock()
-	if tip, err := f.Git(r).ResolveRef(ctx, u.Ref); err != nil || tip != u.New {
-		return
-	}
-	prs, _ := f.Store.OpenPRsForHead(ctx, r.ID, strings.TrimPrefix(u.Ref, "refs/heads/"))
-	for _, pr := range prs {
-		base, err := f.Store.RepoByID(ctx, pr.RepoID)
-		if err != nil {
-			continue
-		}
-		f.syncPR(ctx, base, pr, r, u.New, actorID)
-	}
-}
-
-// syncPR mirrors the head commit into the base repo and runs PR pipelines.
-func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, head *store.Repo, sha string, actorID int64) {
-	ref := fmt.Sprintf("refs/pull/%d/head", pr.Number)
-	bg := f.Git(base)
-	if base.ID != head.ID {
-		if err := bg.FetchRef(ctx, f.RepoPath(head), "refs/heads/"+pr.PR.HeadBranch, ref); err != nil {
-			f.Log.Error().Err(err).Msg("fetch pr head")
-			return
-		}
-	} else if err := bg.UpdateRef(ctx, ref, sha, ""); err != nil {
-		f.Log.Error().Err(err).Msg("update pr ref")
-		return
-	}
-	f.Store.SetPRHead(ctx, pr.ID, sha)
-	f.recordRevision(ctx, base, pr, sha, actorID)
-	if pr.PR.HeadSHA != "" && pr.PR.HeadSHA != sha {
-		f.Store.RecordEvent(ctx, base.ID, actorID, "pr", fmt.Sprintf("PR #%d updated to %s", pr.Number, sha[:8]))
-	}
-	// for `paths` filters: everything the pull request changes, not just this push
-	var changed []string
-	if mb, err := bg.MergeBase(ctx, "refs/heads/"+pr.PR.BaseBranch, sha); err == nil {
-		changed, _ = bg.ChangedFiles(ctx, mb, sha)
-	}
-	fromFork := base.ID != head.ID
-	f.CI.Dispatch(ctx, base, ci.Trigger{Kind: "pull_request", Ref: ref, SHA: sha, PRNumber: pr.Number, BaseBranch: pr.PR.BaseBranch,
-		ChangedFiles: changed, FromFork: fromFork, Hold: fromFork && !f.trusted(ctx, actorID, base), ActorID: actorID})
-}
-
 // ------------------------------------------------------------------ issues & PRs
 
 func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Repo, title, body string) (*store.Issue, error) {
@@ -906,7 +774,9 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 		return nil, err
 	}
 	f.Store.RecordEvent(ctx, base.ID, actor.ID, "pr", fmt.Sprintf("%s opened PR #%d: %s", actor.Name, i.Number, i.Title))
-	f.syncPR(ctx, base, i, head, sha, actor.ID)
+	if err := f.syncPR(ctx, base, i, head, sha, store.RefChange{ActorID: actor.ID}); err != nil {
+		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", i.Number).Msg("new pull request")
+	}
 	f.Broker.Publish(fmt.Sprintf("issues:%d", base.ID))
 	return f.Store.IssueByNumber(ctx, base.ID, i.Number)
 }
@@ -1143,14 +1013,16 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 		}
 		return "", err
 	}
-	if err := f.Store.MarkMerged(ctx, i.ID, actor.ID, sha); err != nil {
+	ref := "refs/heads/" + i.PR.BaseBranch
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldBase, New: sha, MergedPR: i.ID},
+		func(ctx context.Context) error { return g.UpdateRef(ctx, ref, sha, oldBase) })
+	if err != nil {
 		return "", err
 	}
-	f.linkMergedLFS(ctx, r, i.PR.HeadRepoID, sha, oldBase)
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pr", fmt.Sprintf("%s merged PR #%d into %s", actor.Name, i.Number, i.PR.BaseBranch))
-	f.retargetStack(ctx, actor, r, i)
-	f.RefChanged(ctx, actor, r, "refs/heads/"+i.PR.BaseBranch, oldBase, sha)
-	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
+	apply()
+	if now, err := f.Store.IssueByID(context.WithoutCancel(ctx), i.ID); err != nil || now.State != "merged" {
+		return "", fmt.Errorf("%s has the merge commit %s, but the pull request couldn't be marked as merged; that is tried again when the server starts", i.PR.BaseBranch, sha)
+	}
 	return sha, nil
 }
 
@@ -1179,10 +1051,12 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 		if msg == "" {
 			msg = tag
 		}
-		if err := g.CreateTag(ctx, tag, target, msg, actor.Name); err != nil {
+		apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: "refs/tags/" + tag, Old: gitx.ZeroSHA},
+			func(ctx context.Context) error { return g.CreateTag(ctx, tag, target, msg, actor.Name) })
+		if err != nil {
 			return nil, err
 		}
-		defer f.tagCreated(ctx, actor, r, tag)
+		defer apply()
 	}
 	rel, err := f.Store.CreateRelease(ctx, r.ID, actor.ID, tag, title, notes)
 	if err != nil {

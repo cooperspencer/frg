@@ -53,7 +53,7 @@ func TestUnreadableRules(t *testing.T) {
 
 	rename("branch_protections", "rules_gone")
 	for what, do := range map[string]func() error{
-		"push":          func() error { _, err := f.BeginPush(ctx, admin, r, g, false); return err },
+		"push":          func() error { _, err := f.BeginPush(ctx, admin, r, false); return err },
 		"merge":         func() error { _, err := f.MergePR(ctx, admin, r, pr, "merge"); return err },
 		"delete branch": func() error { return f.DeleteBranch(ctx, admin, r, "feat") },
 		"create branch": func() error { return f.CreateBranch(ctx, admin, r, "new", "main") },
