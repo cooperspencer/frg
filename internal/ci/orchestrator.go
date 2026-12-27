@@ -41,7 +41,7 @@ type Orchestrator struct {
 	Finished func(ctx context.Context, run *store.Run)
 
 	// StaleAfter is how long a running job may go without a heartbeat before
-	// it is failed (runner crashed or lost connectivity).
+	// it is considered lost (runner crashed or lost connectivity).
 	StaleAfter time.Duration
 }
 
@@ -415,8 +415,7 @@ func aggregate(jobs []*store.Job) string {
 	return store.StatusSuccess
 }
 
-// Assign gives a queued job to a runner. It excludes retries while the
-// previous attempt's files are removed.
+// Assign gives a queued job to a runner.
 func (o *Orchestrator) Assign(ctx context.Context, runnerID, jobID int64) (*store.Job, error) {
 	j, err := o.Store.JobByID(ctx, jobID)
 	if err != nil {
@@ -434,7 +433,7 @@ func (o *Orchestrator) PublishJobFile(ctx context.Context, job *store.Job, publi
 	if err != nil {
 		return err
 	}
-	if j.Status != store.StatusRunning || j.RunnerID != job.RunnerID || j.Attempt != job.Attempt {
+	if j.Archived || j.Status != store.StatusRunning || j.RunnerID != job.RunnerID || j.Attempt != job.Attempt {
 		return store.ErrNotFound
 	}
 	return publish()
@@ -452,11 +451,35 @@ func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status str
 
 func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, stale bool) error {
 	defer o.runs.lock(j.RunID)()
-	if err := o.Store.FinishJob(ctx, j, status, exitCode, stale); err != nil {
+	var spec JobSpec
+	retryReason := ""
+	if (status == store.StatusFailure || status == store.StatusError) && j.Attempt < store.MaxAttempts &&
+		json.Unmarshal([]byte(j.Spec), &spec) == nil && spec.AutoRetry(status, stale, j.AutoCount) {
+		if stale {
+			retryReason = store.RetryRequeue
+		} else {
+			retryReason = store.RetryAuto
+		}
+	}
+	nextID, err := o.Store.FinishAttempt(ctx, j, status, exitCode, stale, retryReason)
+	if err != nil {
 		return err
 	}
 	if stale {
-		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)))
+		msg := fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)
+		if nextID > 0 {
+			msg += fmt.Sprintf("\x1b[33m[frg] requeued as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)
+		} else if spec.Deploys() {
+			msg += "\x1b[33m[frg] not requeued automatically: deployment and package publishing jobs must be retried manually\x1b[0m\n"
+		}
+		o.Logs.Append(j.ID, []byte(msg))
+	} else if nextID > 0 {
+		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[33m[frg] automatically retrying as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)))
+	}
+	if nextID > 0 {
+		// The archived job is excluded from Store.Jobs in advance(), so wake its
+		// log followers explicitly.
+		o.Logs.StatusChanged([]*store.Job{j})
 	}
 	return o.advance(ctx, j.RunID, true)
 }
@@ -486,33 +509,100 @@ func (o *Orchestrator) RemoveJobFiles(jobID int64) {
 	}
 }
 
-// Rerun re-queues jobs of a finished run. failedOnly re-runs only failed jobs
-// and their (skipped) dependents.
+// Rerun starts new attempts for jobs of a finished run. failedOnly retries
+// only non-successful jobs and their (skipped) dependents. Earlier attempts
+// and their files remain intact.
 func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) error {
+	_, err := o.retry(ctx, runID, failedOnly, 0)
+	return err
+}
+
+// RetryJob starts a new attempt for a single finished job (one matrix cell)
+// plus downstream jobs that were skipped because it failed. Earlier attempts
+// and completed siblings keep their results and files.
+func (o *Orchestrator) RetryJob(ctx context.Context, runID, jobID int64) (*store.Job, error) {
+	if jobID <= 0 {
+		return nil, store.ErrNotFound
+	}
+	newID, err := o.retry(ctx, runID, false, jobID)
+	if err != nil {
+		return nil, err
+	}
+	return o.Store.JobByID(ctx, newID)
+}
+
+func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, jobID int64) (int64, error) {
 	defer o.runs.lock(runID)()
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if !store.IsTerminal(run.Status) {
-		return fmt.Errorf("run is still in progress")
+	if jobID == 0 && !store.IsTerminal(run.Status) {
+		return 0, fmt.Errorf("run is still in progress")
 	}
 	jobs, err := o.Store.Jobs(ctx, runID)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if len(jobs) == 0 {
-		return fmt.Errorf("run has no jobs (definition error?)")
+		return 0, fmt.Errorf("run has no jobs (definition error?)")
 	}
-	if err := o.Store.ResetJobsForRetry(ctx, runID, failedOnly); err != nil {
-		return err
-	}
+	var ids []int64
+	changed := map[string]bool{}
+	var target *store.Job
 	for _, j := range jobs {
-		if !failedOnly || (j.Status != store.StatusSuccess) {
-			o.RemoveJobFiles(j.ID)
+		if jobID == 0 {
+			if !failedOnly || j.Status != store.StatusSuccess {
+				ids = append(ids, j.ID)
+				changed[j.Key] = true
+			}
+		} else if j.ID == jobID {
+			target = j
 		}
 	}
-	return o.advance(ctx, runID, true)
+	reason := store.RetryRerun
+	if jobID != 0 {
+		if target == nil {
+			return 0, store.ErrNotFound
+		}
+		if !store.IsTerminal(target.Status) {
+			return 0, fmt.Errorf("job %s is %s: only a finished job can be retried", target.Name, target.Status)
+		}
+		if target.Status == store.StatusSkipped {
+			return 0, fmt.Errorf("job %s was skipped: retry the job it depends on", target.Name)
+		}
+		reason = store.RetryManual
+		ids = append(ids, target.ID)
+		changed[target.Key] = true
+		// A run must not pass just because a failed prerequisite once made
+		// downstream checks skip. Already executed siblings retain their results.
+		selected := map[int64]bool{target.ID: true}
+		for again := true; again; {
+			again = false
+			for _, j := range jobs {
+				if j.Status != store.StatusSkipped || selected[j.ID] {
+					continue
+				}
+				for _, need := range j.Needs {
+					if changed[need] {
+						ids = append(ids, j.ID)
+						selected[j.ID] = true
+						changed[j.Key] = true
+						again = true
+						break
+					}
+				}
+			}
+		}
+	}
+	newIDs, err := o.Store.RetryJobs(ctx, runID, ids, reason)
+	if err != nil {
+		return 0, err
+	}
+	if err := o.advance(ctx, runID, true); err != nil {
+		return 0, err
+	}
+	return newIDs[0], nil
 }
 
 // Reap fails running jobs whose runner stopped heartbeating. Run it periodically.

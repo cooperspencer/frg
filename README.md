@@ -403,7 +403,7 @@ Each job runs in one container (state carries over between steps) with the repos
 at `/workspace`. Steps run with `sh -e`. Artifacts are stored under their base name, so names must be
 unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` and `FRG_REPO`, `FRG_REF`,
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
-`FRG_JOB`, `FRG_JOB_ID`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
+`FRG_JOB`, `FRG_JOB_ID`, `FRG_ATTEMPT`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
 
@@ -419,6 +419,31 @@ its first step and its log says which one. Only files and directories are unpack
 names that lead outside the workspace, and the artifacts of one job unpack to at most 10 GB in
 100,000 files (`--max-download-mb`, `--max-download-files` of the runner). The server streams them
 from disk. Runners older than this version can't take such jobs: the job fails and says so.
+
+#### Retries and job history
+
+A job can request up to three automatic retries with `retry: 2` or
+`retry: {max: 2, when: [failure, error, runner_lost]}`. Without `retry:`, the server
+requeues a job once if its runner stops responding (`runner_lost`). Set `retry: 0`
+to disable automatic requeueing. Mark jobs with external side effects using
+`deployment: true` to prevent automatic retries and lost-runner requeueing; jobs
+declaring `packages` also never retry automatically.
+
+Every attempt gets its own `FRG_JOB_ID`, an incrementing `FRG_ATTEMPT`, and its own
+log, artifacts and attempt-scoped credentials. Rerunning or retrying never erases
+earlier attempts' logs or artifacts. The web run page, TUI and
+`ssh host ci view owner/repo 42` list previous attempts alongside current ones.
+Read any attempt's log with `ssh host ci logs owner/repo 42 <job-id>` (or
+`--attempt N`), or download its artifacts with `ci artifact`. The API returns
+`previous_attempts` beside the current `jobs` on `GET .../runs/{n}`. Retention
+and backup/restore apply to all attempts, while latest-artifact protection only
+applies to current attempts.
+
+A writer can retry a single finished job (and any downstream jobs skipped because
+it failed) with `ssh host ci retry owner/repo 42 <job>` (or `ci rerun --job <id>`),
+the **Retry job** button, `r` in the TUI, or `POST .../runs/42/jobs/<id>/retry`.
+Other completed jobs keep their results. Each job is bounded to 32 attempts per
+run; start a fresh run after that.
 
 #### How long logs and artifacts are kept
 

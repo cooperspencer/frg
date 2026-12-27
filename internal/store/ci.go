@@ -407,23 +407,38 @@ func (r *Run) Duration() time.Duration {
 	return end.Sub(r.StartedAt).Round(time.Second)
 }
 
+// Retry reasons recorded on new job attempts.
+const (
+	RetryManual  = "retry"
+	RetryRerun   = "rerun"
+	RetryAuto    = "auto"
+	RetryRequeue = "requeue"
+)
+
+// MaxAttempts bounds history per matrix cell, including manual retries.
+const MaxAttempts = 32
+
 type Job struct {
-	ID         int64
-	RunID      int64
-	Key        string
-	Name       string
-	Spec       string // JSON
-	Needs      []string
-	Labels     []string
-	Status     string
-	RunnerID   int64
-	Runner     string
-	ExitCode   int
-	CancelReq  bool
-	Attempt    int
-	Heartbeat  time.Time
-	StartedAt  time.Time
-	FinishedAt time.Time
+	ID          int64
+	RunID       int64
+	Key         string
+	Name        string
+	Spec        string // JSON
+	Needs       []string
+	Labels      []string
+	Status      string
+	RunnerID    int64
+	Runner      string
+	ExitCode    int
+	CancelReq   bool
+	Attempt     int
+	Archived    bool
+	OriginalID  int64
+	AutoCount   int
+	RetryReason string
+	Heartbeat   time.Time
+	StartedAt   time.Time
+	FinishedAt  time.Time
 }
 
 func (j *Job) Duration() time.Duration {
@@ -455,15 +470,15 @@ func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	return &r, nil
 }
 
-const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), COALESCE(rn.name,''),
-	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at FROM jobs j LEFT JOIN runners rn ON rn.id=j.runner_id`
+const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
+	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason FROM jobs j`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var needs, labels string
 	var hb, st, f int64
 	if err := sc.Scan(&j.ID, &j.RunID, &j.Key, &j.Name, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
-		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f); err != nil {
+		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason); err != nil {
 		return nil, notFound(err)
 	}
 	j.Needs, j.Labels = splitList(needs), splitList(labels)
@@ -537,7 +552,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END
-		WHERE run_id=? AND status=?`, runID, StatusApproval); err != nil {
+		WHERE run_id=? AND archived=0 AND status=?`, runID, StatusApproval); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -613,7 +628,17 @@ func (s *Store) RunsForSHA(ctx context.Context, repoID int64, sha string) ([]*Ru
 }
 
 func (s *Store) Jobs(ctx context.Context, runID int64) ([]*Job, error) {
-	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.run_id=? ORDER BY j.id`, runID)
+	return s.jobs(ctx, runID, " AND j.archived=0")
+}
+
+// JobHistory lists current attempts first in declaration order, then archived
+// attempts newest first. Each attempt keeps its own ID, log and artifacts.
+func (s *Store) JobHistory(ctx context.Context, runID int64) ([]*Job, error) {
+	return s.jobs(ctx, runID, "")
+}
+
+func (s *Store) jobs(ctx context.Context, runID int64, filter string) ([]*Job, error) {
+	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.run_id=?`+filter+` ORDER BY j.archived, COALESCE(j.original_id,j.id), j.attempt DESC`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -674,10 +699,10 @@ func (s *Store) JobFiles(ctx context.Context, jobID int64) (*JobFiles, error) {
 // with artifacts of its pipeline, either on the default branch or for a tag.
 func (s *Store) LatestArtifacts(ctx context.Context, jobID int64) (bool, error) {
 	var ok bool
-	err := s.read.QueryRowContext(ctx, `SELECT p.status='success' AND (p.ref='refs/heads/'||r.default_branch OR p.ref GLOB 'refs/tags/*')
+	err := s.read.QueryRowContext(ctx, `SELECT j.archived=0 AND p.status='success' AND (p.ref='refs/heads/'||r.default_branch OR p.ref GLOB 'refs/tags/*')
 		AND NOT EXISTS (SELECT 1 FROM pipeline_runs n WHERE n.repo_id=p.repo_id AND n.id>p.id AND n.file=p.file AND n.status='success'
 			AND (n.ref=p.ref OR (n.ref GLOB 'refs/tags/*' AND p.ref GLOB 'refs/tags/*'))
-			AND EXISTS (SELECT 1 FROM jobs nj JOIN artifacts a ON a.job_id=nj.id WHERE nj.run_id=n.id))
+			AND EXISTS (SELECT 1 FROM jobs nj JOIN artifacts a ON a.job_id=nj.id WHERE nj.run_id=n.id AND nj.archived=0))
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id WHERE j.id=?`, jobID).Scan(&ok)
 	return ok, notFound(err)
 }
@@ -762,8 +787,8 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
 	}
 	defer tx.Rollback()
 	t := now()
-	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND status='queued'
- AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, t, t, jobID, runnerID)
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, runner_name=(SELECT name FROM runners WHERE id=?), started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND archived=0 AND status='queued'
+ AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, runnerID, t, t, jobID, runnerID)
 	if err != nil {
 		return nil, err
 	}
@@ -785,33 +810,52 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
 // Heartbeat records liveness and reports whether cancellation was requested.
 func (s *Store) Heartbeat(ctx context.Context, j *Job) (bool, error) {
 	var cancel bool
-	err := s.db.QueryRowContext(ctx, `UPDATE jobs SET heartbeat=? WHERE id=? AND runner_id=? AND attempt=? AND status='running' RETURNING cancel_req`, now(), j.ID, j.RunnerID, j.Attempt).Scan(&cancel)
+	err := s.db.QueryRowContext(ctx, `UPDATE jobs SET heartbeat=? WHERE id=? AND runner_id=? AND attempt=? AND archived=0 AND status='running' RETURNING cancel_req`, now(), j.ID, j.RunnerID, j.Attempt).Scan(&cancel)
 	return cancel, notFound(err)
 }
 
 // FinishJob only accepts results for the current assignment. Reaping also
 // requires that the heartbeat hasn't moved since the stale-job query.
 func (s *Store) FinishJob(ctx context.Context, j *Job, status string, exitCode int, stale bool) error {
-	q := `UPDATE jobs SET status=CASE WHEN cancel_req THEN 'cancelled' ELSE ? END, exit_code=?,finished_at=? WHERE id=? AND coalesce(runner_id,0)=? AND attempt=? AND status='running'`
+	_, err := s.FinishAttempt(ctx, j, status, exitCode, stale, "")
+	return err
+}
+
+// FinishAttempt atomically records the result and, if retryReason is non-empty
+// and the job ended in failure or error (not cancelled), creates its successor
+// attempt and returns its new job ID.
+func (s *Store) FinishAttempt(ctx context.Context, j *Job, status string, exitCode int, stale bool, retryReason string) (int64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	q := `UPDATE jobs SET status=CASE WHEN cancel_req THEN 'cancelled' ELSE ? END, exit_code=?, finished_at=? WHERE id=? AND coalesce(runner_id,0)=? AND attempt=? AND archived=0 AND status='running'`
 	args := []any{status, exitCode, now(), j.ID, j.RunnerID, j.Attempt}
 	if stale {
 		q += " AND heartbeat=?"
 		args = append(args, j.Heartbeat.Unix())
 	}
-	res, err := s.db.ExecContext(ctx, q, args...)
-	if err != nil {
-		return err
+	var result string
+	if err := tx.QueryRowContext(ctx, q+" RETURNING status", args...).Scan(&result); err != nil {
+		return 0, notFound(err)
 	}
-	n, err := res.RowsAffected()
-	if err == nil && n != 1 {
-		return ErrNotFound
+	var nextID int64
+	if retryReason != "" && (result == StatusFailure || result == StatusError) {
+		nextID, err = newAttempt(ctx, tx, j.ID, true, retryReason)
+		if err != nil {
+			return 0, err
+		}
 	}
-	return err
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return nextID, nil
 }
 
 // UnblockJob never requeues a cancelled, already claimed or retried job.
 func (s *Store) UnblockJob(ctx context.Context, j *Job, next string) (bool, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=? WHERE id=? AND attempt=? AND status='blocked'`, next, j.ID, j.Attempt)
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=? WHERE id=? AND attempt=? AND archived=0 AND status='blocked'`, next, j.ID, j.Attempt)
 	if err != nil {
 		return false, err
 	}
@@ -845,38 +889,93 @@ func (s *Store) CancelRun(ctx context.Context, runID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled' WHERE run_id=? AND status IN ('queued','blocked','approval')`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled' WHERE run_id=? AND archived=0 AND status IN ('queued','blocked','approval')`, runID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1 WHERE run_id=? AND status='running'`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1 WHERE run_id=? AND archived=0 AND status='running'`, runID); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// ResetJobsForRetry re-queues failed/cancelled jobs (or all jobs) of a run.
+// newAttempt leaves the finished attempt immutable and inserts its successor.
+// The new ID scopes logs, artifacts and job credentials so old files are never
+// overwritten or renamed.
+func newAttempt(ctx context.Context, tx *sql.Tx, id int64, automatic bool, reason string) (int64, error) {
+	var attempt int
+	if err := tx.QueryRowContext(ctx, `UPDATE jobs SET archived=1 WHERE id=? AND archived=0
+  AND status IN ('failure','cancelled','error','skipped','success') RETURNING attempt`, id).Scan(&attempt); err != nil {
+		return 0, notFound(err)
+	}
+	if attempt >= MaxAttempts {
+		return 0, fmt.Errorf("job reached %d attempts, start a new run", MaxAttempts)
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason)
+ SELECT run_id,key,name,spec,needs,labels,
+ CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END,
+ attempt+1, COALESCE(original_id,id), CASE WHEN ? THEN auto_count+1 ELSE 0 END, ? FROM jobs WHERE id=?`, automatic, reason, id)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+// ResetJobsForRetry starts new attempts for failed/cancelled jobs (or all jobs)
+// of a run while preserving earlier attempts and their files.
 func (s *Store) ResetJobsForRetry(ctx context.Context, runID int64, failedOnly bool) error {
-	tx, err := s.db.BeginTx(ctx, nil)
+	jobs, err := s.Jobs(ctx, runID)
 	if err != nil {
 		return err
 	}
+	var ids []int64
+	for _, j := range jobs {
+		if !failedOnly || j.Status != StatusSuccess {
+			ids = append(ids, j.ID)
+		}
+	}
+	_, err = s.RetryJobs(ctx, runID, ids, RetryRerun)
+	return err
+}
+
+// RetryJobs starts fresh attempts for exactly these current jobs of runID and
+// returns the newly created job IDs in matching order.
+func (s *Store) RetryJobs(ctx context.Context, runID int64, ids []int64, reason string) ([]int64, error) {
+	if len(ids) == 0 {
+		return nil, fmt.Errorf("no jobs to retry")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback()
-	cond := `status NOT IN ('running')`
-	if failedOnly {
-		cond = `status IN ('failure','cancelled','error','skipped')`
+	newIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		var run int64
+		if err := tx.QueryRowContext(ctx, `SELECT run_id FROM jobs WHERE id=?`, id).Scan(&run); err != nil {
+			return nil, notFound(err)
+		}
+		if run != runID {
+			return nil, ErrNotFound
+		}
+		nid, err := newAttempt(ctx, tx, id, false, reason)
+		if err != nil {
+			return nil, err
+		}
+		newIDs = append(newIDs, nid)
 	}
-	// the new attempt uploads its own artifacts, under the same names
-	if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id IN (SELECT id FROM jobs WHERE run_id=? AND `+cond+`)`, runID); err != nil {
-		return err
+	// If the run was already terminal, clear started_at so concurrency groups
+	// don't let an older retried run preempt an already-running newer run.
+	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET
+		status=CASE WHEN status IN ('pending','running') THEN status ELSE 'pending' END,
+		error='',
+		started_at=CASE WHEN status IN ('pending','running') THEN started_at ELSE 0 END,
+		finished_at=0 WHERE id=?`, runID); err != nil {
+		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
-		runner_id=NULL, exit_code=0, started_at=0, finished_at=0 WHERE run_id=? AND `+cond, runID); err != nil {
-		return err
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='pending', error='', started_at=0, finished_at=0 WHERE id=?`, runID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return newIDs, nil
 }
 
 // StaleJobs returns running jobs whose heartbeat is older than d.
@@ -918,11 +1017,12 @@ func (s *Store) ActiveRunIDs(ctx context.Context) ([]int64, error) {
 // ------------------------------------------------------------------ artifacts
 
 type Artifact struct {
-	ID    int64
-	JobID int64
-	Name  string
-	Size  int64
-	Path  string
+	ID      int64
+	JobID   int64
+	Attempt int
+	Name    string
+	Size    int64
+	Path    string
 	// Archive: a directory that the runner packed as .tar.gz, which jobs
 	// downloading it unpack.
 	Archive   bool
@@ -977,7 +1077,7 @@ func (s *Store) DeleteJobArtifacts(ctx context.Context, jobID int64) error {
 }
 
 func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id
+	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, j.attempt, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id
 		WHERE j.run_id=? ORDER BY a.id`, runID)
 	if err != nil {
 		return nil, err
@@ -987,7 +1087,7 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 	for rows.Next() {
 		var a Artifact
 		var ts int64
-		if err := rows.Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts, &a.Archive); err != nil {
+		if err := rows.Scan(&a.ID, &a.JobID, &a.Attempt, &a.Name, &a.Size, &a.Path, &ts, &a.Archive); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = time.Unix(ts, 0)
@@ -999,8 +1099,8 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 func (s *Store) ArtifactByID(ctx context.Context, id int64) (*Artifact, error) {
 	var a Artifact
 	var ts int64
-	err := s.read.QueryRowContext(ctx, `SELECT id, job_id, name, size, path, created_at, archive FROM artifacts WHERE id=?`, id).
-		Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts, &a.Archive)
+	err := s.read.QueryRowContext(ctx, `SELECT a.id, a.job_id, j.attempt, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`, id).
+		Scan(&a.ID, &a.JobID, &a.Attempt, &a.Name, &a.Size, &a.Path, &ts, &a.Archive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

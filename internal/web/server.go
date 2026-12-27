@@ -292,7 +292,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 
 func (s *Server) jobRepo(ctx context.Context, jobID int64, attempt int) (*store.Repo, error) {
 	j, err := s.F.Store.JobByID(ctx, jobID)
-	if err != nil || j.Status != store.StatusRunning || j.Attempt != attempt {
+	if err != nil || j.Archived || j.Status != store.StatusRunning || j.Attempt != attempt {
 		return nil, forge.ErrForbidden
 	}
 	run, err := s.F.Store.RunByID(ctx, j.RunID)

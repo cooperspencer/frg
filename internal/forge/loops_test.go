@@ -93,7 +93,7 @@ func (e *loopEnv) want(run *store.Run, want string) {
 	}
 }
 
-// TestStaleJobs: a job whose runner vanished ends with an error, one whose
+// TestStaleJobs: a job whose runner vanished gets one new attempt, one whose
 // runner reports goes on, and the vanished runner can't change it any more.
 func TestStaleJobs(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -122,6 +122,17 @@ func TestStaleJobs(t *testing.T) {
 		beat(80 * time.Second)
 		e.want(gone, "running: build=running deploy=blocked")
 		beat(40 * time.Second)
+		e.want(gone, "pending: build=queued deploy=blocked")
+		js, err := f.Store.Jobs(ctx, gone.ID)
+		if err != nil || len(js) != 2 || js[0].Attempt != 2 || js[0].RetryReason != store.RetryRequeue {
+			t.Fatalf("second attempt: %+v %v", js, err)
+		}
+		// late result from attempt 1 must not affect attempt 2
+		if err := f.CI.JobFinished(ctx, goneJob, store.StatusSuccess, 0); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("late result during attempt 2: %v", err)
+		}
+		e.assign(js[0].ID)
+		beat(120 * time.Second)
 		e.want(gone, "error: build=error deploy=skipped")
 		e.want(alive, "running: build=running deploy=blocked")
 		e.want(asked, "cancelled: build=cancelled")
@@ -143,7 +154,11 @@ func TestStaleJobs(t *testing.T) {
 		if err := f.RerunRun(ctx, e.admin, e.r, gone, true); err != nil {
 			t.Fatal(err)
 		}
-		again := e.assign(goneJob.ID)
+		js, err = f.Store.Jobs(ctx, gone.ID)
+		if err != nil || len(js) != 2 || js[0].Attempt != 3 {
+			t.Fatalf("third attempt: %+v %v", js, err)
+		}
+		again := e.assign(js[0].ID)
 		if err := f.CI.JobFinished(ctx, goneJob, store.StatusFailure, 1); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("result of the first attempt: %v", err)
 		}
@@ -240,5 +255,32 @@ func TestExpireLoop(t *testing.T) {
 		}
 		stop()
 		<-done
+	})
+}
+
+func TestLostNonRetriableJobs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newLoopEnv(t)
+		ctx := t.Context()
+		for _, tc := range []struct {
+			name, spec string
+		}{
+			{"deployment", `{"deployment":true}`},
+			{"packages", `{"packages":[{"files":["dist/*"]}]}`},
+			{"retry-zero", `{"retry":{"max":0}}`},
+		} {
+			run, err := e.f.Store.CreateRun(ctx, &store.Run{RepoID: e.r.ID, Pipeline: "p"}, e.admin.ID, []store.NewJob{{Key: tc.name, Name: tc.name, Spec: tc.spec}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			js, err := e.f.Store.Jobs(ctx, run.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.assign(js[0].ID)
+			time.Sleep(time.Hour)
+			e.f.CI.Reap(ctx)
+			e.want(run, "error: "+tc.name+"=error")
+		}
 	})
 }

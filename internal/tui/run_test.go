@@ -122,7 +122,10 @@ func TestRunPageLog(t *testing.T) {
 	if p.logCut || p.logBuf.Len() > 0 {
 		t.Errorf("old output after a rerun: %d bytes", p.logBuf.Len())
 	}
-	f.Logs.Append(j.ID, []byte("second attempt\n"))
+	if p.jobID == j.ID {
+		t.Fatal("new attempt reused old job ID")
+	}
+	f.Logs.Append(p.jobID, []byte("second attempt\n"))
 	cmd = next(cmd)
 	if v := view(); !strings.HasPrefix(v, "second attempt") {
 		t.Errorf("new attempt: %s", v)

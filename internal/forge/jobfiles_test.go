@@ -446,3 +446,63 @@ func TestArtifactLimits(t *testing.T) {
 		t.Error("the file is there")
 	}
 }
+
+func TestExpireOldAttemptArtifacts(t *testing.T) {
+	e := newLoopEnv(t)
+	f, r, ctx := e.f, e.r, t.Context()
+	f.Cfg.CI.KeepLogDays, f.Cfg.CI.KeepArtifactDays = 30, 7
+	run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "p", File: ".frg.yml", Ref: "refs/heads/main"}, e.admin.ID, []store.NewJob{{Key: "build", Name: "build", Spec: "{}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, _ := f.Store.Jobs(ctx, run.ID)
+	first := e.assign(js[0].ID)
+	f.Logs.Append(first.ID, []byte("attempt 1\n"))
+	if _, err := f.SaveArtifact(ctx, first, "out.txt", false, strings.NewReader("v1"), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CI.JobFinished(ctx, first, store.StatusFailure, 1); err != nil {
+		t.Fatal(err)
+	}
+	run, _ = f.Store.RunByID(ctx, run.ID)
+	second, err := f.RetryJob(ctx, e.admin, r, run, first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second = e.assign(second.ID)
+	f.Logs.Append(second.ID, []byte("attempt 2\n"))
+	if _, err := f.SaveArtifact(ctx, second, "out.txt", false, strings.NewReader("v2"), 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CI.JobFinished(ctx, second, store.StatusSuccess, 0); err != nil {
+		t.Fatal(err)
+	}
+	// Backdate run finish by 10 days (> KeepArtifactDays=7, < KeepLogDays=30).
+	old := time.Now().AddDate(0, 0, -10).Unix()
+	db, err := sql.Open("sqlite", f.Cfg.Path("frg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE pipeline_runs SET finished_at=? WHERE id=?`, old, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	logs, arts, err := f.ExpireJobFiles(ctx)
+	if err != nil || logs != 0 || arts != 1 {
+		t.Fatalf("expired logs=%d arts=%d err=%v; want 0, 1", logs, arts, err)
+	}
+	// Old attempt's artifact expired; current attempt's artifact stayed (latest on default branch).
+	if _, err := os.Stat(filepath.Join(f.ArtifactDir(first.ID), "out.txt")); !os.IsNotExist(err) {
+		t.Errorf("archived attempt artifact kept: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.ArtifactDir(second.ID), "out.txt")); err != nil || string(b) != "v2" {
+		t.Errorf("current attempt artifact lost: %q %v", b, err)
+	}
+	// Both logs are still within KeepLogDays.
+	if b, _ := f.Logs.Read(first.ID); string(b) != "attempt 1\n" {
+		t.Errorf("archived attempt log lost: %q", b)
+	}
+	if b, _ := f.Logs.Read(second.ID); string(b) != "attempt 2\n" {
+		t.Errorf("current attempt log lost: %q", b)
+	}
+}

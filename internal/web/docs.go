@@ -68,6 +68,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | WebhookDeliveries | GET .../hooks/{id}/deliveries | admin | yes | yes | yes |
 | WebhookDelivery | GET .../hooks/{id}/deliveries/{delivery} | admin | yes | yes | yes |
 | RedeliverWebhook | POST .../hooks/{id}/deliveries/{delivery}/redeliver | admin | yes | yes | yes |
+| RetryJob | POST .../runs/{n}/jobs/{id}/retry | ci:write | yes | yes | yes |
 
 ## Code search
     GET    /api/v1/search/code?q=&repo=owner/name&limit=
@@ -209,14 +210,15 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## CI/CD
     GET    .../runs?limit=
     POST   .../runs                             {ref?, pipeline?}   manual trigger
-    GET    .../runs/{n}                         run + jobs; "warnings" lists parts of the pipeline file that have no effect
+    GET    .../runs/{n}                         run + jobs + previous_attempts; "warnings" lists parts of the pipeline file that have no effect
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)
     POST   .../runs/{n}/cancel
     POST   .../runs/{n}/rerun?failed=true
-    GET    .../runs/{n}/artifacts
+    POST   .../runs/{n}/jobs/{id}/retry         retry one current finished job (and its skipped dependents)
+    GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
-                                                breaks if you lose access meanwhile
+                                                breaks if you lose access meanwhile (works for previous attempts too)
     GET    .../secrets                          names and protected, incl. inherited (repo admin)
     PUT    .../secrets/{name}                   {value?, protected?} (repo admin)
     DELETE .../secrets/{name}                   (repo admin)

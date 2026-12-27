@@ -13,10 +13,11 @@
 {{if eq .Run.Status "approval"}}<p class="alert">This run waits for approval by a maintainer.</p>{{end}}
 {{if .Jobs}}<div class="runcols">
 <nav class="jobs" aria-label="Jobs">{{range .Jobs}}
-  <a href="?job={{.ID}}"{{if eq .ID $.Job.ID}} aria-current="page"{{end}}>{{template "status" .Status}}<span class="grow one">{{.Name}}</span><span class="when">{{took .StartedAt .FinishedAt}}</span></a>{{end}}
-  {{if or .Artifacts .ArtNote}}<h2>Artifacts</h2>{{if .ArtNote}}<p class="none">{{.ArtNote}}</p>{{else}}{{range .Artifacts}}<a href="{{path (printf "%s/runs/%d/artifacts/%d" $.Repo.Path $.Run.Number .ID)}}"><span class="grow one">{{.Name}}</span><span class="when">{{bytes .Size}}</span></a>{{end}}{{end}}{{end}}
+  <a href="?job={{.ID}}"{{if eq .ID $.Job.ID}} aria-current="page"{{end}}>{{template "status" .Status}}<span class="grow one">{{.Name}}{{if or .Archived (gt .Attempt 1)}} · #{{.ID}} · attempt {{.Attempt}}{{if .Archived}} (previous){{end}}{{end}}</span><span class="when">{{took .StartedAt .FinishedAt}}</span></a>{{end}}
+  {{if or .Artifacts .ArtNote}}<h2>Artifacts</h2>{{if .ArtNote}}<p class="none">{{.ArtNote}}</p>{{else}}{{range .Artifacts}}<a href="{{path (printf "%s/runs/%d/artifacts/%d" $.Repo.Path $.Run.Number .ID)}}"><span class="grow one">{{.Name}} · #{{.JobID}}{{if gt .Attempt 1}} (attempt {{.Attempt}}){{end}}</span><span class="when">{{bytes .Size}}</span></a>{{end}}{{end}}{{end}}
 </nav>
-<section class="card log"><header class="fh"><b>{{.Job.Name}}</b><span class="meta">{{with .Job.Runner}}on {{.}}{{end}}{{if and (terminal .Job.Status) .Job.ExitCode}} · exit code {{.Job.ExitCode}}{{end}}</span><span class="grow"></span>
+<section class="card log"><header class="fh"><b>{{.Job.Name}}</b><span class="meta">{{if or .Job.Archived (gt .Job.Attempt 1)}}attempt {{.Job.Attempt}}{{with .Job.RetryReason}} ({{.}}){{end}}{{if .Job.Archived}} (previous){{end}} · {{end}}{{with .Job.Runner}}on {{.}}{{end}}{{if and (terminal .Job.Status) .Job.ExitCode}} · exit code {{.Job.ExitCode}}{{end}}</span><span class="grow"></span>
+  {{if and .Repo.CanWrite (terminal .Job.Status) (not .Job.Archived) (ne .Job.Status "skipped")}}<form method="post" action="{{path (printf "%s/runs/%d/retry" .Repo.Path .Run.Number)}}"><input type="hidden" name="job" value="{{.Job.ID}}"><button class="btn">Retry job</button></form>{{end}}
   <a class="btn" href="{{path (printf "%s/runs/%d/jobs/%d/log" .Repo.Path .Run.Number .Job.ID)}}">Raw</a><a class="btn" href="{{path (printf "%s/runs/%d/jobs/%d/spec" .Repo.Path .Run.Number .Job.ID)}}">Definition</a></header>
   {{if .Cut}}<p class="none pad">Only the end of this log is shown. Open the raw log for all of it.</p>{{end}}
   {{if .LogNote}}<p class="empty">{{.LogNote}}</p>{{else}}<pre data-log>{{.Log}}</pre>{{end}}</section>

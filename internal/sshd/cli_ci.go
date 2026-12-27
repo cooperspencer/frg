@@ -23,6 +23,7 @@ type ciCmds struct {
 	Approve  ciApproveCmd  `cmd:"" help:"Run a held pull request run from a fork."`
 	Cancel   ciCancelCmd   `cmd:"" help:"Cancel a run."`
 	Rerun    ciRerunCmd    `cmd:"" help:"Re-run a run."`
+	Retry    ciRetryCmd    `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
 	Artifact ciArtifactCmd `cmd:"" help:"Write an artifact to stdout."`
 	Lint     ciLintCmd     `cmd:"" help:"Validate pipeline files."`
 }
@@ -77,17 +78,31 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		fmt.Fprintf(c.Out, "error: %s\n", run.Error)
 	}
 	c.printWarnings(run.Warnings)
-	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
+	jobs, err := c.F.Store.JobHistory(c.Ctx, run.ID)
 	if err != nil {
 		return err
 	}
 	w := c.table()
-	fmt.Fprintln(w, "ID\tJOB\tSTATUS\tRUNNER\tDURATION")
+	fmt.Fprintln(w, "ID\tJOB\tATTEMPT\tSTATUS\tRUNNER\tDURATION")
 	for _, j := range jobs {
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Status, j.Runner, j.Duration())
+		attempt := strconv.Itoa(j.Attempt)
+		if j.RetryReason != "" {
+			attempt += " (" + j.RetryReason + ")"
+		}
+		if j.Archived {
+			attempt += " (previous)"
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, attempt, j.Status, j.Runner, j.Duration())
 	}
 	if err := w.Flush(); err != nil {
 		return err
+	}
+	artifacts, err := c.F.Store.RunArtifacts(c.Ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	for _, a := range artifacts {
+		fmt.Fprintf(c.Out, "Artifact %d (job %d, attempt %d): %s (%d bytes)\n", a.ID, a.JobID, a.Attempt, a.Name, a.Size)
 	}
 	waiting := c.F.WaitingFor(c.Ctx, r, run, jobs)
 	for _, j := range jobs {
@@ -110,6 +125,7 @@ func (c *CLI) printWarnings(ws []string) {
 
 type ciLogsCmd struct {
 	Follow  bool `short:"f" help:"Follow the logs until the jobs finish."`
+	Attempt int  `help:"Read the log of this attempt number (optional; you can also pass a previous attempt's job ID)."`
 	runArgs `embed:""`
 	Job     string `arg:"" optional:"" help:"Only this job (key, name or id)."`
 }
@@ -119,13 +135,19 @@ func (x *ciLogsCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
+	jobs, err := c.F.Store.JobHistory(c.Ctx, run.ID)
 	if err != nil {
 		return err
 	}
 	var sel []*store.Job
 	for _, j := range jobs {
-		if x.Job == "" || x.Job == j.Key || x.Job == j.Name || x.Job == strconv.FormatInt(j.ID, 10) {
+		if x.Attempt > 0 {
+			if j.Attempt == x.Attempt && (x.Job == "" || x.Job == j.Key || x.Job == j.Name || x.Job == strconv.FormatInt(j.ID, 10)) {
+				sel = append(sel, j)
+			}
+			continue
+		}
+		if (!j.Archived && (x.Job == "" || x.Job == j.Key || x.Job == j.Name)) || (x.Job != "" && x.Job == strconv.FormatInt(j.ID, 10)) {
 			sel = append(sel, j)
 		}
 	}
@@ -223,7 +245,8 @@ func (x *ciCancelCmd) Run(c *CLI) error {
 }
 
 type ciRerunCmd struct {
-	Failed  bool `help:"Only the failed jobs."`
+	Failed  bool   `help:"Only the failed jobs."`
+	Job     *int64 `help:"Retry only this job ID."`
 	runArgs `embed:""`
 }
 
@@ -232,7 +255,52 @@ func (x *ciRerunCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	if x.Job != nil {
+		if x.Failed {
+			return fmt.Errorf("choose --job or --failed")
+		}
+		nj, err := c.F.RetryJob(c.Ctx, c.User, r, run, *x.Job)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(c.Out, "%s: attempt %d (#%d) %s\n", nj.Name, nj.Attempt, nj.ID, nj.Status)
+		return nil
+	}
 	return c.F.RerunRun(c.Ctx, c.User, r, run, x.Failed)
+}
+
+type ciRetryCmd struct {
+	runArgs `embed:""`
+	Job     string `arg:"" help:"The job to retry (key, name or id)."`
+}
+
+func (x *ciRetryCmd) Run(c *CLI) error {
+	r, run, err := c.run(x.Repo, x.Number)
+	if err != nil {
+		return err
+	}
+	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	var sel []*store.Job
+	for _, j := range jobs {
+		if x.Job == j.Key || x.Job == j.Name || x.Job == strconv.FormatInt(j.ID, 10) {
+			sel = append(sel, j)
+		}
+	}
+	if len(sel) == 0 {
+		return fmt.Errorf("no matching current job")
+	}
+	if len(sel) > 1 {
+		return fmt.Errorf("%q matches %d jobs: pass the job id from ci view", x.Job, len(sel))
+	}
+	nj, err := c.F.RetryJob(c.Ctx, c.User, r, run, sel[0].ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "%s: attempt %d (#%d) %s\n", nj.Name, nj.Attempt, nj.ID, nj.Status)
+	return nil
 }
 
 type ciArtifactCmd struct {

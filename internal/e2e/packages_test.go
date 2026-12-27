@@ -299,7 +299,7 @@ func TestJobTokenPackages(t *testing.T) {
 		t.Fatal(err)
 	}
 	retried, err := f.ClaimJob(ctx, rn.ID, []string{"x"})
-	if err != nil || retried.ID != job || retried.Attempt != attempt+1 {
+	if err != nil || retried.ID == job || retried.Attempt != attempt+1 {
 		t.Fatalf("retried job = %+v, %v", retried, err)
 	}
 	if code := put(job, attempt, "/api/packages/admin/generic/app/2/f"); code != 401 {

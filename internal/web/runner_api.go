@@ -114,7 +114,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 				s.F.CI.JobFinished(r.Context(), j, store.StatusError, -1)
 				return err
 			}
-			s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[2m[frg] job picked up by runner %s at %s\x1b[0m\n", rn.Name, time.Now().Format(time.RFC3339))))
+			s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[2m[frg] job picked up by runner %s (attempt %d) at %s\x1b[0m\n", rn.Name, j.Attempt, time.Now().Format(time.RFC3339))))
 			s.F.CI.Advance(r.Context(), j.RunID)
 			if s.metrics != nil {
 				s.metrics.claims.job.Add(1)
@@ -203,6 +203,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 		"FRG_RUN_NUMBER": strconv.FormatInt(run.Number, 10),
 		"FRG_JOB":        spec.Key,
 		"FRG_JOB_ID":     strconv.FormatInt(j.ID, 10),
+		"FRG_ATTEMPT":    strconv.Itoa(j.Attempt),
 		"FRG_ACTOR":      run.Actor,
 		"FRG_SERVER_URL": s.F.Cfg.HTTP.PublicURL,
 		"FRG_REGISTRY":   s.F.Cfg.RegistryHost(),
@@ -238,7 +239,7 @@ func (s *Server) ownJob(r *http.Request, rn *store.Runner) (*store.Job, error) {
 	if j.RunnerID != rn.ID {
 		return nil, fmt.Errorf("job %d is not assigned to this runner", id)
 	}
-	if j.Status != store.StatusRunning || r.URL.Query().Get("attempt") != strconv.Itoa(j.Attempt) {
+	if j.Archived || j.Status != store.StatusRunning || r.URL.Query().Get("attempt") != strconv.Itoa(j.Attempt) {
 		return j, errJobNotRunning
 	}
 	return j, nil
