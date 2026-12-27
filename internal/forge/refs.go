@@ -74,7 +74,7 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 }
 
 // CreateTag creates tag name at target (default: the default branch); with
-// a message it is an annotated tag.
+// a message it is an annotated tag. Protection applies as for a push.
 func (f *Forge) CreateTag(ctx context.Context, actor *store.User, r *store.Repo, name, target, message string) error {
 	full := "refs/tags/" + name
 	if err := f.newRef(ctx, actor, r, full); err != nil {
@@ -82,6 +82,9 @@ func (f *Forge) CreateTag(ctx context.Context, actor *store.User, r *store.Repo,
 	}
 	sha, err := f.refTarget(ctx, r, target)
 	if err != nil {
+		return err
+	}
+	if err := f.checkTag(ctx, actor, r, name, protect.ZeroSHA, sha); err != nil {
 		return err
 	}
 	if err := f.Git(r).CreateTag(ctx, name, sha, strings.TrimSpace(message), actor.Name); err != nil {

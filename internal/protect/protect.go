@@ -1,17 +1,21 @@
-// Package protect holds branch protection rules and their evaluation. It is
-// shared by the server (merges, branch deletion) and by the pre-receive hook
+// Package protect holds protection rules for branches and tags and their
+// evaluation. It is shared by the server (merges, branches and tags it creates
+// or deletes itself) and by the pre-receive hook
 // that frg installs for repositories with rules (pushes): the hook is the
 // frg binary itself, run by git with the rules in its environment.
 package protect
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/sigverify"
@@ -24,7 +28,21 @@ const (
 	PushNone  = "none"  // nobody: changes go through pull requests
 )
 
-// Rule protects the branches matching Pattern ("main", "release/*").
+// TagPrefix starts the pattern of a rule for tags.
+const TagPrefix = "refs/tags/"
+
+// TagPattern is the Pattern of a rule for the tags matching s ("v*").
+func TagPattern(s string) string {
+	return TagPrefix + strings.TrimPrefix(strings.TrimSpace(s), TagPrefix)
+}
+
+// DefaultRules protect new repositories: versions stay what they were.
+func DefaultRules() []Rule { return []Rule{{Pattern: TagPattern("v*"), Push: PushWrite}} }
+
+// Rule protects the branches matching Pattern ("main", "release/*"), or tags
+// if it starts with TagPrefix ("refs/tags/v*"). For tags, Push is who may
+// create them, AllowForce whether they may be moved to another commit, and
+// what is about merging doesn't apply.
 type Rule struct {
 	Pattern        string   `json:"pattern"`
 	Push           string   `json:"push"`
@@ -40,11 +58,15 @@ type Rule struct {
 // Validate normalises and checks a rule.
 func (r *Rule) Validate() error {
 	r.Pattern = strings.TrimPrefix(strings.TrimSpace(r.Pattern), "refs/heads/")
-	if r.Pattern == "" || strings.ContainsAny(r.Pattern, " \t\n\\") || strings.HasPrefix(r.Pattern, "-") {
-		return fmt.Errorf("invalid branch pattern %q", r.Pattern)
+	kind, name := "branch", r.Pattern
+	if r.IsTag() {
+		kind, name = "tag", r.Name()
 	}
-	if _, err := path.Match(r.Pattern, "x"); err != nil {
-		return fmt.Errorf("invalid branch pattern %q: %v", r.Pattern, err)
+	if name == "" || strings.ContainsAny(name, " \t\n\\") || strings.HasPrefix(name, "-") {
+		return fmt.Errorf("invalid %s pattern %q", kind, name)
+	}
+	if _, err := path.Match(name, "x"); err != nil {
+		return fmt.Errorf("invalid %s pattern %q: %v", kind, name, err)
 	}
 	switch r.Push {
 	case "":
@@ -57,7 +79,27 @@ func (r *Rule) Validate() error {
 		return fmt.Errorf("required approvals must be between 0 and 20")
 	}
 	r.Checks = normalizeChecks(r.Checks)
+	if r.IsTag() {
+		if r.Approvals > 0 || len(r.Checks) > 0 || r.RequireSigned {
+			return fmt.Errorf("required approvals, checks and signed commits are for branches, not for tags")
+		}
+		r.BlockOnChanges = false // on by default, and about merging
+	}
 	return nil
+}
+
+// IsTag reports whether the rule is for tags.
+func (r Rule) IsTag() bool { return strings.HasPrefix(r.Pattern, TagPrefix) }
+
+// Name is the pattern without TagPrefix.
+func (r Rule) Name() string { return strings.TrimPrefix(r.Pattern, TagPrefix) }
+
+// Title names what the rule protects, for people.
+func (r Rule) Title() string {
+	if r.IsTag() {
+		return "tags " + r.Name()
+	}
+	return r.Pattern
 }
 
 func normalizeChecks(in []string) []string {
@@ -76,16 +118,22 @@ func normalizeChecks(in []string) []string {
 }
 
 // Matches reports whether the rule covers branch.
-func (r Rule) Matches(branch string) bool {
-	if r.Pattern == branch {
+func (r Rule) Matches(branch string) bool { return !r.IsTag() && r.matches(branch) }
+
+// matches compares names only: the caller knows whether it is a tag.
+func (r Rule) matches(name string) bool {
+	if r.Name() == name {
 		return true
 	}
-	ok, _ := path.Match(r.Pattern, branch)
+	ok, _ := path.Match(r.Name(), name)
 	return ok
 }
 
 // Summary describes a rule in a few words.
 func (r Rule) Summary() string {
+	if r.IsTag() {
+		return r.tagSummary()
+	}
 	var p []string
 	switch r.Push {
 	case PushNone:
@@ -119,13 +167,41 @@ func (r Rule) Summary() string {
 	return strings.Join(p, " · ")
 }
 
+func (r Rule) tagSummary() string {
+	var p []string
+	switch r.Push {
+	case PushNone:
+		p = append(p, "nobody creates them")
+	case PushAdmin:
+		p = append(p, "admins create them")
+	}
+	if !r.AllowForce {
+		p = append(p, "no moving")
+	}
+	if !r.AllowDelete {
+		p = append(p, "no delete")
+	}
+	if r.AdminBypass {
+		p = append(p, "admins bypass")
+	}
+	if len(p) == 0 {
+		return "no restrictions"
+	}
+	return strings.Join(p, " · ")
+}
+
 // Effective combines all rules matching branch, strictest wins.
-func Effective(rules []Rule, branch string) (Rule, bool) {
+func Effective(rules []Rule, branch string) (Rule, bool) { return effective(rules, branch, false) }
+
+// EffectiveTag is Effective for a tag.
+func EffectiveTag(rules []Rule, tag string) (Rule, bool) { return effective(rules, tag, true) }
+
+func effective(rules []Rule, name string, tag bool) (Rule, bool) {
 	var out Rule
 	found := false
 	strict := map[string]int{PushWrite: 0, PushAdmin: 1, PushNone: 2}
 	for _, r := range rules {
-		if !r.Matches(branch) {
+		if r.IsTag() != tag || !r.matches(name) {
 			continue
 		}
 		if !found {
@@ -160,6 +236,9 @@ type Update struct{ Old, New, Ref string }
 // CheckPush decides whether a direct push may make this change. access is
 // "write" or "admin"; isAncestor reports whether old is an ancestor of new.
 func CheckPush(rules []Rule, access string, u Update, isAncestor func(old, new string) bool) error {
+	if tag, ok := strings.CutPrefix(u.Ref, TagPrefix); ok {
+		return checkTag(rules, access, tag, u)
+	}
 	branch, ok := strings.CutPrefix(u.Ref, "refs/heads/")
 	if !ok {
 		return nil
@@ -192,6 +271,31 @@ func CheckPush(rules []Rule, access string, u Update, isAncestor func(old, new s
 	return nil
 }
 
+func checkTag(rules []Rule, access, tag string, u Update) error {
+	r, ok := EffectiveTag(rules, tag)
+	if !ok || (access == PushAdmin && r.AdminBypass) {
+		return nil
+	}
+	do := "create"
+	switch {
+	case u.New == ZeroSHA:
+		if do = "delete"; !r.AllowDelete {
+			return fmt.Errorf("tag %s is protected and can't be deleted", tag)
+		}
+	case u.Old != ZeroSHA:
+		if do = "move"; !r.AllowForce {
+			return fmt.Errorf("tag %s is protected and can't be moved to another commit", tag)
+		}
+	}
+	switch {
+	case r.Push == PushNone:
+		return fmt.Errorf("tag %s is protected: nobody may %s it", tag, do)
+	case r.Push == PushAdmin && access != PushAdmin:
+		return fmt.Errorf("tag %s is protected: only repository admins may %s it", tag, do)
+	}
+	return nil
+}
+
 // Hook environment, set by the server when it runs git receive-pack.
 const (
 	EnvRules  = "FRG_PROTECT_RULES"
@@ -211,10 +315,10 @@ func HookEnv(rules []Rule, access, hint string) []string {
 }
 
 // HookScript is the pre-receive hook: it runs the frg binary at exe for
-// protected repositories. Others keep a pre-receive hook of their own.
+// protected repositories. A repository's own pre-receive hook runs after it.
 func HookScript(exe string) string {
 	return `#!/bin/sh
-# installed by frg: enforces branch protection
+# installed by frg: enforces protection rules
 if [ -z "${` + EnvRules + `+x}" ]; then
 	own="${GIT_DIR:-.}/hooks/pre-receive"
 	[ -x "$own" ] && exec "$own"
@@ -244,7 +348,7 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 	}
 	var rules []Rule
 	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-		fmt.Fprintf(stderr, "frg: invalid branch protection rules: %v\n", err)
+		fmt.Fprintf(stderr, "frg: invalid protection rules: %v\n", err)
 		return 1
 	}
 	access := os.Getenv(EnvAccess)
@@ -261,32 +365,67 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 		}
 		return kr, krErr
 	}
+	in, err := io.ReadAll(stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "frg: reading the pushed changes: %v\n", err)
+		return 1
+	}
 	var problems []string
-	sc := bufio.NewScanner(stdin)
+	branches := false // whether a pull request would help
+	sc := bufio.NewScanner(bytes.NewReader(in))
 	for sc.Scan() {
 		f := strings.Fields(sc.Text())
 		if len(f) != 3 {
 			continue
 		}
 		u := Update{Old: f[0], New: f[1], Ref: f[2]}
-		if err := CheckPush(rules, access, u, isAncestor); err != nil {
-			problems = append(problems, err.Error())
-			continue
+		err := CheckPush(rules, access, u, isAncestor)
+		if err == nil {
+			err = CheckSigned(rules, access, u, hookGit, loadKeyring)
 		}
-		if err := CheckSigned(rules, access, u, hookGit, loadKeyring); err != nil {
+		if err != nil {
 			problems = append(problems, err.Error())
+			branches = branches || !strings.HasPrefix(u.Ref, TagPrefix)
 		}
 	}
 	if len(problems) == 0 {
-		return 0
+		return ownHook(in, stderr)
 	}
 	fmt.Fprintln(stderr, "")
 	for _, p := range problems {
 		fmt.Fprintf(stderr, "frg: ✗ %s\n", p)
 	}
-	if h := os.Getenv(EnvHint); h != "" {
+	if h := os.Getenv(EnvHint); h != "" && branches {
 		fmt.Fprintf(stderr, "frg:   push to another branch and open a pull request: %s\n", h)
 	}
 	fmt.Fprintln(stderr, "")
+	return 1
+}
+
+// ownHook runs the repository's own pre-receive hook, if it has one.
+func ownHook(stdin []byte, stderr io.Writer) int {
+	dir := os.Getenv("GIT_DIR")
+	if dir == "" {
+		dir = "."
+	}
+	own, err := filepath.Abs(filepath.Join(dir, "hooks", "pre-receive"))
+	if err != nil {
+		fmt.Fprintf(stderr, "frg: %v\n", err)
+		return 1
+	}
+	if fi, err := os.Stat(own); err != nil || fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
+		return 0
+	}
+	c := exec.Command(own)
+	c.Stdin, c.Stdout, c.Stderr = bytes.NewReader(stdin), stderr, stderr
+	err = c.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0
+	case errors.As(err, &exit) && exit.ExitCode() > 0:
+		return exit.ExitCode()
+	}
+	fmt.Fprintf(stderr, "frg: the repository's own pre-receive hook: %v\n", err)
 	return 1
 }

@@ -205,8 +205,16 @@
 {{if .Pull}}<label class="check"><input type="checkbox" name="ci" value="1"{{if .RunCI}} checked{{end}}> Run pipelines for mirrored commits</label>{{end}}
 {{end}}
 
-{{/* a branch protection rule: Rule, To, Old */}}
-{{define "rule"}}{{$r := .Rule}}
+{{/* a protection rule: Rule, To, Old */}}
+{{define "rule"}}{{$r := .Rule}}{{if $r.IsTag}}
+<form method="post" action="{{.To}}" class="form card pad"><input type="hidden" name="do" value="set"><input type="hidden" name="tags" value="1"><input type="hidden" name="id" value="{{.Old}}">
+  <label>Tags<input name="pattern" value="{{$r.Name}}" required placeholder="v*" autocomplete="off" spellcheck="false"></label>
+  <label>Who may create them<select name="push"><option value="write"{{if eq $r.Push "write"}} selected{{end}}>Everyone with write access</option><option value="admin"{{if eq $r.Push "admin"}} selected{{end}}>Admins only</option><option value="none"{{if eq $r.Push "none"}} selected{{end}}>Nobody</option></select></label>
+  <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow moving them to another commit</label>
+  <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting them</label>
+  <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>
+  <div class="acts"><button class="btn primary">{{if .Old}}Save{{else}}Protect tags{{end}}</button></div></form>
+{{else}}
 <form method="post" action="{{.To}}" class="form card pad"><input type="hidden" name="do" value="set"><input type="hidden" name="id" value="{{.Old}}">
   <label>Branch<input name="pattern" value="{{$r.Pattern}}" required placeholder="main or release/*" autocomplete="off" spellcheck="false"></label>
   <label>Who may push to it directly<select name="push"><option value="write"{{if eq $r.Push "write"}} selected{{end}}>Everyone with write access</option><option value="admin"{{if eq $r.Push "admin"}} selected{{end}}>Admins only</option><option value="none"{{if eq $r.Push "none"}} selected{{end}}>Nobody: changes need a pull request</option></select></label>
@@ -218,7 +226,7 @@
   <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting the branch</label>
   <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>
   <div class="acts"><button class="btn primary">{{if .Old}}Save{{else}}Protect branch{{end}}</button></div></form>
-{{end}}
+{{end}}{{end}}
 
 {{define "events"}}
 {{if .}}<ul class="list">{{range .}}<li class="row"><span class="grow">{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>

@@ -78,7 +78,7 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     generates a deploy key, returned as deploy_key). interval: 10m … 30d; push mirrors
     default to 0 = only after pushes. Mirrors copy refs/heads and refs/tags exactly.
 
-## Branch protection
+## Protection of branches and tags
     GET    .../protections                      rules (readers)
     PUT    .../protections/{pattern}            {push: write|admin|none, required_approvals,
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
@@ -88,6 +88,10 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
 
     {pattern} is a branch name or glob (main, release/*). Pushes over SSH and HTTP,
     pull request merges and branch deletion all follow the rules.
+
+    For tags, {pattern} starts with refs/tags/ (refs/tags/v*). Only push (who may create
+    them), allow_force_push (moving them), allow_delete and admins_bypass apply. New
+    repositories start with a rule for refs/tags/v*.
 
 ## Issues
     GET    .../issues?state=open|closed|all&q=&page=&limit=

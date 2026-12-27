@@ -194,6 +194,7 @@ func TestBranchProtection(t *testing.T) {
 	// --- removing the rules makes the repository hook-free again
 	f.RemoveProtection(ctx, e.admin, r, "main")
 	f.RemoveProtection(ctx, e.admin, r, "release/*")
+	f.RemoveProtection(ctx, e.admin, r, "refs/tags/v*") // every new repository has it
 	if cfg, env, err := f.PushHook(ctx, e.admin, r); cfg != nil || env != nil || err != nil {
 		t.Errorf("hook without rules: %v %v %v", cfg, env, err)
 	}

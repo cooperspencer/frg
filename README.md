@@ -26,7 +26,7 @@ and secrets — without a browser.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
-- **Branch protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits.
+- **Branch and tag protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits; released versions can't be replaced.
 - **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
 - **Web UI, if you want one** — everything the terminal does, in the browser, in the same themes. Off by default; the TUI can be switched off too.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
@@ -128,7 +128,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos, `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets, `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets, `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -177,7 +177,7 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   users where to connect; the sign-in page doesn't.
 - Everything else the TUI and the SSH commands do is there too: branches, tags, releases, revert and
   cherry-pick, wiki editing with history, board columns, packages, pull request revisions and stacks;
-  *Settings* of a repository (people, protected branches, secrets, mirrors); *Settings* in the account
+  *Settings* of a repository (people, protection, secrets, mirrors); *Settings* in the account
   menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
   *Administration* (users, runners, package cleanup).
 - Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
@@ -444,6 +444,21 @@ remote: frg:   push to another branch and open a pull request: ssh host pr creat
 
 Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
 still missing. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
+
+A `pre-receive` hook of your own in the repository's `hooks` directory runs after these checks.
+
+**Tags.** New repositories protect `v*`: everyone with write access can create such a tag, but nobody can move or
+delete it, by git or in frg. Repository admins change that in **Settings** (`t` for more tag rules, `enter` to edit,
+`d` to remove; to fix a wrong tag, allow deletion for a moment), or with `ssh host protect`:
+
+```sh
+ssh host protect set --tag --push admin acme/api 'v*'   # only admins create versions
+ssh host protect set --tag --allow-delete acme/api 'v*' # versions can be deleted, but not moved
+ssh host protect rm --tag acme/api 'v*'
+```
+
+As for branches, `*` doesn't match a `/`: `v*` covers `v1.2`, but not `api/v1.2`. Repositories from before this
+version have no rule for tags until you add one. Pull mirrors copy tags from their source regardless.
 
 ### Commit signature verification (GPG & SSH)
 
@@ -876,9 +891,10 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Security notes
 
-- The data directory must support executable Git hooks. If the branch protection hook is
+- The data directory must support executable Git hooks. If the protection hook is
   unavailable, `/healthz` returns HTTP 503 and pushes to repositories with protection rules
-  are refused. Restore hook execution and restart the server.
+  are refused, which includes new ones with their rule for `v*` tags. Restore hook execution and restart the server.
+  Repositories created while hooks don't work start without that rule.
 - If repository cleanup fails, inspect the leftover repository and wiki directories under
   `data/repos` before reusing the name. Creation, forks and renames refuse existing paths.
 
