@@ -1,0 +1,222 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	sqlite "modernc.org/sqlite"
+)
+
+// recorder is the SQLite driver, but it remembers the statements it runs.
+type recorder struct {
+	driver.Driver
+	mu      sync.Mutex
+	queries []string
+}
+
+type recordingConn struct {
+	driver.Conn
+	r *recorder
+}
+
+func (r *recorder) Open(name string) (driver.Conn, error) {
+	c, err := r.Driver.Open(name)
+	return recordingConn{c, r}, err
+}
+
+func (r *recorder) add(q string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = append(r.queries, q)
+}
+
+func (r *recorder) take() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	q := r.queries
+	r.queries = nil
+	return q
+}
+
+func (c recordingConn) QueryContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	c.r.add(q)
+	return c.Conn.(driver.QueryerContext).QueryContext(ctx, q, args)
+}
+
+func (c recordingConn) ExecContext(ctx context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	c.r.add(q)
+	return c.Conn.(driver.ExecerContext).ExecContext(ctx, q, args)
+}
+
+func (c recordingConn) BeginTx(ctx context.Context, o driver.TxOptions) (driver.Tx, error) {
+	return c.Conn.(driver.ConnBeginTx).BeginTx(ctx, o)
+}
+
+var statement = &recorder{Driver: &sqlite.Driver{}}
+
+func init() { sql.Register("sqlite-recorder", statement) }
+
+// recordingStore is an empty store that remembers its statements.
+func recordingStore(t *testing.T) *Store {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "frg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	db, err := sql.Open("sqlite-recorder", "file:"+path+"?_pragma=foreign_keys(1)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	t.Cleanup(func() { db.Close() })
+	return &Store{db: db}
+}
+
+var wholeTable = regexp.MustCompile(`^SCAN (\w+)`)
+
+// TestNoTableScans: what frg looks up all the time doesn't get slower with
+// everything else that is in the database.
+func TestNoTableScans(t *testing.T) {
+	s := recordingStore(t)
+	ctx := context.Background()
+	lookups := map[string]func(){
+		"new event":            func() { s.RecordEvent(ctx, 1, 1, "push", "x") },
+		"events":               func() { s.RepoEvents(ctx, 1, 10) },
+		"feed":                 func() { s.FeedIn(ctx, []*Repo{{ID: 1}}, 10) }, // finding a user's repositories reads them all
+		"notifications":        func() { s.Notifications(ctx, 1, 10) },
+		"issue":                func() { s.IssueByNumber(ctx, 1, 1) },
+		"issues":               func() { s.ListIssues(ctx, 1, IssueFilter{State: "open"}) },
+		"comments":             func() { s.Comments(ctx, 1) },
+		"PRs of a head branch": func() { s.OpenPRsForHead(ctx, 1, "x") },
+		"PRs of a base branch": func() { s.OpenPRsForBase(ctx, 1, "x") },
+		"PR revisions":         func() { s.PRRevisions(ctx, 1) },
+		"runs":                 func() { s.Runs(ctx, 1, 10) },
+		"runs of a commit":     func() { s.RunsForSHA(ctx, 1, "x") },
+		"run of a change":      func() { s.RunByChange(ctx, 1, 1, "push", 0, "x") },
+		"active runs":          func() { s.ActiveRunIDs(ctx) },
+		"queued jobs":          func() { s.QueuedJobs(ctx, 10, func(*QueuedJob) bool { return true }) },
+		"stale jobs":           func() { s.StaleJobs(ctx, time.Minute) },
+		"jobs":                 func() { s.Jobs(ctx, 1) },
+		"artifacts":            func() { s.RunArtifacts(ctx, 1) },
+		"deleting artifacts":   func() { s.DeleteJobArtifacts(ctx, 1) },
+		"rerun":                func() { s.ResetJobsForRetry(ctx, 1, true) },
+		"mirrors":              func() { s.RepoMirrors(ctx, 1) },
+		"scheduling mirrors":   func() { s.ScheduleMirrors(ctx, 1, "push", time.Now()) },
+		"due mirrors":          func() { s.DueMirrors(ctx, time.Now()) },
+		"organizations":        func() { s.UserOrgs(ctx, 1) },
+		"SSH keys":             func() { s.SSHKeys(ctx, 1) },
+		"signing in by key":    func() { s.UserAndKeyByFingerprint(ctx, "x") },
+		"tokens":               func() { s.AccessTokens(ctx, 1) },
+		"signing in by token":  func() { s.UserByToken(ctx, "x") },
+	}
+	// a repository to have an event in, or that stops half way
+	if _, err := s.db.Exec(`INSERT INTO users(id,name,created_at) VALUES (1,'u',0); INSERT INTO repos(id,owner_id,name,created_at,updated_at) VALUES (1,1,'r',0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	statement.take()
+	for name, lookup := range lookups {
+		lookup()
+		qs := statement.take()
+		if len(qs) == 0 {
+			t.Errorf("%s: no statement", name)
+		}
+		for _, q := range qs {
+			for _, step := range plan(t, s, q) {
+				if wholeTable.MatchString(step) && !strings.Contains(step, "CONSTANT ROW") {
+					t.Errorf("%s: %s in\n%s", name, step, q)
+				}
+			}
+		}
+	}
+}
+
+func plan(t *testing.T, s *Store, q string) []string {
+	t.Helper()
+	rows, err := s.db.Query("EXPLAIN QUERY PLAN "+q, make([]any, strings.Count(q, "?"))...)
+	if err != nil {
+		t.Fatalf("%v in\n%s", err, q)
+	}
+	defer rows.Close()
+	defer statement.take()
+	var steps []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		steps = append(steps, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+// TestDeletingIsIndexed: with a repository, thousands of these are deleted. For
+// each, SQLite looks for rows that refer to it, which mustn't mean reading a
+// whole table. Query plans don't show that.
+func TestDeletingIsIndexed(t *testing.T) {
+	s := recordingStore(t)
+	many := []string{"events", "issues", "pipeline_runs", "jobs"}
+	list := func(q string, n int) [][]string {
+		t.Helper()
+		rows, err := s.db.Query(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var out [][]string
+		for rows.Next() {
+			vals, ptrs := make([]sql.NullString, n), make([]any, n)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			row := make([]string, n)
+			for i, v := range vals {
+				row[i] = v.String
+			}
+			out = append(out, row)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	// the first column of each key and index that covers all rows
+	leading := map[string]bool{}
+	for _, r := range list(`SELECT m.name, i.name FROM sqlite_master m, pragma_table_info(m.name) i WHERE m.type='table' AND i.pk=1`, 2) {
+		leading[r[0]+"."+r[1]] = true
+	}
+	for _, r := range list(`SELECT m.name, c.name FROM sqlite_master m, pragma_index_list(m.name) i, pragma_index_info(i.name) c
+		WHERE m.type='table' AND i.partial=0 AND c.seqno=0`, 2) {
+		leading[r[0]+"."+r[1]] = true
+	}
+	checked := 0
+	for _, r := range list(`SELECT m.name, f."from", f."table" FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type='table'`, 3) {
+		table, column, parent := r[0], r[1], r[2]
+		if !slices.Contains(many, parent) || table == "ref_changes" { // that one is almost always empty
+			continue
+		}
+		checked++
+		if !leading[table+"."+column] {
+			t.Errorf("%s has no index on %s, which refers to %s", table, column, parent)
+		}
+	}
+	if checked < 5 {
+		t.Errorf("only %d references found", checked)
+	}
+}

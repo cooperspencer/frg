@@ -667,4 +667,21 @@ CREATE UNIQUE INDEX pipeline_runs_change ON pipeline_runs(change_id, repo_id, tr
 ALTER TABLE events ADD COLUMN change_id INTEGER;
 CREATE UNIQUE INDEX events_change ON events(change_id, repo_id, kind, summary) WHERE change_id IS NOT NULL;
 `,
+
+	// 26: indexes for lookups that read whole tables, among them the watchers
+	// of a repository at every event, and what is deleted along with an event,
+	// an issue or a job.
+	`
+CREATE INDEX watches_repo ON watches(repo_id);
+CREATE INDEX notifications_event ON notifications(event_id);
+CREATE INDEX comments_issue ON comments(issue_id);
+CREATE INDEX pull_requests_head ON pull_requests(head_repo_id, head_branch);
+CREATE INDEX pipeline_runs_sha ON pipeline_runs(repo_id, sha);
+CREATE INDEX pipeline_runs_active ON pipeline_runs(status) WHERE status IN ('pending','running');
+CREATE INDEX artifacts_job ON artifacts(job_id);
+CREATE INDEX mirrors_repo ON mirrors(repo_id);
+CREATE INDEX org_members_user ON org_members(user_id);
+CREATE INDEX ssh_keys_user ON ssh_keys(user_id);
+CREATE INDEX access_tokens_user ON access_tokens(user_id);
+`,
 }
