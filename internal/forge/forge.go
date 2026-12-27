@@ -50,6 +50,7 @@ type Forge struct {
 	uploadMu     sync.Mutex             // guards uploadLocks
 	uploadLocks  map[string]*uploadLock // per-upload UUID serialization
 	sched        scheduleCache          // scheduled pipelines
+	forking      map[int64]int          // active fork clones by source repo ID, guarded by renameMu
 	renameMu     sync.Mutex             // serialize repository path creation, deletion and renames
 	lfsMu        sync.Mutex             // LFS uploads vs. LFS garbage collection
 	mirrors      mirrorRunner           // mirror sync scheduling
@@ -194,6 +195,9 @@ func (f *Forge) RenameUser(ctx context.Context, actor, u *store.User, name strin
 	}
 	f.renameMu.Lock()
 	defer f.renameMu.Unlock()
+	if err := f.checkForks(ctx, u.ID); err != nil {
+		return err
+	}
 	oldDir := f.Cfg.Path("repos", strings.ToLower(u.Name))
 	newDir := f.Cfg.Path("repos", strings.ToLower(name))
 	moveDir := oldDir != newDir // a change of case only keeps the directory
@@ -334,6 +338,9 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	}
 	f.renameMu.Lock()
 	defer f.renameMu.Unlock()
+	if err := f.checkForks(ctx, target.ID); err != nil {
+		return err
+	}
 	repos, err := f.Store.VisibleRepos(ctx, actor)
 	if err != nil {
 		return err
@@ -594,48 +601,173 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 	return r, nil
 }
 
+var errForkInProgress = errors.New("a repository is being forked, try again when the clone finishes")
+
+// checkForks prevents moving or removing an owner's directory while one of
+// their repositories is being cloned for a fork. Caller holds renameMu.
+func (f *Forge) checkForks(ctx context.Context, ownerID int64) error {
+	for id := range f.forking {
+		r, err := f.Store.RepoByID(ctx, id)
+		if err != nil {
+			return err
+		}
+		if r.OwnerID == ownerID {
+			return errForkInProgress
+		}
+	}
+	return nil
+}
+
+// unmarkForking releases a fork clone hold on srcID. Caller holds renameMu.
+func (f *Forge) unmarkForking(srcID int64) {
+	if f.forking[srcID]--; f.forking[srcID] <= 0 {
+		delete(f.forking, srcID)
+	}
+}
+
 func (f *Forge) Fork(ctx context.Context, actor *store.User, src *store.Repo, ownerName string) (*store.Repo, error) {
-	if actor == nil || f.AccessLevel(ctx, actor, src) < store.AccessRead {
+	if actor == nil {
 		return nil, ErrForbidden
 	}
 	if ownerName == "" {
 		ownerName = actor.Name
 	}
+
+	// Authorize before cloning and again before publishing. Hold only a per-source
+	// counter while cloning outside renameMu so unrelated repos aren't blocked.
+	check := func() (*store.Repo, *store.User, error) {
+		current, err := f.Store.RepoByID(ctx, src.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if f.AccessLevel(ctx, actor, current) < store.AccessRead {
+			return nil, nil, ErrForbidden
+		}
+		owner, err := f.Store.UserByName(ctx, ownerName)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !f.Store.CanCreateIn(ctx, actor, owner) {
+			return nil, nil, ErrForbidden
+		}
+		if err := f.unusedRepoPaths(owner.Name, current.Name); err != nil {
+			return nil, nil, err
+		}
+		return current, owner, nil
+	}
+
+	f.renameMu.Lock()
+	current, owner, err := check()
+	if err != nil {
+		f.renameMu.Unlock()
+		return nil, err
+	}
+	if f.forking == nil {
+		f.forking = map[int64]int{}
+	}
+	srcID := current.ID
+	srcPath := f.RepoPath(current)
+	f.forking[srcID]++
+	f.renameMu.Unlock()
+
+	released := false
+	defer func() {
+		if !released {
+			f.renameMu.Lock()
+			f.unmarkForking(srcID)
+			f.renameMu.Unlock()
+		}
+	}()
+
+	dir, cloneErr := f.cloneForFork(ctx, srcPath)
+	if dir != "" {
+		defer os.RemoveAll(dir) // empty once the fork is moved into place
+	}
+
 	f.renameMu.Lock()
 	defer f.renameMu.Unlock()
-	owner, err := f.Store.UserByName(ctx, ownerName)
+	f.unmarkForking(srcID)
+	released = true
+	if cloneErr != nil {
+		return nil, cloneErr
+	}
+	current, currentOwner, err := check()
 	if err != nil {
 		return nil, err
 	}
-	if !f.Store.CanCreateIn(ctx, actor, owner) {
+	if currentOwner.ID != owner.ID {
 		return nil, ErrForbidden
 	}
-	if err := f.unusedRepoPaths(owner.Name, src.Name); err != nil {
+	dst := f.RepoPath(&store.Repo{Owner: currentOwner.Name, Name: current.Name})
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return nil, err
 	}
-	r, err := f.Store.CreateRepo(ctx, owner.ID, src.Name, src.Description, src.Private, src.ID, src.DefaultBranch)
+	r, err := f.Store.CreateRepo(ctx, currentOwner.ID, current.Name, current.Description, current.Private, current.ID, current.DefaultBranch)
 	if err != nil {
 		return nil, err
 	}
 	if err := f.protectNew(ctx, r); err != nil {
-		f.Store.DeleteRepo(ctx, r.ID)
+		f.Store.DeleteRepo(context.WithoutCancel(ctx), r.ID)
 		return nil, err
 	}
-	if _, err := gitx.Clone(ctx, f.RepoPath(src), f.RepoPath(r)); err != nil {
-		f.Store.DeleteRepo(ctx, r.ID)
+	if err := os.Rename(filepath.Join(dir, "repo.git"), dst); err != nil {
+		f.Store.DeleteRepo(context.WithoutCancel(ctx), r.ID)
 		return nil, err
 	}
-	// the fork serves the parent's LFS objects (its history points at them)
-	if _, err := f.Store.CopyLFSLinks(ctx, src.ID, r.ID, nil); err != nil {
+	// Forks do not run schedules (they would duplicate their parent's).
+	if err := f.Store.SetRepoSchedules(ctx, store.RepoSchedules{RepoID: r.ID}); err != nil {
+		f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("pipeline schedules")
+	}
+	// The fork serves the parent's LFS objects (its history points at them).
+	if _, err := f.Store.CopyLFSLinks(ctx, current.ID, r.ID, nil); err != nil {
 		f.Log.Warn().Err(err).Str("repo", r.FullName()).Msg("fork: copying LFS objects")
 	}
-	if src.LFS {
+	if current.LFS {
 		r.LFS = true
 		f.Store.UpdateRepo(ctx, r)
 	}
 	f.Store.Watch(ctx, actor.ID, r.ID, true)
-	f.Store.RecordEvent(ctx, src.ID, actor.ID, "fork", fmt.Sprintf("%s forked %s to %s", actor.Name, src.FullName(), r.FullName()))
+	f.Store.RecordEvent(ctx, current.ID, actor.ID, "fork", fmt.Sprintf("%s forked %s to %s", actor.Name, current.FullName(), r.FullName()))
 	return r, nil
+}
+
+// forkDir stages fork clones on the same filesystem as repositories so moving
+// a completed clone into place is an atomic rename.
+func (f *Forge) forkDir() string { return f.Cfg.Path("repos", ".forks") }
+
+// cloneForFork clones srcPath into a fresh staging directory under forkDir.
+func (f *Forge) cloneForFork(ctx context.Context, srcPath string) (dir string, err error) {
+	if err := os.MkdirAll(f.forkDir(), 0o700); err != nil {
+		return "", err
+	}
+	if dir, err = os.MkdirTemp(f.forkDir(), "fork-"); err != nil {
+		return "", err
+	}
+	if _, err := gitx.Clone(ctx, srcPath, filepath.Join(dir, "repo.git")); err != nil {
+		os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
+}
+
+// forkCloneAge is how old a staging directory in forkDir must be before
+// ExpireLoop treats it as abandoned by a stopped server.
+const forkCloneAge = 24 * time.Hour
+
+// removeForkClones deletes staging directories left behind by interrupted forks.
+func (f *Forge) removeForkClones() error {
+	es, err := os.ReadDir(f.forkDir())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var errs []error
+	for _, e := range es {
+		if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < forkCloneAge {
+			continue // may still be cloning
+		}
+		errs = append(errs, os.RemoveAll(filepath.Join(f.forkDir(), e.Name())))
+	}
+	return errors.Join(append(errs, err)...)
 }
 
 func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
@@ -644,6 +776,9 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 	}
 	f.renameMu.Lock()
 	defer f.renameMu.Unlock()
+	if f.forking[r.ID] != 0 {
+		return errForkInProgress
+	}
 	current, err := f.Store.RepoByID(ctx, r.ID)
 	if err != nil {
 		return err
@@ -677,6 +812,9 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 	}
 	f.renameMu.Lock()
 	defer f.renameMu.Unlock()
+	if f.forking[r.ID] != 0 {
+		return errForkInProgress
+	}
 	oldName := r.Name
 	old, oldWiki := f.RepoPath(r), f.WikiPath(r)
 	dst := *r
