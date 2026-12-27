@@ -73,7 +73,7 @@ type runnerCmd struct {
 	Executor     string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
 	Docker       string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
 	Registry     string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires ci.runner_repos and gives jobs root on this host."`
+	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
 	Network      string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
 	Memory       string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
 	CPUs         string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`

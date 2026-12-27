@@ -132,7 +132,7 @@ func TestProtectedSecrets(t *testing.T) {
 	if _, err := f.OpenPR(ctx, bob, r, "main", r, "evil", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	next("a pull request", "pull requests don't get them")
+	next("a pull request", "pull requests never count as protected")
 	manual(bob, sha)
 	next("a manual run on a commit", "the run isn't on a branch or tag")
 	e.pushAs(t, work, "bob", bobTok, "admin/app", "evil:refs/tags/refs/heads/release/1")

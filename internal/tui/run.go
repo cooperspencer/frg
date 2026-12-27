@@ -20,7 +20,9 @@ type RunPage struct {
 	run  *store.Run
 	jobs *List
 	all  []*store.Job // for the stage graph
-	log  viewport.Model
+	// waiting: what queued jobs wait for, by ID
+	waiting map[int64]string
+	log     viewport.Model
 
 	jobID    int64
 	logBuf   strings.Builder
@@ -83,7 +85,7 @@ func (p *RunPage) loadJobs() {
 		}
 	}
 	jobs, _ := f.Store.Jobs(c, p.run.ID)
-	p.all = nil
+	p.all, p.waiting = nil, f.WaitingFor(c, p.repo, p.run, jobs)
 	var rows []Row
 	for _, j := range jobs {
 		p.all = append(p.all, j)
@@ -158,10 +160,7 @@ func (p *RunPage) renderLog() {
 		switch {
 		case j == nil:
 		case j.Status == store.StatusQueued:
-			raw = p.ctx.St.Faint.Render("Waiting for a runner to pick up this job…")
-			if j.Labels != nil {
-				raw += p.ctx.St.Faint.Render(" (requires labels: " + strings.Join(j.Labels, ", ") + ")")
-			}
+			raw = p.ctx.St.Faint.Render(SanitizeText(p.waiting[j.ID]))
 		case j.Status == store.StatusBlocked:
 			raw = p.ctx.St.Faint.Render("Waiting for: " + strings.Join(j.Needs, ", "))
 		case j.Status == store.StatusSkipped:

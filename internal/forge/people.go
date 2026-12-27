@@ -72,16 +72,32 @@ func canAddKeys(actor, u *store.User) error {
 	return nil
 }
 
-// CreateRunner registers a runner and returns its token (site admins).
-func (f *Forge) CreateRunner(ctx context.Context, actor *store.User, name string, labels []string) (string, error) {
+// CreateRunner registers a runner and returns its token (site admins). The
+// runner can't connect before it has its access.
+func (f *Forge) CreateRunner(ctx context.Context, actor *store.User, name string, labels []string, access RunnerAccess) (string, error) {
 	if err := requireAdmin(actor); err != nil {
+		return "", err
+	}
+	all, ids, err := f.runnerRepoIDs(ctx, access.Repos)
+	if err != nil {
 		return "", err
 	}
 	tok, err := f.Store.CreateRunner(ctx, name, labels)
 	if err != nil {
 		return "", err
 	}
-	f.audit(actor).Str("runner", name).Strs("labels", labels).Msg("runner created")
+	r, err := f.Store.RunnerByToken(ctx, tok)
+	if err != nil {
+		return "", err
+	}
+	if err = f.Store.SetRunnerRepos(ctx, r.ID, all, ids); err == nil {
+		err = f.Store.SetRunnerProtected(ctx, r.ID, access.Protected)
+	}
+	if err != nil {
+		f.Store.DeleteRunner(ctx, r.ID)
+		return "", err
+	}
+	f.audit(actor).Str("runner", name).Strs("labels", labels).Strs("repos", access.Repos).Bool("protected", access.Protected).Msg("runner created")
 	return tok, nil
 }
 

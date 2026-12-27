@@ -65,11 +65,6 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	if req.Protocol != ci.RunnerProtocol {
 		return errors.New("incompatible runner protocol; upgrade server and runner together")
 	}
-	labels := req.Labels
-	if labels == nil {
-		labels = rn.Reported
-	}
-	labels = store.MergeLabels(labels, rn.Extra) // plus the ones an admin gave it
 	s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
 	// A disabled runner waits like an idle one: the store gives it no jobs, and
 	// answering at once would make it ask again without a pause.
@@ -84,7 +79,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	poll := time.NewTicker(3 * time.Second)
 	defer poll.Stop()
 	for {
-		j, err := s.F.CI.Claim(r.Context(), rn.ID, labels, s.F.Cfg.CI.RunnerRepos[rn.Name])
+		j, err := s.F.ClaimJob(r.Context(), rn.ID, req.Labels)
 		if err == nil {
 			p, err := s.payload(r.Context(), j)
 			if err != nil {

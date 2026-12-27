@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -158,10 +159,16 @@ type Runner struct {
 	// OS, architecture and its --labels); Extra are set on the server by an
 	// admin (runner create, runner labels) and survive reconnects.
 	Reported, Extra []string
-	Enabled         bool
-	LastSeen        time.Time
-	Version         string
-	CreatedAt       time.Time
+	// Repos are the repositories the runner serves (owner/name): nil if that
+	// isn't set, "*" for all of them. Empty means none: the ones listed were
+	// deleted. ci.runner_repos can restrict it further.
+	Repos []string
+	// Protected: only jobs on protected branches and tags.
+	Protected bool
+	Enabled   bool
+	LastSeen  time.Time
+	Version   string
+	CreatedAt time.Time
 }
 
 func (r *Runner) Online() bool { return time.Since(r.LastSeen) < 30*time.Second }
@@ -201,17 +208,25 @@ func ParseLabels(s string) ([]string, error) {
 	return CleanLabels(strings.Split(s, ","))
 }
 
-const runnerCols = `id, name, labels, extra_labels, enabled, last_seen, version, created_at`
+const runnerCols = `id, name, labels, extra_labels, enabled, last_seen, version, created_at, protected, repo_access,
+	(SELECT COALESCE(group_concat(u.name || '/' || r.name), '') FROM runner_repos x JOIN repos r ON r.id=x.repo_id JOIN users u ON u.id=r.owner_id WHERE x.runner_id=runners.id)`
 
 func scanRunner(sc interface{ Scan(...any) error }) (*Runner, error) {
 	var r Runner
-	var labels, extra string
+	var labels, extra, access, repos string
 	var ls, c int64
-	if err := sc.Scan(&r.ID, &r.Name, &labels, &extra, &r.Enabled, &ls, &r.Version, &c); err != nil {
+	if err := sc.Scan(&r.ID, &r.Name, &labels, &extra, &r.Enabled, &ls, &r.Version, &c, &r.Protected, &access, &repos); err != nil {
 		return nil, notFound(err)
 	}
 	r.Reported, r.Extra = splitList(labels), splitList(extra)
 	r.Labels = MergeLabels(r.Reported, r.Extra)
+	switch access {
+	case "all":
+		r.Repos = []string{"*"}
+	case "listed":
+		r.Repos = append([]string{}, splitList(repos)...)
+		slices.Sort(r.Repos)
+	}
 	r.LastSeen, r.CreatedAt = time.Unix(ls, 0), time.Unix(c, 0)
 	return &r, nil
 }
@@ -297,6 +312,51 @@ func (s *Store) SetRunnerLabels(ctx context.Context, id int64, labels []string) 
 func (s *Store) SetRunnerEnabled(ctx context.Context, id int64, on bool) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE runners SET enabled=? WHERE id=?`, b2i(on), id)
 	return err
+}
+
+// SetRunnerRepos sets which repositories a runner serves: all of them, the
+// ones with these IDs, or, with neither, whatever applies when nothing is set.
+func (s *Store) SetRunnerRepos(ctx context.Context, id int64, all bool, repoIDs []int64) error {
+	access := ""
+	switch {
+	case all:
+		access, repoIDs = "all", nil
+	case len(repoIDs) > 0:
+		access = "listed"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE runners SET repo_access=? WHERE id=?`, access, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM runner_repos WHERE runner_id=?`, id); err != nil {
+		return err
+	}
+	for _, r := range repoIDs {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO runner_repos(runner_id,repo_id) VALUES (?,?)`, id, r); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetRunnerProtected limits a runner to protected branches and tags.
+func (s *Store) SetRunnerProtected(ctx context.Context, id int64, on bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runners SET protected=? WHERE id=?`, on, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteRunner(ctx context.Context, id int64) error {
@@ -605,71 +665,55 @@ func (s *Store) JobByID(ctx context.Context, id int64) (*Job, error) {
 	return scanJob(s.db.QueryRowContext(ctx, jobSelect+` WHERE j.id=?`, id))
 }
 
-// ClaimJob atomically assigns the oldest queued job whose label requirements
-// are a subset of the runner's labels.
-func (s *Store) ClaimJob(ctx context.Context, runnerID int64, runnerLabels []string) (*Job, error) {
-	return s.ClaimJobForRepos(ctx, runnerID, runnerLabels, nil)
+// QueuedJob is what decides which runner may take a job.
+type QueuedJob struct {
+	ID, RunID, RepoID int64
+	Repo              string // owner/name
+	Labels            []string
+	Protected         bool // the run started on a protected branch or tag
+	PRNumber          int64
 }
 
-// ClaimJobForRepos applies the server's runner policy before assigning work.
-// A nil list leaves ordinary container runners unrestricted; "*" in a list
-// allows every repository.
-func (s *Store) ClaimJobForRepos(ctx context.Context, runnerID int64, runnerLabels, repos []string) (*Job, error) {
-	have := map[string]bool{}
-	for _, l := range runnerLabels {
-		have[l] = true
+// QueuedJobs lists the queued jobs that match, oldest first, up to limit (0 =
+// all). match must not use the database.
+func (s *Store) QueuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool) ([]QueuedJob, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
+		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
+		WHERE j.status='queued' ORDER BY j.id`)
+	if err != nil {
+		return nil, err
 	}
-	if (have["docker-socket"] || have["shell"]) && len(repos) == 0 {
-		return nil, errors.New("shell and docker-socket runners require a ci.runner_repos allowlist")
+	defer rows.Close()
+	var out []QueuedJob
+	for rows.Next() {
+		var q QueuedJob
+		var labels string
+		if err := rows.Scan(&q.ID, &q.RunID, &q.RepoID, &q.Repo, &labels, &q.Protected, &q.PRNumber); err != nil {
+			return nil, err
+		}
+		q.Labels = splitList(labels)
+		if !match(&q) {
+			continue
+		}
+		if out = append(out, q); len(out) == limit {
+			break
+		}
 	}
-	allowed := map[string]bool{}
-	for _, repo := range repos {
-		allowed[strings.ToLower(repo)] = true
-	}
+	return out, rows.Err()
+}
+
+// AssignJob gives a queued job to an enabled runner. It returns ErrNotFound if
+// the job isn't queued any more or the runner is disabled. Whether the runner
+// may have the job is the caller's decision (forge.ClaimJob).
+func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT j.id,j.labels,u.name || '/' || r.name
- FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
- WHERE j.status='queued' ORDER BY j.id`)
-	if err != nil {
-		return nil, err
-	}
-	var pick int64
-	for rows.Next() && pick == 0 {
-		var id int64
-		var labels, repo string
-		if err := rows.Scan(&id, &labels, &repo); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if repos != nil && !allowed["*"] && !allowed[strings.ToLower(repo)] {
-			continue
-		}
-		ok := true
-		for _, l := range splitList(labels) {
-			if !have[l] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			pick = id
-		}
-	}
-	rerr := rows.Err()
-	rows.Close()
-	if rerr != nil {
-		return nil, rerr
-	}
-	if pick == 0 {
-		return nil, ErrNotFound
-	}
 	t := now()
 	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND status='queued'
- AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1)`, runnerID, t, t, pick, runnerID)
+ AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1)`, runnerID, t, t, jobID, runnerID)
 	if err != nil {
 		return nil, err
 	}
@@ -679,13 +723,13 @@ func (s *Store) ClaimJobForRepos(ctx context.Context, runnerID int64, runnerLabe
 		return nil, ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='running', started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END
-		WHERE id=(SELECT run_id FROM jobs WHERE id=?) AND status IN ('pending','running')`, t, pick); err != nil {
+		WHERE id=(SELECT run_id FROM jobs WHERE id=?) AND status IN ('pending','running')`, t, jobID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
-	return s.JobByID(ctx, pick)
+	return s.JobByID(ctx, jobID)
 }
 
 // Heartbeat records liveness and reports whether cancellation was requested.

@@ -575,9 +575,19 @@ func secretForm(ctx *Ctx, title, where string, save func(name, value string, pro
 
 // ---------------------------------------------------------------- admin
 
+func runnerReposField(repos []string) *Field {
+	return &Field{Label: "Repositories", Value: strings.Join(repos, ", "), Placeholder: "acme/api, acme/web",
+		Hint: "* for all; empty: every one, but none for shell and Docker socket runners"}
+}
+
+func runnerProtectedField(on bool) *Field {
+	return &Field{Label: "Protected", Checkbox: true, Value: fmt.Sprint(on), Placeholder: "only for protected branches and tags",
+		Hint: "those that need an admin or an approval to change"}
+}
+
 func runnersTab(ctx *Ctx) *Tab {
 	st, f, c := ctx.St, ctx.F, ctx.Ctx
-	t := &Tab{Name: "Runners", List: NewList(st, Column{Title: "", Width: 1}, Column{Title: "RUNNER", Flex: 1}, Column{Title: "LABELS", Flex: 1},
+	t := &Tab{Name: "Runners", List: NewList(st, Column{Title: "", Width: 1}, Column{Title: "RUNNER", Flex: 1}, Column{Title: "LABELS", Flex: 1}, Column{Title: "REPOSITORIES", Flex: 1},
 		Column{Title: "VERSION", Width: 10}, Column{Title: "STATE", Width: 9}, Column{Title: "LAST SEEN", Width: 10, Right: true})}
 	t.List.Empty = "No runners registered. Press n to create one, then run `frg runner` on a Docker host."
 	t.Load = func() []Row {
@@ -591,21 +601,25 @@ func runnersTab(ctx *Ctx) *Tab {
 			if !r.Enabled {
 				state = st.StatusRun.Render("disabled")
 			}
-			rows = append(rows, Row{Cols: []string{dot, st.Bold.Render(r.Name), strings.Join(r.Labels, ","), orDash(r.Version), state, st.Faint.Render(ago(r.LastSeen))}, Data: r})
+			serves := f.RunnerRepos(r)
+			if r.Protected {
+				serves = "protected · " + serves
+			}
+			rows = append(rows, Row{Cols: []string{dot, st.Bold.Render(r.Name), strings.Join(r.Labels, ","), serves, orDash(r.Version), state, st.Faint.Render(ago(r.LastSeen))}, Data: r})
 		}
 		return rows
 	}
-	t.Keys = []Key{{"n", "register runner"}, {"L", "labels"}, {"e", "enable/disable"}, {"d", "delete"}}
+	t.Keys = []Key{{"n", "register runner"}, {"L", "labels"}, {"a", "access"}, {"e", "enable/disable"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "n":
-			return push(NewForm(ctx, "Register runner", []*Field{{Label: "Name", Placeholder: "builder-1"}, {Label: "Labels", Placeholder: "docker,linux,amd64", Hint: "comma separated"}},
+			return push(NewForm(ctx, "Register runner", []*Field{{Label: "Name", Placeholder: "builder-1"}, {Label: "Labels", Placeholder: "docker,linux,amd64", Hint: "comma separated"}, runnerReposField(nil), runnerProtectedField(false)},
 				func(v map[string]string) (tea.Cmd, error) {
 					labels, err := store.ParseLabels(v["Labels"])
 					if err != nil {
 						return nil, err
 					}
-					tok, err := f.CreateRunner(c, ctx.User, v["Name"], labels)
+					tok, err := f.CreateRunner(c, ctx.User, v["Name"], labels, forge.RunnerAccess{Repos: forge.SplitRepos(v["Repositories"]), Protected: v["Protected"] == "true"})
 					if err != nil {
 						return nil, err
 					}
@@ -632,6 +646,18 @@ func runnersTab(ctx *Ctx) *Tab {
 							return nil, err
 						}
 						return tea.Sequence(pop, toast("labels saved")), nil
+					})), true
+			}
+		case "a":
+			if row != nil {
+				r := row.Data.(*store.Runner)
+				return push(NewForm(ctx, "Access of "+r.Name, []*Field{runnerReposField(r.Repos), runnerProtectedField(r.Protected)},
+					func(v map[string]string) (tea.Cmd, error) {
+						a := forge.RunnerAccess{Repos: forge.SplitRepos(v["Repositories"]), Protected: v["Protected"] == "true"}
+						if err := f.SetRunnerAccess(c, ctx.User, r.ID, a); err != nil {
+							return nil, err
+						}
+						return tea.Sequence(pop, toast("access saved")), nil
 					})), true
 			}
 		case "e":

@@ -313,6 +313,9 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 				data.LogNote = x
 			} else if !store.IsTerminal(data.Job.Status) {
 				data.LogNote = "Waiting for output…"
+				if s := u.F.WaitingFor(ctx, p.Repo.Repo, run, []*store.Job{data.Job})[data.Job.ID]; s != "" {
+					data.LogNote = s
+				}
 			}
 		}
 	}

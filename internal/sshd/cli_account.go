@@ -17,6 +17,10 @@ type runnerCmds struct {
 	Disable runnerToggleCmd `cmd:"" help:"Stop assigning jobs to a runner (admin)."`
 	Enable  runnerToggleCmd `cmd:"" help:"Resume assigning jobs to a runner (admin)."`
 	Labels  runnerLabelsCmd `cmd:"" help:"Show or change the labels an admin gives a runner (admin)."`
+	Repos   runnerReposCmd  `cmd:"" help:"Show or change which repositories a runner serves (admin)."`
+
+	Protect   runnerProtectCmd   `cmd:"" help:"Give a runner only jobs on protected branches and tags (admin)."`
+	Unprotect runnerUnprotectCmd `cmd:"" help:"Give a runner jobs on every branch and tag again (admin)."`
 }
 
 type userCmds struct {
@@ -67,7 +71,7 @@ func (runnerListCmd) Run(c *CLI) error {
 		return err
 	}
 	w := c.table()
-	fmt.Fprintln(w, "NAME\tSTATE\tLABELS\tVERSION\tLAST SEEN")
+	fmt.Fprintln(w, "NAME\tSTATE\tLABELS\tREPOSITORIES\tVERSION\tLAST SEEN")
 	for _, r := range rs {
 		state := "offline"
 		if r.Online() {
@@ -76,7 +80,10 @@ func (runnerListCmd) Run(c *CLI) error {
 		if !r.Enabled {
 			state += " (disabled)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", r.Name, state, strings.Join(r.Labels, ","), r.Version, ts(r.LastSeen))
+		if r.Protected {
+			state += " (protected)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, state, strings.Join(r.Labels, ","), c.F.RunnerRepos(r), r.Version, ts(r.LastSeen))
 	}
 	return w.Flush()
 }
@@ -84,6 +91,9 @@ func (runnerListCmd) Run(c *CLI) error {
 type runnerCreateCmd struct {
 	Name   string `arg:""`
 	Labels string `arg:"" optional:"" help:"Comma-separated extra labels."`
+
+	Repos     string `help:"Comma-separated repositories it serves (owner/name), or * for all."`
+	Protected bool   `help:"Only for jobs on protected branches and tags."`
 }
 
 func (x *runnerCreateCmd) Run(c *CLI) error {
@@ -94,7 +104,7 @@ func (x *runnerCreateCmd) Run(c *CLI) error {
 	if x.Labels != "" {
 		labels = strings.Split(x.Labels, ",")
 	}
-	tok, err := c.F.CreateRunner(c.Ctx, c.User, x.Name, labels)
+	tok, err := c.F.CreateRunner(c.Ctx, c.User, x.Name, labels, forge.RunnerAccess{Repos: forge.SplitRepos(x.Repos), Protected: x.Protected})
 	if err != nil {
 		return err
 	}
@@ -180,6 +190,59 @@ func (x *runnerLabelsCmd) Run(c *CLI) error {
 	fmt.Fprintf(w, "  from the runner\t%s\n", orNone(r.Reported))
 	fmt.Fprintf(w, "  set on the server\t%s\n", orNone(r.Extra))
 	return w.Flush()
+}
+
+type runnerReposCmd struct {
+	Name  string   `arg:""`
+	Repos []string `arg:"" optional:"" placeholder:"owner/name" help:"The repositories, replacing the current ones; * for all."`
+	Clear bool     `help:"Remove the list. Shell and Docker socket runners get no jobs without one, others serve every repository."`
+}
+
+func (x *runnerReposCmd) Run(c *CLI) error {
+	if err := c.admin(); err != nil {
+		return err
+	}
+	r, err := c.runnerByName(x.Name)
+	if err != nil {
+		return err
+	}
+	repos := forge.SplitRepos(strings.Join(x.Repos, " "))
+	if x.Clear && len(repos) > 0 {
+		return fmt.Errorf("give repositories or --clear, not both")
+	}
+	if x.Clear || len(repos) > 0 {
+		if err := c.F.SetRunnerRepos(c.Ctx, c.User, r.ID, repos); err != nil {
+			return err
+		}
+		if r, err = c.runnerByName(x.Name); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintln(c.Out, "serves "+c.F.RunnerRepos(r))
+	return nil
+}
+
+type runnerProtectCmd struct {
+	Name string `arg:""`
+}
+
+func (x *runnerProtectCmd) Run(c *CLI) error { return c.protectRunner(x.Name, true) }
+
+type runnerUnprotectCmd struct {
+	Name string `arg:""`
+}
+
+func (x *runnerUnprotectCmd) Run(c *CLI) error { return c.protectRunner(x.Name, false) }
+
+func (c *CLI) protectRunner(name string, on bool) error {
+	if err := c.admin(); err != nil {
+		return err
+	}
+	r, err := c.runnerByName(name)
+	if err != nil {
+		return err
+	}
+	return c.F.SetRunnerProtected(c.Ctx, c.User, r.ID, on)
 }
 
 func orNone(l []string) string {
