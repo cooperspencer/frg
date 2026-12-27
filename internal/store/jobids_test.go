@@ -24,12 +24,13 @@ func TestJobIDsNotReused(t *testing.T) {
 	}
 	newJob := func(repo string) (repoID, jobID int64) {
 		t.Helper()
-		r, err := s.CreateRepo(ctx, u.ID, repo, "", false, 0, "main")
+		// not CreateRepo and CreateRun, which need the columns of later migrations
+		res, err := s.db.Exec(`INSERT INTO repos(owner_id,name,created_at,updated_at) VALUES (?,?,0,0)`, u.ID, repo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		// not CreateRun, which needs the columns of later migrations
-		res, err := s.db.Exec(`INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,status,created_at) VALUES (?,1,'p','','','','',?,0)`, r.ID, StatusPending)
+		repoID, _ = res.LastInsertId()
+		res, err = s.db.Exec(`INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,status,created_at) VALUES (?,1,'p','','','','',?,0)`, repoID, StatusPending)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,13 +39,14 @@ func TestJobIDsNotReused(t *testing.T) {
 			t.Fatal(err)
 		}
 		jobID, _ = res.LastInsertId()
-		return r.ID, jobID
+		return repoID, jobID
 	}
 	_, first := newJob("one")
-	art := &Artifact{JobID: first, Name: "f", Path: "p"}
-	if err := s.AddArtifact(ctx, art); err != nil {
+	res, err := s.db.Exec(`INSERT INTO artifacts(job_id,name,size,path,created_at) VALUES (?,'f',1,'p',0)`, first)
+	if err != nil {
 		t.Fatal(err)
 	}
+	art, _ := res.LastInsertId()
 	s.Close()
 
 	migrations = all
@@ -55,7 +57,7 @@ func TestJobIDsNotReused(t *testing.T) {
 	if j, err := s.JobByID(ctx, first); err != nil || j.Key != "a" || j.Status != StatusQueued || len(j.Labels) != 1 {
 		t.Errorf("job after the migration: %+v, %v", j, err)
 	}
-	if a, err := s.ArtifactByID(ctx, art.ID); err != nil || a.JobID != first {
+	if a, err := s.ArtifactByID(ctx, art); err != nil || a.JobID != first {
 		t.Errorf("artifact after the migration: %+v, %v", a, err)
 	}
 	two, second := newJob("two")

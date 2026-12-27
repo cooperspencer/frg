@@ -88,6 +88,9 @@ func TestConfigFile(t *testing.T) {
 	if _, err := load("ci:\n  keep_log_days: -1\n"); err == nil {
 		t.Error("negative number of days accepted")
 	}
+	if c, err := load("ci:\n  keep_log_days: 0\n  max_repo_artifacts_mb: 5\n"); err != nil || c.CI.KeepLogDays != 0 || c.CI.MaxRepoArtifactsMB != 5 || c.CI.KeepArtifactDays != ByInstallation {
+		t.Errorf("limits that are given and that aren't: %+v, %v", c, err)
+	}
 	if _, err := load(Example); err != nil {
 		t.Errorf("the example of `frg config`: %v", err)
 	}

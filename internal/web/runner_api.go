@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -265,49 +263,7 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, rn *stor
 	if err != nil {
 		return err
 	}
-	name := filepath.Base(r.URL.Query().Get("name"))
-	if name == "" || name == "." || name == ".." || name == "/" || strings.ContainsAny(name, "/\\") {
-		return fmt.Errorf("artifact name required")
-	}
-	// Stream outside the job directory. A retry can happen during a long
-	// upload and must never see a previous attempt's partial file.
-	f, err := os.CreateTemp(s.F.Cfg.Path("artifacts"), ".upload-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	max := int64(s.F.Cfg.CI.MaxArtifactMB) << 20
-	n, err := io.Copy(f, io.LimitReader(r.Body, max+1))
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if n > max {
-		return fmt.Errorf("artifact exceeds %d MB", s.F.Cfg.CI.MaxArtifactMB)
-	}
-	dir := s.F.ArtifactDir(j.ID)
-	path := filepath.Join(dir, name)
-	a := &store.Artifact{JobID: j.ID, Name: name, Size: n, Path: path}
-	err = s.F.CI.PublishJobFile(r.Context(), j, func() error {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return err
-		}
-		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("artifact %q already exists", name)
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		if err := os.Rename(f.Name(), path); err != nil {
-			return err
-		}
-		if err := s.F.Store.AddArtifact(r.Context(), a); err != nil {
-			os.Remove(path)
-			return err
-		}
-		return nil
-	})
+	a, err := s.F.SaveArtifact(r.Context(), j, r.URL.Query().Get("name"), r.Body, r.ContentLength)
 	if err != nil {
 		return err
 	}

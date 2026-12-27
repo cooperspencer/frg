@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -41,21 +43,81 @@ func (f *Forge) reserveJobIDs(ctx context.Context) error {
 	return f.Store.ReserveJobIDs(ctx, last)
 }
 
-// ExpireJobFiles deletes the logs and artifacts of runs that finished longer
-// ago than ci.keep_log_days and ci.keep_artifact_days, and leftovers that old
-// of jobs which don't exist any more. It returns for how many jobs.
-func (f *Forge) ExpireJobFiles(ctx context.Context) (logs, artifacts int, err error) {
-	expire := func(dir string, days int) (n int, err error) {
-		if days <= 0 {
-			return 0, nil
+// keepDays combines the numbers of days that the server, the repository and
+// the job keep something: the smallest counts, and 0 is no limit.
+func keepDays(days ...int) (least int) {
+	for _, d := range days {
+		if d > 0 && (least == 0 || d < least) {
+			least = d
 		}
-		before := time.Now().AddDate(0, 0, -days)
+	}
+	return least
+}
+
+// KeepDays says how long the logs and artifacts of r are kept, in words.
+func (f *Forge) KeepDays(r *store.Repo) (logs, artifacts string) {
+	words := func(days int) string {
+		if days == 0 {
+			return "forever"
+		}
+		return fmt.Sprintf("%d days", days)
+	}
+	return words(keepDays(f.Cfg.CI.KeepLogDays, r.KeepLogDays)), words(keepDays(f.Cfg.CI.KeepArtifactDays, r.KeepArtifactDays))
+}
+
+// ParseKeepDays reads a number of days from a form; empty is 0, as long as the
+// server keeps them.
+func ParseKeepDays(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%q is not a number of days", s)
+	}
+	return n, nil
+}
+
+// checkKeepDays refuses numbers of days that would have no effect.
+func (f *Forge) checkKeepDays(ctx context.Context, r *store.Repo) error {
+	old, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
+		return err
+	}
+	for _, c := range []struct {
+		what             string
+		new, old, server int
+	}{
+		{"logs", r.KeepLogDays, old.KeepLogDays, f.Cfg.CI.KeepLogDays},
+		{"artifacts", r.KeepArtifactDays, old.KeepArtifactDays, f.Cfg.CI.KeepArtifactDays},
+	} {
+		if c.new == c.old {
+			continue
+		}
+		if c.new < 0 {
+			return fmt.Errorf("the number of days to keep %s can't be negative", c.what)
+		}
+		if c.server > 0 && c.new > c.server {
+			return fmt.Errorf("this server keeps %s for %d days: a repository can only choose less", c.what, c.server)
+		}
+	}
+	return nil
+}
+
+// ExpireJobFiles deletes the logs and artifacts of runs that finished longer
+// ago than the server, the repository or the job (artifacts only) keeps them,
+// and leftovers of jobs which don't exist any more once the server's time for
+// them is over. The latest artifacts stay, see store.LatestArtifacts. It
+// returns for how many jobs it deleted something.
+func (f *Forge) ExpireJobFiles(ctx context.Context) (logs, artifacts int, err error) {
+	expire := func(dir string) (n int, err error) {
 		var errs []error
 		err = f.jobFiles(dir, func(id int64, e os.DirEntry) {
 			if ctx.Err() != nil {
 				return
 			}
-			if ok, err := f.expireJob(ctx, dir, id, e, before); err != nil {
+			if ok, err := f.expireJob(ctx, dir, id, e); err != nil {
 				errs = append(errs, fmt.Errorf("%s of job %d: %w", dir, id, err))
 			} else if ok {
 				n++
@@ -63,28 +125,43 @@ func (f *Forge) ExpireJobFiles(ctx context.Context) (logs, artifacts int, err er
 		})
 		return n, errors.Join(append(errs, err)...)
 	}
-	logs, lerr := expire("logs", f.Cfg.CI.KeepLogDays)
-	artifacts, aerr := expire("artifacts", f.Cfg.CI.KeepArtifactDays)
+	logs, lerr := expire("logs")
+	artifacts, aerr := expire("artifacts")
 	return logs, artifacts, errors.Join(lerr, aerr)
 }
 
-func (f *Forge) expireJob(ctx context.Context, dir string, id int64, e os.DirEntry, before time.Time) (bool, error) {
+func (f *Forge) expireJob(ctx context.Context, dir string, id int64, e os.DirEntry) (bool, error) {
 	f.expireMu.Lock()
 	defer f.expireMu.Unlock()
-	finished, err := f.Store.JobRunFinished(ctx, id)
-	if errors.Is(err, store.ErrNotFound) { // left by an older version
+	days := f.Cfg.CI.KeepLogDays
+	if dir == "artifacts" {
+		days = f.Cfg.CI.KeepArtifactDays
+	}
+	var finished time.Time
+	job, err := f.Store.JobFiles(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound): // left by an older version
 		fi, err := e.Info()
 		if err != nil {
 			return false, err
 		}
 		finished = fi.ModTime()
-	} else if err != nil {
+	case err != nil:
 		return false, err
+	case dir == "artifacts":
+		finished, days = job.RunFinished, keepDays(days, job.RepoArtifactDays, artifactDays(job.Spec))
+	default:
+		finished, days = job.RunFinished, keepDays(days, job.RepoLogDays)
 	}
-	if finished.IsZero() || !finished.Before(before) {
+	if finished.IsZero() || !expired(finished, days) {
 		return false, nil
 	}
 	if dir == "artifacts" {
+		if job != nil {
+			if latest, err := f.Store.LatestArtifacts(ctx, id); err != nil || latest {
+				return false, err
+			}
+		}
 		if err := f.Store.DeleteJobArtifacts(ctx, id); err != nil {
 			return false, err
 		}
@@ -92,11 +169,89 @@ func (f *Forge) expireJob(ctx context.Context, dir string, id int64, e os.DirEnt
 	return true, os.RemoveAll(filepath.Join(f.Cfg.Path(dir), e.Name()))
 }
 
-// ExpireLoop runs ExpireJobFiles now and then hourly until ctx is done.
+func expired(finished time.Time, days int) bool {
+	return days > 0 && finished.Before(time.Now().AddDate(0, 0, -days))
+}
+
+// artifactDays is keep_artifact_days of a job with this ci.JobSpec.
+func artifactDays(spec string) int {
+	var s struct {
+		Days int `json:"keep_artifact_days"`
+	}
+	json.Unmarshal([]byte(spec), &s) // 0 if there is none
+	return s.Days
+}
+
+// uploadAge is after how long without a write an upload is given up.
+const uploadAge = time.Hour
+
+// removeAbandonedUploads deletes what uploads of artifacts and LFS objects
+// left when the server was stopped.
+func (f *Forge) removeAbandonedUploads() error {
+	var errs []error
+	for _, u := range []struct{ dir, prefix string }{{f.Cfg.Path("artifacts"), ".upload-"}, {f.Cfg.Path("lfs", "tmp"), "upload-"}} {
+		es, err := os.ReadDir(u.dir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+		for _, e := range es {
+			if !strings.HasPrefix(e.Name(), u.prefix) {
+				continue
+			}
+			if fi, err := e.Info(); err != nil || time.Since(fi.ModTime()) < uploadAge {
+				continue // it just ended, or is in progress
+			}
+			if err := os.Remove(filepath.Join(u.dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// removeStrayArtifacts deletes files that aren't in the database, because the
+// server was stopped right after it had put them in place.
+func (f *Forge) removeStrayArtifacts(ctx context.Context) error {
+	var errs []error
+	err := f.jobFiles("artifacts", func(id int64, e os.DirEntry) {
+		if ctx.Err() != nil || !e.IsDir() {
+			return
+		}
+		f.expireMu.Lock()
+		defer f.expireMu.Unlock()
+		if _, err := f.Store.JobFiles(ctx, id); err != nil {
+			return // not known at all: ExpireJobFiles
+		}
+		names, err := f.Store.JobArtifactNames(ctx, id)
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		files, err := os.ReadDir(f.ArtifactDir(id))
+		if err != nil {
+			errs = append(errs, err)
+		}
+		for _, file := range files {
+			if !names[file.Name()] {
+				errs = append(errs, os.Remove(filepath.Join(f.ArtifactDir(id), file.Name())))
+			}
+		}
+	})
+	return errors.Join(append(errs, err)...)
+}
+
+// ExpireLoop deletes what is too old and what was left behind, now and then
+// hourly until ctx is done.
 func (f *Forge) ExpireLoop(ctx context.Context) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	if err := f.removeStrayArtifacts(ctx); err != nil && ctx.Err() == nil {
+		f.Log.Warn().Err(err).Msg("deleting files of interrupted uploads")
+	}
 	for {
+		if err := f.removeAbandonedUploads(); err != nil {
+			f.Log.Warn().Err(err).Msg("deleting abandoned uploads")
+		}
 		logs, artifacts, err := f.ExpireJobFiles(ctx)
 		if err != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(err).Msg("deleting old logs and artifacts")
@@ -112,15 +267,30 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 	}
 }
 
-// ExpiredNote says that a finished run's logs ("log") or artifacts were
-// deleted because of their age; it is empty if they weren't due yet.
-func (f *Forge) ExpiredNote(run *store.Run, what string) string {
-	days := f.Cfg.CI.KeepArtifactDays
-	if what == "log" {
-		days = f.Cfg.CI.KeepLogDays
+// LogNote says that the logs of a finished run of r were deleted because of
+// their age; it is empty if they weren't due yet.
+func (f *Forge) LogNote(r *store.Repo, run *store.Run) string {
+	return expiredNote(run, "logs", keepDays(f.Cfg.CI.KeepLogDays, r.KeepLogDays))
+}
+
+// ArtifactNote is the same for artifacts, if one of the run's jobs could have
+// had some.
+func (f *Forge) ArtifactNote(r *store.Repo, run *store.Run, jobs []*store.Job) string {
+	for _, j := range jobs {
+		var s ci.JobSpec
+		if json.Unmarshal([]byte(j.Spec), &s) != nil || len(s.Artifacts) == 0 {
+			continue
+		}
+		if note := expiredNote(run, "artifacts", keepDays(f.Cfg.CI.KeepArtifactDays, r.KeepArtifactDays, s.KeepArtifactDays)); note != "" {
+			return note
+		}
 	}
-	if days <= 0 || !store.IsTerminal(run.Status) || run.FinishedAt.Unix() <= 0 || run.FinishedAt.After(time.Now().AddDate(0, 0, -days)) {
+	return ""
+}
+
+func expiredNote(run *store.Run, what string, days int) string {
+	if !store.IsTerminal(run.Status) || run.FinishedAt.Unix() <= 0 || !expired(run.FinishedAt, days) {
 		return ""
 	}
-	return fmt.Sprintf("Deleted: this server keeps %ss for %d days.", what, days)
+	return fmt.Sprintf("Deleted: %s are kept for %d days here.", what, days)
 }

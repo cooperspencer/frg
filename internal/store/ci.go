@@ -637,18 +637,39 @@ func (s *Store) RepoJobIDs(ctx context.Context, repoID int64) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// JobRunFinished returns when the run of a job finished (the zero time while
-// it hasn't), or ErrNotFound if the job is gone.
-func (s *Store) JobRunFinished(ctx context.Context, jobID int64) (time.Time, error) {
+// JobFiles is what decides how long a job's log and artifacts are kept.
+type JobFiles struct {
+	RunFinished                   time.Time // zero while the run hasn't
+	RepoLogDays, RepoArtifactDays int       // see Repo
+	Spec                          string    // the job's ci.JobSpec
+}
+
+// JobFiles returns ErrNotFound if the job is gone.
+func (s *Store) JobFiles(ctx context.Context, jobID int64) (*JobFiles, error) {
+	var f JobFiles
 	var fin int64
-	err := s.db.QueryRowContext(ctx, `SELECT r.finished_at FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?`, jobID).Scan(&fin)
-	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, ErrNotFound
+	err := s.db.QueryRowContext(ctx, `SELECT p.finished_at, r.keep_log_days, r.keep_artifact_days, j.spec
+		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id WHERE j.id=?`, jobID).
+		Scan(&fin, &f.RepoLogDays, &f.RepoArtifactDays, &f.Spec)
+	if err != nil {
+		return nil, notFound(err)
 	}
-	if err != nil || fin == 0 {
-		return time.Time{}, err
+	if fin != 0 {
+		f.RunFinished = time.Unix(fin, 0)
 	}
-	return time.Unix(fin, 0), nil
+	return &f, nil
+}
+
+// LatestArtifacts reports whether a job belongs to the latest successful run
+// with artifacts of its pipeline, either on the default branch or for a tag.
+func (s *Store) LatestArtifacts(ctx context.Context, jobID int64) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT p.status='success' AND (p.ref='refs/heads/'||r.default_branch OR p.ref GLOB 'refs/tags/*')
+		AND NOT EXISTS (SELECT 1 FROM pipeline_runs n WHERE n.repo_id=p.repo_id AND n.id>p.id AND n.file=p.file AND n.status='success'
+			AND (n.ref=p.ref OR (n.ref GLOB 'refs/tags/*' AND p.ref GLOB 'refs/tags/*'))
+			AND EXISTS (SELECT 1 FROM jobs nj JOIN artifacts a ON a.job_id=nj.id WHERE nj.run_id=n.id))
+		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id WHERE j.id=?`, jobID).Scan(&ok)
+	return ok, notFound(err)
 }
 
 // ReserveJobIDs makes sure that new jobs get ids above id.
@@ -884,12 +905,44 @@ type Artifact struct {
 }
 
 func (s *Store) AddArtifact(ctx context.Context, a *Artifact) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,name,size,path,created_at) VALUES (?,?,?,?,?)`, a.JobID, a.Name, a.Size, a.Path, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,repo_id,name,size,path,created_at)
+		VALUES (?1,(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?1),?2,?3,?4,?5)`, a.JobID, a.Name, a.Size, a.Path, now())
 	if err != nil {
 		return err
 	}
 	a.ID, _ = res.LastInsertId()
 	return nil
+}
+
+// ArtifactUse is the number and total size of a repository's artifacts, and of
+// those of one of its jobs.
+type ArtifactUse struct {
+	Count, JobCount int
+	Bytes, JobBytes int64
+}
+
+func (s *Store) ArtifactUse(ctx context.Context, repoID, jobID int64) (u ArtifactUse, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0), COUNT(CASE WHEN job_id=?1 THEN 1 END), COALESCE(SUM(CASE WHEN job_id=?1 THEN size END),0)
+		FROM artifacts WHERE repo_id=?2`, jobID, repoID).Scan(&u.Count, &u.Bytes, &u.JobCount, &u.JobBytes)
+	return u, err
+}
+
+// JobArtifactNames are the names of a job's artifacts.
+func (s *Store) JobArtifactNames(ctx context.Context, jobID int64) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT name FROM artifacts WHERE job_id=?`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := map[string]bool{}
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		names[n] = true
+	}
+	return names, rows.Err()
 }
 
 // DeleteJobArtifacts forgets a job's artifacts; the caller removes the files.

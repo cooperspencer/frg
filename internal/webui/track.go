@@ -292,8 +292,8 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		ArtNote   string
 		Live      bool
 	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
-	if len(arts) > 0 {
-		data.ArtNote = u.F.ExpiredNote(run, "artifact")
+	if len(arts) == 0 {
+		data.ArtNote = u.F.ArtifactNote(p.Repo.Repo, run, jobs)
 	}
 	if data.Job != nil {
 		b, err := u.F.Logs.Read(data.Job.ID)
@@ -309,7 +309,7 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		data.Log = ansiHTML(b)
 		if len(b) == 0 {
 			data.LogNote = "No output."
-			if x := u.F.ExpiredNote(run, "log"); x != "" {
+			if x := u.F.LogNote(p.Repo.Repo, run); x != "" {
 				data.LogNote = x
 			} else if !store.IsTerminal(data.Job.Status) {
 				data.LogNote = "Waiting for output…"

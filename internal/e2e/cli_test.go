@@ -57,6 +57,12 @@ func TestCLI(t *testing.T) {
 		t.Errorf("after edit: %+v", r)
 	}
 	fails("true", "repo", "edit", "--private", "maybe", "admin/tool")
+	ok("updated", "repo", "edit", "--keep-logs", "30", "--keep-artifacts=7", "admin/tool")
+	ok("logs 30 days, artifacts 7 days", "repo", "info", "admin/tool")
+	ok("0, 0 B of 10.0 GB", "repo", "info", "admin/tool")
+	ok("updated", "repo", "edit", "--keep-logs=0", "admin/tool")
+	ok("logs 180 days, artifacts 7 days", "repo", "info", "admin/tool")
+	fails("keeps logs for 180 days", "repo", "edit", "--keep-logs=181", "admin/tool")
 
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")

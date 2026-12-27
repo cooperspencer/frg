@@ -85,6 +85,12 @@ func (s *Store) migrate(path string) (err error) {
 			tx.Rollback()
 			return err
 		}
+		if cur == 0 && i+1 == settingsVersion {
+			if err := saveInstallDefaults(tx); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}

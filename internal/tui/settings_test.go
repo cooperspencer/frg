@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/rs/zerolog"
@@ -66,6 +67,23 @@ func TestTagRuleForm(t *testing.T) {
 		if _, err := p.submit(v); err != nil {
 			t.Fatal(err)
 		}
+	}
+
+	submit(form("e", nil), map[string]string{"Keep logs": "30"})
+	if saved, err := f.Store.RepoByID(c, r.ID); err != nil || saved.KeepLogDays != 30 || saved.KeepArtifactDays != 0 {
+		t.Errorf("days: %+v, %v", saved, err)
+	}
+	if h := ansi.Strip(tab.Header()); !strings.Contains(h, "kept 180 days") || !strings.Contains(h, "logs kept 30 days") || !strings.Contains(h, "0 B of 10.0 GB") {
+		t.Errorf("header: %s", h)
+	}
+	e := form("e", nil)
+	v := map[string]string{}
+	for _, fl := range e.fields {
+		v[fl.Label] = fl.Value
+	}
+	v["Keep artifacts"] = "181"
+	if _, err := e.submit(v); err == nil || !strings.Contains(err.Error(), "keeps artifacts for 180 days") {
+		t.Errorf("more days than the server: %v", err)
 	}
 
 	rs := rows()

@@ -684,4 +684,19 @@ CREATE INDEX org_members_user ON org_members(user_id);
 CREATE INDEX ssh_keys_user ON ssh_keys(user_id);
 CREATE INDEX access_tokens_user ON access_tokens(user_id);
 `,
+
+	// 27: how long a repository keeps logs and artifacts, how much space its
+	// artifacts use, and what was the default when this database was created
+	// (see installDefaults).
+	`
+ALTER TABLE repos ADD COLUMN keep_log_days INTEGER NOT NULL DEFAULT 0;      -- 0 = as long as the server does
+ALTER TABLE repos ADD COLUMN keep_artifact_days INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE artifacts ADD COLUMN repo_id INTEGER REFERENCES repos(id) ON DELETE CASCADE;
+UPDATE artifacts SET repo_id=(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=artifacts.job_id);
+CREATE INDEX artifacts_repo ON artifacts(repo_id, job_id, size);
+CREATE TABLE settings (
+	name  TEXT PRIMARY KEY,
+	value INTEGER NOT NULL
+);
+`,
 }

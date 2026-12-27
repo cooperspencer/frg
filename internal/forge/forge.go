@@ -55,7 +55,7 @@ type Forge struct {
 	mirrors      mirrorRunner           // mirror sync scheduling
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     sync.Mutex             // pushes update pull request heads in order
-	expireMu     sync.Mutex             // reruns vs. deleting old logs and artifacts
+	expireMu     sync.Mutex             // reruns and uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
 }
@@ -80,6 +80,13 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 			st.Close()
 		}
 	}()
+	for name, v := range cfg.ByInstallation() {
+		if *v == config.ByInstallation {
+			if *v, err = st.InstallDefault(context.Background(), name); err != nil {
+				return nil, fmt.Errorf("default of %s: %w", name, err)
+			}
+		}
+	}
 	logs, err := ci.NewLogStore(cfg.Path("logs"))
 	if err != nil {
 		return nil, err
@@ -691,6 +698,9 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 func (f *Forge) UpdateRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
 	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
+	}
+	if err := f.checkKeepDays(ctx, r); err != nil {
+		return err
 	}
 	if err := f.Git(r).SetHead(ctx, r.DefaultBranch); err != nil {
 		return err

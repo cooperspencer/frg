@@ -366,6 +366,7 @@ jobs:
     steps:
       - go build -o dist/app ./cmd/app
     artifacts: [dist/*]          # files, or directories (uploaded as .tar.gz)
+    keep_artifact_days: 14       # optional: delete them earlier than the repository does
     packages:                    # published to frg's package registry on success
       - dist/*.deb               # auto-detected: .deb -> debian, .rpm -> rpm, .apk -> alpine
       - type: generic            # explicit options: dist, component, group, branch, repository, name, version, replace
@@ -387,8 +388,23 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
 
-Logs and artifacts are kept until their repository is deleted, unless you set `ci.keep_log_days` /
-`ci.keep_artifact_days`. The runs themselves stay in the list, and rerunning one brings both back.
+#### How long logs and artifacts are kept
+
+Logs and artifacts are deleted 180 days after their run finished. The server's `ci.keep_log_days` and
+`ci.keep_artifact_days` change that (`0`: never). A repository can choose fewer days in its settings
+(`ssh host repo edit --keep-logs 30 --keep-artifacts 14 owner/name`), and a job fewer still for its
+artifacts with `keep_artifact_days`. The shortest time counts. These artifacts stay regardless: of each
+pipeline, those of the latest successful run on the default branch and of the latest successful run for a tag.
+The runs themselves stay in the list, and rerunning one brings logs and artifacts back.
+
+One artifact can have 256 MB, those of a job 1 GB together and those of a repository 10 GB. An upload
+over a limit fails the job, and its log says which limit it was. `ssh host repo info owner/name` and the
+repository's settings show how much is used. To make room, keep artifacts for fewer days: what is too old
+goes within an hour.
+
+**Servers installed before this version** keep everything and have no limit per job or repository, until you set
+these options: an upgrade deletes nothing. What applies is decided when the database is created.
+
 To keep a build for good, publish it as a [package](#packages).
 
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
@@ -836,7 +852,8 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
 | `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
 | `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
-| `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `0`: never) |
+| `FRG_CI_MAX_JOB_ARTIFACTS_MB`, `FRG_CI_MAX_REPO_ARTIFACTS_MB` | `ci.max_job_artifacts_mb` (default `1024`), `ci.max_repo_artifacts_mb` (default `10240`) — total size of the artifacts of a job / repository (`0`: no limit, the default of older installations) |
+| `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors use remotes on this machine / on private networks |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |

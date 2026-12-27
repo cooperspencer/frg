@@ -36,29 +36,38 @@ func toUser(u *store.User, self bool) userDTO {
 }
 
 type repoDTO struct {
-	FullName      string    `json:"full_name"`
-	Owner         string    `json:"owner"`
-	Name          string    `json:"name"`
-	Description   string    `json:"description"`
-	Private       bool      `json:"private"`
-	DefaultBranch string    `json:"default_branch"`
-	ForkOf        string    `json:"fork_of,omitempty"`
-	LFS           bool      `json:"lfs"`
-	Mirror        bool      `json:"mirror"`
-	OwnerOrg      bool      `json:"owner_org"`
-	SSHURL        string    `json:"ssh_url,omitempty"`
-	HTTPURL       string    `json:"http_url"`
-	HasWiki       bool      `json:"has_wiki"`
-	WikiSSHURL    string    `json:"wiki_ssh_url,omitempty"`
-	WikiHTTPURL   string    `json:"wiki_http_url,omitempty"`
-	Created       time.Time `json:"created_at"`
-	Updated       time.Time `json:"updated_at"`
+	FullName         string            `json:"full_name"`
+	Owner            string            `json:"owner"`
+	Name             string            `json:"name"`
+	Description      string            `json:"description"`
+	Private          bool              `json:"private"`
+	DefaultBranch    string            `json:"default_branch"`
+	ForkOf           string            `json:"fork_of,omitempty"`
+	LFS              bool              `json:"lfs"`
+	KeepLogDays      int               `json:"keep_log_days"`
+	KeepArtifactDays int               `json:"keep_artifact_days"`
+	Artifacts        *artifactUsageDTO `json:"artifacts,omitempty"` // only for a single repository
+	Mirror           bool              `json:"mirror"`
+	OwnerOrg         bool              `json:"owner_org"`
+	SSHURL           string            `json:"ssh_url,omitempty"`
+	HTTPURL          string            `json:"http_url"`
+	HasWiki          bool              `json:"has_wiki"`
+	WikiSSHURL       string            `json:"wiki_ssh_url,omitempty"`
+	WikiHTTPURL      string            `json:"wiki_http_url,omitempty"`
+	Created          time.Time         `json:"created_at"`
+	Updated          time.Time         `json:"updated_at"`
+}
+
+type artifactUsageDTO struct {
+	Count int   `json:"count"`
+	Bytes int64 `json:"bytes"`
+	Limit int64 `json:"limit_bytes"` // 0 = no limit
 }
 
 // toRepo describes r to u. Only authenticated callers learn the SSH address.
 func (s *Server) toRepo(r *store.Repo, u *store.User) repoDTO {
 	d := repoDTO{FullName: r.FullName(), Owner: r.Owner, Name: r.Name, Description: r.Description, Private: r.Private,
-		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, Mirror: r.Mirror, OwnerOrg: r.OwnerIsOrg,
+		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, KeepLogDays: r.KeepLogDays, KeepArtifactDays: r.KeepArtifactDays, Mirror: r.Mirror, OwnerOrg: r.OwnerIsOrg,
 		HTTPURL: s.F.Cfg.HTTPCloneURL(r.FullName()), Created: r.CreatedAt, Updated: r.UpdatedAt}
 	if s.F.HasWiki(r) {
 		d.HasWiki, d.WikiHTTPURL = true, s.F.Cfg.HTTPCloneURL(r.FullName()+".wiki")
@@ -498,7 +507,13 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, s.toRepo(rp, u))
+	use, err := s.F.ArtifactUsage(r.Context(), rp)
+	if err != nil {
+		return err
+	}
+	d := s.toRepo(rp, u)
+	d.Artifacts = &artifactUsageDTO{use.Count, use.Bytes, use.Limit}
+	writeJSON(w, 200, d)
 	return nil
 }
 
@@ -508,11 +523,13 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 		return err
 	}
 	var req struct {
-		Description   *string `json:"description"`
-		Private       *bool   `json:"private"`
-		DefaultBranch *string `json:"default_branch"`
-		Name          *string `json:"name"`
-		LFS           *bool   `json:"lfs"`
+		Description      *string `json:"description"`
+		Private          *bool   `json:"private"`
+		DefaultBranch    *string `json:"default_branch"`
+		Name             *string `json:"name"`
+		LFS              *bool   `json:"lfs"`
+		KeepLogDays      *int    `json:"keep_log_days"`
+		KeepArtifactDays *int    `json:"keep_artifact_days"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -528,6 +545,12 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 	if req.LFS != nil {
 		rp.LFS = *req.LFS
+	}
+	if req.KeepLogDays != nil {
+		rp.KeepLogDays = *req.KeepLogDays
+	}
+	if req.KeepArtifactDays != nil {
+		rp.KeepArtifactDays = *req.KeepArtifactDays
 	}
 	if err := s.F.UpdateRepo(r.Context(), u, rp); err != nil {
 		return err
