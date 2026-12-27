@@ -577,7 +577,11 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		// Parent WorkDir is 0700; allow non-root container UIDs to read/traverse /workspace.
 		_ = os.Chmod(ws, 0o755)
 	}
-	defer os.RemoveAll(ws)
+	defer func() {
+		if err := os.RemoveAll(ws); err != nil {
+			r.log.Error().Err(err).Int64("job", p.JobID).Str("path", ws).Msg("a job's workspace couldn't be removed; delete it as root")
+		}
+	}()
 
 	out.Printf("%s%s▸ checkout%s %s%s @ %s%s\n", cBold, cCyan, cReset, cDim, p.Repo, short(p.SHA), cReset)
 	if err := r.checkout(ctx, p, ws, out); err != nil {

@@ -957,7 +957,7 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-Web UI (intentionally optional), webhooks, email notifications,
+Webhooks, email notifications,
 service containers for jobs, caches between runs, LFS file locking, LFS in mirrors, OIDC/LDAP login.
 
 ## Development
@@ -966,6 +966,7 @@ service containers for jobs, caches between runs, LFS file locking, LFS in mirro
 make build    # bin/frg for this machine (server and runner are the same binary)
 make dist     # cross-compile into dist/: linux, macOS (amd64/arm64), windows/amd64
 make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executor runner)
+FRG_TEST_DOCKER=docker go test ./internal/e2e -run TestDocker   # jobs in real containers
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```
