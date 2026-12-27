@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
-func TestClaimJobNoStarvationPast100(t *testing.T) {
+func TestQueuedJobsNoStarvationPast100(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "forge.db"))
 	if err != nil {
@@ -52,16 +53,20 @@ func TestClaimJobNoStarvationPast100(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	claimed, err := st.ClaimJob(ctx, rn.ID, []string{"linux"})
+	queued, err := st.QueuedJobs(ctx, 1, func(q *QueuedJob) bool { return slices.Equal(q.Labels, []string{"linux"}) })
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("queued: %+v %v", queued, err)
+	}
+	claimed, err := st.AssignJob(ctx, rn.ID, queued[0].ID)
 	if err != nil {
-		t.Fatalf("ClaimJob starved behind 120 unmatchable jobs: %v", err)
+		t.Fatalf("starved behind 120 unmatchable jobs: %v", err)
 	}
 	if claimed.Key != "linux-job" {
 		t.Errorf("claimed = %q, want linux-job", claimed.Key)
 	}
 }
 
-func TestRestrictedClaimsAndStaleUpdates(t *testing.T) {
+func TestAssignAndStaleUpdates(t *testing.T) {
 	ctx := t.Context()
 	st, err := Open(filepath.Join(t.TempDir(), "frg.db"))
 	if err != nil {
@@ -91,26 +96,20 @@ func TestRestrictedClaimsAndStaleUpdates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, label := range []string{"shell", "docker-socket"} {
-		if _, err := st.ClaimJob(ctx, rn.ID, []string{label}); err == nil {
-			t.Fatal("unrestricted privileged claim", label)
-		}
-	}
 	claim := func() *Job {
-		j, err := st.ClaimJobForRepos(ctx, rn.ID, []string{"docker-socket"}, []string{"Alice/App"})
+		t.Helper()
+		q, err := st.QueuedJobs(ctx, 0, func(q *QueuedJob) bool { return q.Repo == "alice/app" })
+		if err != nil || len(q) != 1 || q[0].RunID != run.ID {
+			t.Fatalf("queued: %+v %v", q, err)
+		}
+		j, err := st.AssignJob(ctx, rn.ID, q[0].ID)
 		if err != nil || j.RunID != run.ID {
 			t.Fatalf("wrong assignment %v %v", j, err)
 		}
+		if _, err := st.AssignJob(ctx, rn.ID, q[0].ID); err != ErrNotFound {
+			t.Fatalf("assigned twice: %v", err)
+		}
 		return j
-	}
-	for _, list := range [][]string{{"*"}, {"other/repo", "*"}} { // every repository: the oldest job comes first
-		j, err := st.ClaimJobForRepos(ctx, rn.ID, []string{"docker-socket"}, list)
-		if err != nil || j.RunID == run.ID {
-			t.Fatalf("%v: %v %v", list, j, err)
-		}
-		if _, err := st.db.Exec(`UPDATE jobs SET status='queued', runner_id=NULL WHERE id=?`, j.ID); err != nil {
-			t.Fatal(err)
-		}
 	}
 	old := claim()
 	jobs, err := st.Jobs(ctx, run.ID)

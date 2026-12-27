@@ -145,9 +145,9 @@ func TestPeople(t *testing.T) {
 	}
 
 	// runners
-	_, err = f.CreateRunner(ctx, eve, "r1", nil)
+	_, err = f.CreateRunner(ctx, eve, "r1", nil, RunnerAccess{})
 	refused("a user creates a runner", forbidden, err)
-	tok, err := f.CreateRunner(ctx, root, "r1", []string{"docker"})
+	tok, err := f.CreateRunner(ctx, root, "r1", []string{"docker"}, RunnerAccess{})
 	ok("a runner", err)
 	if strings.Contains(log.String(), tok) {
 		t.Error("the runner's token is in the log")

@@ -329,7 +329,8 @@ log:
   format: pretty         # pretty (human-readable) or json (one object per line)
   level: info            # debug, info, warn or error
 ci:
-  # Required for shell and Docker socket runners. Use exact runner names.
+  # Which repositories a runner serves, by its exact name. Easier to change:
+  # ssh host runner repos NAME owner/name. If both are set, both apply.
   # runner_repos:
   #   builder-1: [acme/api, acme/web]
   #   builder-2: ["*"]   # every repository: whoever can push to any gets this machine

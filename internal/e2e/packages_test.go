@@ -264,7 +264,7 @@ func TestJobTokenPackages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		j, err := f.Store.ClaimJob(ctx, rn.ID, []string{"x"})
+		j, err := f.ClaimJob(ctx, rn.ID, []string{"x"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestJobTokenPackages(t *testing.T) {
 	if err := f.Store.ResetJobsForRetry(ctx, runID, false); err != nil {
 		t.Fatal(err)
 	}
-	retried, err := f.Store.ClaimJob(ctx, rn.ID, []string{"x"})
+	retried, err := f.ClaimJob(ctx, rn.ID, []string{"x"})
 	if err != nil || retried.ID != job || retried.Attempt != attempt+1 {
 		t.Fatalf("retried job = %+v, %v", retried, err)
 	}

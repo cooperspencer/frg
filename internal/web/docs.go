@@ -171,10 +171,15 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     just write access can change alone; never to pull requests. Without
     protected, an existing secret keeps it; without value, only it changes.
     GET    /api/v1/runners                      (site admin)
-    POST   /api/v1/runners                      {name, labels} -> {token} (site admin)
-    PATCH  /api/v1/runners/{name}               {labels?, enabled?} (site admin) labels replace the
+    POST   /api/v1/runners                      {name, labels, repos?, protected?} -> {token} (site admin)
+    PATCH  /api/v1/runners/{name}               {labels?, enabled?, repos?, protected?} (site admin)
+                                                labels replace the
                                                 ones set on the server (extra_labels); the runner's
-                                                own (reported_labels) are kept
+                                                own (reported_labels) are kept.
+                                                repos: ["owner/name"], ["*"] for all, [] for no list;
+                                                config_repos (ci.runner_repos) applies as well.
+                                                protected: only jobs on protected branches and tags
+    A queued job of GET .../runs/{n} has "waiting": what it waits for, for example that no runner has its labels.
 
 ## Packages
 Container images are served by the OCI distribution API at /v2/ (docker

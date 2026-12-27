@@ -67,7 +67,7 @@ type ciViewCmd struct {
 }
 
 func (x *ciViewCmd) Run(c *CLI) error {
-	_, run, err := c.run(x.Repo, x.Number)
+	r, run, err := c.run(x.Repo, x.Number)
 	if err != nil {
 		return err
 	}
@@ -85,7 +85,16 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	for _, j := range jobs {
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Status, j.Runner, j.Duration())
 	}
-	return w.Flush()
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	waiting := c.F.WaitingFor(c.Ctx, r, run, jobs)
+	for _, j := range jobs {
+		if s := waiting[j.ID]; s != "" {
+			fmt.Fprintf(c.Out, "%s: %s\n", j.Name, s)
+		}
+	}
+	return nil
 }
 
 func (c *CLI) printWarnings(ws []string) {

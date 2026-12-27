@@ -158,6 +158,7 @@ type jobDTO struct {
 	Needs    []string   `json:"needs,omitempty"`
 	Started  *time.Time `json:"started_at,omitempty"`
 	Finished *time.Time `json:"finished_at,omitempty"`
+	Waiting  string     `json:"waiting,omitempty"` // queued: what for
 }
 
 func optTime(t time.Time) *time.Time {
@@ -1365,7 +1366,7 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request, u *store.Use
 }
 
 func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) error {
-	_, run, err := s.run(r, u)
+	rp, run, err := s.run(r, u)
 	if err != nil {
 		return err
 	}
@@ -1374,8 +1375,11 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 		return err
 	}
 	d := toRun(run)
+	waiting := s.F.WaitingFor(r.Context(), rp, run, jobs)
 	for _, j := range jobs {
-		d.Jobs = append(d.Jobs, toJob(j))
+		x := toJob(j)
+		x.Waiting = waiting[j.ID]
+		d.Jobs = append(d.Jobs, x)
 	}
 	writeJSON(w, 200, d)
 	return nil
@@ -1674,13 +1678,15 @@ func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, u *store.Us
 	}
 	out := []map[string]any{}
 	for _, rn := range rs {
-		out = append(out, runnerJSON(rn))
+		out = append(out, s.runnerJSON(rn))
 	}
 	writeJSON(w, 200, out)
 	return nil
 }
 
-func runnerJSON(rn *store.Runner) map[string]any {
+// runnerJSON: repos is null if no list is set; config_repos is the one in
+// ci.runner_repos, which applies as well.
+func (s *Server) runnerJSON(rn *store.Runner) map[string]any {
 	nz := func(l []string) []string {
 		if l == nil {
 			return []string{}
@@ -1688,18 +1694,21 @@ func runnerJSON(rn *store.Runner) map[string]any {
 		return l
 	}
 	return map[string]any{"name": rn.Name, "labels": nz(rn.Labels), "reported_labels": nz(rn.Reported), "extra_labels": nz(rn.Extra),
-		"enabled": rn.Enabled, "online": rn.Online(), "version": rn.Version, "last_seen": optTime(rn.LastSeen)}
+		"enabled": rn.Enabled, "online": rn.Online(), "version": rn.Version, "last_seen": optTime(rn.LastSeen),
+		"protected": rn.Protected, "repos": rn.Repos, "config_repos": s.F.Cfg.CI.RunnerRepos[rn.Name]}
 }
 
 // editRunner changes the labels an admin gives a runner (extra_labels) and
-// whether it gets jobs.
+// which jobs it gets.
 func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	if u == nil || !u.SiteAdmin() {
 		return forge.ErrForbidden
 	}
 	var req struct {
-		Labels  *[]string `json:"labels"`
-		Enabled *bool     `json:"enabled"`
+		Labels    *[]string `json:"labels"`
+		Enabled   *bool     `json:"enabled"`
+		Repos     *[]string `json:"repos"` // empty: remove the list
+		Protected *bool     `json:"protected"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -1713,6 +1722,16 @@ func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.Use
 			return err
 		}
 	}
+	if req.Repos != nil {
+		if err := s.F.SetRunnerRepos(r.Context(), u, rn.ID, *req.Repos); err != nil {
+			return err
+		}
+	}
+	if req.Protected != nil {
+		if err := s.F.SetRunnerProtected(r.Context(), u, rn.ID, *req.Protected); err != nil {
+			return err
+		}
+	}
 	if req.Enabled != nil {
 		if err := s.F.SetRunnerEnabled(r.Context(), u, rn.ID, *req.Enabled); err != nil {
 			return err
@@ -1721,7 +1740,7 @@ func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.Use
 	if rn, err = s.F.Store.RunnerByName(r.Context(), rn.Name); err != nil {
 		return err
 	}
-	writeJSON(w, 200, runnerJSON(rn))
+	writeJSON(w, 200, s.runnerJSON(rn))
 	return nil
 }
 
@@ -1730,13 +1749,15 @@ func (s *Server) createRunner(w http.ResponseWriter, r *http.Request, u *store.U
 		return forge.ErrForbidden
 	}
 	var req struct {
-		Name   string
-		Labels []string
+		Name      string
+		Labels    []string
+		Repos     []string
+		Protected bool
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	tok, err := s.F.CreateRunner(r.Context(), u, req.Name, req.Labels)
+	tok, err := s.F.CreateRunner(r.Context(), u, req.Name, req.Labels, forge.RunnerAccess{Repos: req.Repos, Protected: req.Protected})
 	if err != nil {
 		return err
 	}

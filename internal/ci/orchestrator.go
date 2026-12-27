@@ -308,11 +308,12 @@ func aggregate(jobs []*store.Job) string {
 	return store.StatusSuccess
 }
 
-// Claim excludes retries while the previous attempt's files are removed.
-func (o *Orchestrator) Claim(ctx context.Context, runnerID int64, labels, repos []string) (*store.Job, error) {
+// Assign gives a queued job to a runner. It excludes retries while the
+// previous attempt's files are removed.
+func (o *Orchestrator) Assign(ctx context.Context, runnerID, jobID int64) (*store.Job, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.Store.ClaimJobForRepos(ctx, runnerID, labels, repos)
+	return o.Store.AssignJob(ctx, runnerID, jobID)
 }
 
 // PublishJobFile checks the assignment again after the request body has

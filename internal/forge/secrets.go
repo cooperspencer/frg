@@ -369,7 +369,7 @@ func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, run *store.Run, n
 		if s.Protected {
 			if !checked {
 				var err error
-				if out.Reason, err = f.withhold(ctx, r, run); err != nil {
+				if out.Reason, err = f.notProtected(ctx, r, run); err != nil {
 					return nil, err
 				}
 				checked = true
@@ -393,13 +393,13 @@ func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, run *store.Run, n
 	return out, nil
 }
 
-// withhold says why run gets no protected secrets, or nothing if it does. It
-// must have started on a protected branch or tag, and still be on one: a
+// notProtected says why run gets no protected secrets and runners, or nothing
+// if it does. It must have started on a protected branch or tag, and still be on one: a
 // rerun may come long after the run, and what was pushed before the branch was
 // protected could be anyone's.
-func (f *Forge) withhold(ctx context.Context, r *store.Repo, run *store.Run) (string, error) {
+func (f *Forge) notProtected(ctx context.Context, r *store.Repo, run *store.Run) (string, error) {
 	if run.PRNumber > 0 {
-		return "pull requests don't get them", nil
+		return "pull requests never count as protected", nil
 	}
 	why, err := f.unprotected(ctx, r, run.Ref, run.SHA)
 	if why == "" && err == nil && !run.Protected {

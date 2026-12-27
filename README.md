@@ -127,7 +127,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 
 Screens and their main actions:
 
-- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
+- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
@@ -263,27 +263,45 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 
 ### Runner access and upgrades
 
-Set `ci.runner_repos` **on the server** to restrict a runner to specific repositories.
-Every shell runner and every runner with a Docker socket needs an entry. Other container
-runners can serve any repository unless listed. Use the runner name from `runner create`.
+Site admins decide which repositories a runner serves, in Home › Runners › `a`, the web UI's
+*Administration*, the API, or with:
+
+```sh
+ssh host runner repos builder-1 acme/api acme/web   # only these
+ssh host runner repos my-runner '*'                 # every repository, new ones included
+ssh host runner create release --repos acme/api --protected
+```
+
+Every shell runner and every runner with a Docker socket needs such a list and gets no jobs without
+one. Other container runners serve every repository unless they have a list. Renaming a repository
+keeps it on the list; if all listed repositories are deleted, the runner serves none.
+
+`*` spares you the list. On a shell runner or one with a Docker socket it means that everyone who
+can push to any repository, including one they create themselves, can take over the runner's machine.
+That is fine if you are the only one with write access, or trust everyone who has it.
+
+**Protected runners** (`runner protect NAME`, `runner unprotect NAME`) only take jobs on protected
+branches and tags, by the same rules as [protected secrets](#secrets): nothing that somebody with just
+write access wrote alone, and no pull requests, not even approved ones from forks. Use one for
+deployments, and give it a label that those jobs ask for with `runs-on`. If protected secrets are used
+on a shell runner, protect it too: other jobs on the same machine could prepare it to read them.
+
+A job that no runner can take stays queued, and the run says why: no runner has its labels, serves the
+repository, is enabled or online, or the runner is protected.
+
+The lists can also be in the server's config, by runner name:
 
 ```yaml
 ci:
   runner_repos:
     builder-1: [acme/api, acme/web]
-    release: [acme/api]
-    my-runner: ["*"]          # every repository, new ones included
+    my-runner: ["*"]
 ```
 
-The equivalent environment variable is
-`FRG_CI_RUNNER_REPOS='{"builder-1":["acme/api","acme/web"],"release":["acme/api"]}'`.
-The variable replaces the whole map. Repository names are matched case-insensitively.
-Update the list before renaming or reusing a runner or repository name. Only list repositories
-whose writers you trust. Approved fork PRs still run on eligible shell runners.
-
-`"*"` spares you the list. On a shell runner or one with a Docker socket it means that everyone who
-can push to any repository, including one they create themselves, can take over the runner's machine.
-That is fine if you are the only one with write access, or trust everyone who has it.
+or in `FRG_CI_RUNNER_REPOS='{"builder-1":["acme/api","acme/web"]}'`, which replaces the whole map.
+If a runner has both, a repository must be allowed by both. To move a list out of the config, set it
+with `runner repos` first and then remove the entry: without either, a container runner serves every
+repository. Entries in the config go by name, so update them before you rename or reuse one.
 
 **Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
 configure their repository lists, upgrade the server, then start the updated runners. Older
@@ -366,8 +384,8 @@ Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGE
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
 **Building images.** Jobs normally have no Docker. Start a runner with
-`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and configure its
-`ci.runner_repos` entry. Only jobs explicitly requesting `runs-on: docker-socket` on this
+`--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
+serves (`runner repos`). Only jobs explicitly requesting `runs-on: docker-socket` on this
 runner get the host socket. They can use `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
 machine — only enable it on runners for code you trust. Jobs from fork pull requests never get it.
 

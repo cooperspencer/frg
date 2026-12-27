@@ -625,4 +625,18 @@ ALTER TABLE secrets ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE owner_secrets ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE pipeline_runs ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
 `,
+
+	// 24: runners only for protected branches and tags, and which
+	// repositories a runner serves. A list whose repositories are all
+	// deleted stays a list, so it doesn't turn into "every repository".
+	`
+ALTER TABLE runners ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runners ADD COLUMN repo_access TEXT NOT NULL DEFAULT ''; -- '' not set, 'all', 'listed'
+CREATE TABLE runner_repos (
+	runner_id INTEGER NOT NULL REFERENCES runners(id) ON DELETE CASCADE,
+	repo_id   INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	PRIMARY KEY (runner_id, repo_id)
+);
+CREATE INDEX runner_repos_repo ON runner_repos(repo_id);
+`,
 }

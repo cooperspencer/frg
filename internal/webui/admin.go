@@ -118,13 +118,22 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 
 type runnersPage struct {
 	page
-	Runners []*store.Runner
+	Runners []runnerRow
 	Command string // starts the runner just created; shown once
 }
 
+type runnerRow struct {
+	*store.Runner
+	Serves string
+}
+
 func (u *UI) runnersPage(r *http.Request) (runnersPage, error) {
+	d := runnersPage{page: u.page(r, "Runners")}
 	rs, err := u.F.Store.Runners(r.Context())
-	return runnersPage{page: u.page(r, "Runners"), Runners: rs}, err
+	for _, rn := range rs {
+		d.Runners = append(d.Runners, runnerRow{rn, u.F.RunnerRepos(rn)})
+	}
+	return d, err
 }
 
 func (u *UI) runners(w http.ResponseWriter, r *http.Request) error {
@@ -142,7 +151,7 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if do == "create" {
-		tok, err := u.F.CreateRunner(ctx, me, line(r, "name"), labels)
+		tok, err := u.F.CreateRunner(ctx, me, line(r, "name"), labels, forge.RunnerAccess{Repos: forge.SplitRepos(line(r, "repos")), Protected: ticked(r, "protected")})
 		if err != nil {
 			return err
 		}
@@ -161,6 +170,8 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 	switch do {
 	case "labels":
 		err = u.F.SetRunnerLabels(ctx, me, id, labels)
+	case "access":
+		err = u.F.SetRunnerAccess(ctx, me, id, forge.RunnerAccess{Repos: forge.SplitRepos(line(r, "repos")), Protected: ticked(r, "protected")})
 	case "enable", "disable":
 		err = u.F.SetRunnerEnabled(ctx, me, id, do == "enable")
 	case "delete":

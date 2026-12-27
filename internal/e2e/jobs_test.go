@@ -184,7 +184,7 @@ func TestDeletedRepoLeavesNothing(t *testing.T) {
 	}
 	rn, _ := e.f.Store.CreateRunner(ctx, "r", nil)
 	x, _ := e.f.Store.RunnerByToken(ctx, rn)
-	j, err := e.f.Store.ClaimJob(ctx, x.ID, nil) // now running: its token is valid
+	j, err := e.f.ClaimJob(ctx, x.ID, nil) // now running: its token is valid
 	if err != nil {
 		t.Fatal(err)
 	}

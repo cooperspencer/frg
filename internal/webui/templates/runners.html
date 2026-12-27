@@ -7,12 +7,20 @@
   {{template "confirm" dict "Key" (printf "r%d" .ID) "To" "/-/admin/runners" "Do" "delete" "ID" .ID "Label" "Delete" "Ask" (printf "Delete the runner %s? It can't connect any more." .Name)}}</div>
   <form method="post" class="form"><input type="hidden" name="do" value="labels"><input type="hidden" name="id" value="{{.ID}}">
   <div class="pair"><label class="grow">Extra labels<input name="labels" value="{{join .Extra ", "}}" placeholder="gpu, big" autocomplete="off" spellcheck="false"></label><button class="btn">Save</button></div></form>
+  <form method="post" class="form"><input type="hidden" name="do" value="access"><input type="hidden" name="id" value="{{.ID}}">
+  <div class="pair"><label class="grow">Repositories<input name="repos" value="{{join .Repos ", "}}" placeholder="acme/api, acme/web, or * for all" autocomplete="off" spellcheck="false"></label><button class="btn">Save</button></div>
+  <label class="check"><input type="checkbox" name="protected" value="1"{{if .Protected}} checked{{end}}> Only for protected branches and tags</label></form>
+  <p class="meta">Serves {{.Serves}}{{if .Protected}}, protected branches and tags only{{end}}.</p>
   {{if .Reported}}<p class="meta">Its own labels: {{join .Reported ", "}}</p>{{end}}</section>
 {{else}}<p class="empty">No runners yet, so pipelines can't run.</p>{{end}}
 <form method="post" class="form card pad"><h2>New runner</h2><input type="hidden" name="do" value="create">
   <label>Name<input name="name" required maxlength="64" placeholder="builder-1" autocomplete="off" spellcheck="false"></label>
   <label>Labels<input name="labels" placeholder="gpu, big" autocomplete="off" spellcheck="false"></label>
   <p class="meta">Jobs choose runners by label. A runner adds its system and architecture by itself.</p>
+  <label>Repositories<input name="repos" placeholder="acme/api, acme/web, or * for all" autocomplete="off" spellcheck="false"></label>
+  <p class="meta">Left empty, it serves every repository. Shell and Docker socket runners need a list, because everyone who can push there can take over the machine.</p>
+  <label class="check"><input type="checkbox" name="protected" value="1"> Only for protected branches and tags</label>
+  <p class="meta">Then it takes no jobs that somebody with just write access could have written alone.</p>
   <div class="acts"><button class="btn primary">Create runner</button></div></form>
 </div>
 {{end}}
