@@ -224,3 +224,47 @@ func TestBranchProtection(t *testing.T) {
 		t.Errorf("DELETE protection: %d", code)
 	}
 }
+
+// TestApproveAfterPush: over HTTP, a writer pushes to a pull request of the
+// admin, approves it and can't merge it.
+func TestApproveAfterPush(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	f := e.f
+	r, err := f.CreateRepo(ctx, e.admin, "admin", "app", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	bobTok, _ := f.Store.CreateAccessToken(ctx, bob.ID, "t")
+	if err := f.SetCollaborator(ctx, e.admin, r, "bob", "write"); err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+	git(t, work, "init", "-q", "-b", "main")
+	git(t, work, "commit", "-q", "--allow-empty", "-m", "init")
+	e.pushAs(t, work, "admin", e.token, "admin/app", "main")
+	if err := f.SetProtection(ctx, e.admin, r, protect.Rule{Pattern: "main", Push: protect.PushNone, Approvals: 1}); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "checkout", "-q", "-b", "feature")
+	git(t, work, "commit", "-q", "--allow-empty", "-m", "the admin's")
+	e.pushAs(t, work, "admin", e.token, "admin/app", "feature")
+	if _, err := f.OpenPR(ctx, e.admin, r, "main", r, "feature", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "commit", "-q", "--allow-empty", "-m", "bob's")
+	e.pushAs(t, work, "bob", bobTok, "admin/app", "feature")
+
+	api := &env{t: t, f: f, srv: e.srv, token: bobTok}
+	if c := api.api("POST", "/api/v1/repos/admin/app/pulls/1/reviews", map[string]string{"event": "approve"}, nil); c != 201 {
+		t.Fatalf("approve: %d", c)
+	}
+	pr, err := f.Store.IssueByNumber(ctx, r.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.MergePR(ctx, bob, r, pr, "merge"); err == nil || !strings.Contains(err.Error(), "bob pushed the latest commits") {
+		t.Errorf("merged his own commits: %v", err)
+	}
+}

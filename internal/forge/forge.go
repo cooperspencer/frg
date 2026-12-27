@@ -986,7 +986,10 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 
 // PRStatus summarises mergeability for display.
 type PRStatus struct {
-	HeadSHA    string // the commit everything below is about
+	HeadSHA string // the commit everything below is about
+	Pusher  string // who pushed it ("" if frg doesn't know, as for old pull requests)
+	// PusherLost: the pull request's pushes are recorded, but not this one.
+	PusherLost bool
 	Commits    []gitx.Commit
 	Files      []gitx.FileDiff
 	Conflicts  []string
@@ -1027,6 +1030,17 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		baseSHA, _ := g.ResolveRef(ctx, baseRef)
 		st.Conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
 		st.Mergeable = err == nil
+	}
+	revs, err := f.Store.PRRevisions(ctx, i.ID)
+	if err != nil {
+		return st, err
+	}
+	if n := len(revs); n > 0 {
+		if revs[n-1].HeadSHA == headSHA {
+			st.Pusher = revs[n-1].Pusher
+		} else {
+			st.PusherLost = true
+		}
 	}
 	comments, err := f.Store.Comments(ctx, i.ID)
 	if err != nil {

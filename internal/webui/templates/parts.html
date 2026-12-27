@@ -222,6 +222,7 @@
   <label>Who may push to it directly<select name="push"><option value="write"{{if eq $r.Push "write"}} selected{{end}}>Everyone with write access</option><option value="admin"{{if eq $r.Push "admin"}} selected{{end}}>Admins only</option><option value="none"{{if eq $r.Push "none"}} selected{{end}}>Nobody: changes need a pull request</option></select></label>
   <div class="pair"><label>Approvals to merge<input type="number" name="approvals" min="0" max="20" value="{{$r.Approvals}}"></label>
   <label class="grow">Pipelines that must pass<input name="checks" value="{{join $r.Checks ", "}}" placeholder="Names, separated by commas; * for all of them" autocomplete="off"></label></div>
+  <p class="meta">An approval by the author, or by whoever pushed the latest commits, doesn't count.</p>
   <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
   <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
   <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow force pushes</label>

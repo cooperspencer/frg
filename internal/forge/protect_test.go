@@ -124,3 +124,100 @@ func TestBranchProtectionReviewHardening(t *testing.T) {
 		t.Fatalf("MergePR should fail closed when PRStatus errors: %v", err)
 	}
 }
+
+// TestApprovalOfOwnCommits: a writer who pushes to somebody else's pull
+// request can't be the one who approves it, until others push again.
+func TestApprovalOfOwnCommits(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	admin, _ := f.Store.CreateUser(ctx, "admin", true, false)
+	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	carol, _ := f.Store.CreateUser(ctx, "carol", false, false)
+	r, err := f.CreateRepo(ctx, admin, "admin", "app", "", false)
+	must(err)
+	must(f.SetCollaborator(ctx, admin, r, "bob", "write"))
+	must(f.SetCollaborator(ctx, admin, r, "carol", "write"))
+	g := f.Git(r)
+	sig := gitx.Signature{Name: "x", Email: "x@forge"}
+	head, err := g.WriteFiles(ctx, "main", map[string][]byte{"a": []byte("0")}, "init", sig, "")
+	must(err)
+	must(g.UpdateRef(ctx, "refs/heads/feat", head, gitx.ZeroSHA))
+	commit := func(content string) {
+		t.Helper()
+		old := head
+		head, err = g.WriteFiles(ctx, "feat", map[string][]byte{"a": []byte(content)}, content, sig, old)
+		must(err)
+	}
+	commit("1")
+	must(f.SetProtection(ctx, admin, r, protect.Rule{Pattern: "main", Push: protect.PushNone, Approvals: 1}))
+	pr, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "feature", "")
+	must(err)
+
+	push := func(who *store.User, content string) {
+		t.Helper()
+		old := head
+		commit(content)
+		f.syncPRs(ctx, r, RefUpdate{Ref: "refs/heads/feat", Old: old, New: head}, who.ID)
+		pr, err = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
+		must(err)
+	}
+	approve := func(who *store.User) {
+		t.Helper()
+		must(f.Comment(ctx, who, r, pr, &store.Comment{Review: "approve"}))
+	}
+	refused := func(what, why string) {
+		t.Helper()
+		if _, err := f.MergePR(ctx, bob, r, pr, "merge"); err == nil || !strings.Contains(err.Error(), why) {
+			t.Fatalf("%s: %v, want %q", what, err, why)
+		}
+	}
+	blockers := func() []string {
+		t.Helper()
+		st, err := f.PRStatus(ctx, r, pr)
+		must(err)
+		return f.MergeBlockers(ctx, bob, r, pr, st)
+	}
+
+	push(bob, "bob's own")
+	approve(bob)
+	refused("his own commits", "needs 1 approval(s), has 0 (bob pushed the latest commits")
+	approve(carol)
+	if b := blockers(); len(b) != 0 {
+		t.Errorf("approved by carol: %v", b)
+	}
+
+	// the author pushes again: bob reviews somebody else's version
+	push(admin, "the author's")
+	refused("no approval of the new version", "needs 1 approval(s), has 0")
+	approve(bob)
+	if b := blockers(); len(b) != 0 {
+		t.Errorf("approved by bob after the author's push: %v", b)
+	}
+
+	// a head whose push wasn't recorded
+	commit("unrecorded")
+	must(g.UpdateRef(ctx, "refs/pull/1/head", head, ""))
+	must(f.Store.SetPRHead(ctx, pr.ID, head))
+	pr, err = f.Store.IssueByNumber(ctx, r.ID, pr.Number)
+	must(err)
+	approve(carol)
+	refused("an unrecorded push", "isn't recorded who pushed")
+
+	push(admin, "final")
+	approve(bob)
+	if _, err := f.MergePR(ctx, bob, r, pr, "merge"); err != nil {
+		t.Errorf("merge: %v", err)
+	}
+}

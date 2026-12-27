@@ -26,6 +26,9 @@ func (f *Forge) recordRevision(ctx context.Context, base *store.Repo, pr *store.
 		return
 	}
 	n, err := f.Store.AddPRRevision(ctx, pr.ID, sha, mb, actorID)
+	if err != nil {
+		f.Log.Error().Err(err).Int64("pr", pr.Number).Msg("recording a pull request revision")
+	}
 	if err != nil || n == 0 {
 		return
 	}
