@@ -71,6 +71,8 @@ type runnerCmd struct {
 	Labels           string   `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
 	Concurrency      int      `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
 	Workdir          string   `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
+	CacheDir         string   `env:"FRG_RUNNER_CACHE_DIR" placeholder:"DIR" help:"Directory for runner-local dependency caches (default: <workdir>/cache)."`
+	CacheMaxMB       int      `env:"FRG_RUNNER_CACHE_MAX_MB" default:"1024" help:"Maximum total size of runner-local dependency caches in MiB (0 disables caching)."`
 	Executor         string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
 	Docker           string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
 	Registry         string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
@@ -95,6 +97,9 @@ func (r *runnerCmd) Validate() error {
 	}
 	if r.MaxDownloadMB < 1 || r.MaxDownloadFiles < 1 {
 		return fmt.Errorf("--max-download-mb and --max-download-files must be 1 or more")
+	}
+	if r.CacheMaxMB < 0 {
+		return fmt.Errorf("--cache-max-mb must be 0 or more")
 	}
 	return nil
 }
@@ -325,7 +330,12 @@ func (cmd *runnerCmd) Run() error {
 			ls = append(ls, l)
 		}
 	}
+	cacheMaxBytes := int64(-1)
+	if cmd.CacheMaxMB > 0 {
+		cacheMaxBytes = int64(cmd.CacheMaxMB) << 20
+	}
 	r, err := runner.New(runner.Config{Server: cmd.Server, Token: cmd.Token, Labels: ls, Concurrency: cmd.Concurrency, WorkDir: cmd.Workdir,
+		CacheDir: cmd.CacheDir, CacheMaxBytes: cacheMaxBytes,
 		Executor: cmd.Executor, Docker: cmd.Docker, Registry: cmd.Registry, Network: cmd.Network, DockerSocket: cmd.DockerSocket,
 		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version,
 		MaxDownloadMB: cmd.MaxDownloadMB, MaxDownloadFiles: cmd.MaxDownloadFiles},
