@@ -93,6 +93,7 @@ func TestMixedLoad(t *testing.T) {
 	var stop atomic.Bool
 	var wg sync.WaitGroup
 	var reads atomic.Int64
+	defer func() { stop.Store(true); wg.Wait() }()
 	loop := func(what string, f func() error) {
 		wg.Go(func() {
 			for !stop.Load() {
@@ -105,9 +106,11 @@ func TestMixedLoad(t *testing.T) {
 	}
 	for range 2 * maxReaders { // more than there are connections
 		loop("reading", func() error {
+			if _, err := s.ListIssues(ctx, r.ID, IssueFilter{}); err != nil {
+				return err
+			}
 			reads.Add(1)
-			_, err := s.ListIssues(ctx, r.ID, IssueFilter{})
-			return err
+			return nil
 		})
 	}
 	loop("commenting", func() error {
@@ -120,9 +123,17 @@ func TestMixedLoad(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		return err
 	})
-	deadline := time.Now().Add(2 * time.Second)
+	// Exercise sustained contention on fast machines, but don't turn this
+	// correctness test into a throughput requirement on busy race builders.
+	start := time.Now()
 	n, wal := 0, int64(0)
-	for ; time.Now().Before(deadline); n++ {
+	for ; n < 5 || reads.Load() < 5 || time.Since(start) < 2*time.Second; n++ {
+		if t.Failed() {
+			return
+		}
+		if time.Since(start) > time.Minute {
+			t.Fatalf("mixed load stalled after %d reads and %d revocations", reads.Load(), n)
+		}
 		if fi, err := os.Stat(path + "-wal"); err == nil {
 			wal = max(wal, fi.Size())
 		}
@@ -141,12 +152,7 @@ func TestMixedLoad(t *testing.T) {
 			}
 		}
 	}
-	stop.Store(true)
-	wg.Wait()
 	t.Logf("%d reads, %d revocations, a WAL of up to %d KB", reads.Load(), n, wal>>10)
-	if n < 5 || reads.Load() < 5 {
-		t.Error("that isn't a load")
-	}
 	if wal > 16*maxWAL { // the other process can delay it
 		t.Errorf("the WAL had %d MB", wal>>20)
 	}
