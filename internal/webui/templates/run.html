@@ -2,7 +2,7 @@
 <div data-live="{{if .Live}}1{{end}}">
 <div class="ih"><h1>{{.Run.Pipeline}} <span class="no">#{{.Run.Number}}</span></h1>
 <p class="meta">{{template "status" .Run.Status}} {{.Run.Trigger}} · {{if .Run.PRNumber}}<a href="{{path (printf "%s/pulls/%d" .Repo.Path .Run.PRNumber)}}">pull request #{{.Run.PRNumber}}</a>{{else}}<code>{{ref .Run.Ref}}</code>{{end}}
-· <a href="{{path (printf "%s/commit/%s" .Repo.Path .Run.SHA)}}"><code>{{sha .Run.SHA}}</code></a>{{with .Run.Actor}} · {{.}}{{end}} · {{template "time" .Run.CreatedAt}}{{with took .Run.StartedAt .Run.FinishedAt}} · {{.}}{{end}}</p></div>
+· <a href="{{path (printf "%s/commit/%s" .Repo.Path .Run.SHA)}}"><code>{{sha .Run.SHA}}</code></a>{{if .Run.IsMergeResult}} (merge result of <code>{{sha .Run.BaseSHA}}</code> + <code>{{sha .Run.HeadSHA}}</code>){{end}}{{with .Run.Actor}} · {{.}}{{end}} · {{template "time" .Run.CreatedAt}}{{with took .Run.StartedAt .Run.FinishedAt}} · {{.}}{{end}}</p></div>
 {{if .Repo.CanWrite}}{{$at := path (printf "%s/runs/%d" .Repo.Path .Run.Number)}}<div class="bar">
 {{if eq .Run.Status "approval"}}<form method="post" action="{{$at}}/approve"><button class="btn primary">Approve and run</button></form>{{end}}
 {{if .Live}}<form method="post" action="{{$at}}/cancel"><button class="btn">Cancel</button></form>

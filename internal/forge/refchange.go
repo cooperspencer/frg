@@ -221,24 +221,33 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, c store.RefChange) error {
 	mu := &f.prSyncMu[uint64(r.ID)%uint64(len(f.prSyncMu))]
 	mu.Lock()
-	defer mu.Unlock()
 	if tip, err := f.Git(r).ResolveRef(ctx, c.Ref); err != nil || tip != c.New {
+		mu.Unlock()
 		return nil
 	}
 	branch := strings.TrimPrefix(c.Ref, "refs/heads/")
 	prs, err := f.Store.OpenPRsForHead(ctx, r.ID, branch)
+	var forkPRs []*store.Issue
 	for _, pr := range prs {
 		if c.Attempts == 0 && pr.PR.HeadSHA == c.New {
 			continue // opened since the push, with its pipelines
 		}
-		base, berr := f.Store.RepoByID(ctx, pr.RepoID)
-		if berr == nil {
-			berr = f.syncPRLocked(ctx, base, pr, r, c.New, c)
+		if pr.RepoID == r.ID {
+			err = errors.Join(err, f.syncPRLocked(ctx, r, pr, r, c.New, c))
+		} else {
+			forkPRs = append(forkPRs, pr)
 		}
-		err = errors.Join(err, berr)
 	}
 	if !c.NoCI && !r.Mirror {
 		err = errors.Join(err, f.syncBasePRsLocked(ctx, r, branch, c))
+	}
+	mu.Unlock()
+	for _, pr := range forkPRs {
+		base, berr := f.Store.RepoByID(ctx, pr.RepoID)
+		if berr == nil {
+			berr = f.syncPR(ctx, base, pr, r, c.New, c)
+		}
+		err = errors.Join(err, berr)
 	}
 	return err
 }
@@ -246,8 +255,9 @@ func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, c store.RefChange) e
 // syncPR mirrors the head commit into the base repo and runs PR pipelines. c is
 // the change it follows from; for a new pull request it has only an actor.
 func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, head *store.Repo, sha string, c store.RefChange) error {
-	f.prSyncMu.Lock()
-	defer f.prSyncMu.Unlock()
+	mu := &f.prSyncMu[uint64(base.ID)%uint64(len(f.prSyncMu))]
+	mu.Lock()
+	defer mu.Unlock()
 	return f.syncPRLocked(ctx, base, pr, head, sha, c)
 }
 
@@ -439,8 +449,9 @@ func (f *Forge) dispatchMergeResultLocked(ctx context.Context, base *store.Repo,
 // refreshPRMergeResult dispatches merge-result pipelines for an open PR if
 // none exist yet for its current (headSHA, baseSHA).
 func (f *Forge) refreshPRMergeResult(ctx context.Context, base *store.Repo, pr *store.Issue, actorID int64) {
-	f.prSyncMu.Lock()
-	defer f.prSyncMu.Unlock()
+	mu := &f.prSyncMu[uint64(base.ID)%uint64(len(f.prSyncMu))]
+	mu.Lock()
+	defer mu.Unlock()
 	if pr.State != "open" || pr.PR == nil || base.Mirror {
 		return
 	}

@@ -59,7 +59,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | AddKeyWithAccess | POST /api/v1/user/ssh-keys | * | yes | yes | yes |
 | SetKeyAccess | PATCH /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
 | DeleteKey | DELETE /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
-| MergeBlockers | GET .../pulls/{n} | issues:read | — | yes | yes |
+| MergeBlockers | GET .../pulls/{n} | issues:read | yes | yes | yes |
 | Webhooks | GET .../hooks | admin | yes | yes | yes |
 | AddWebhook | POST .../hooks | admin | yes | yes | yes |
 | UpdateWebhook | PATCH .../hooks/{id} | admin | yes | yes | yes |
@@ -143,7 +143,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     PUT    .../protections/{pattern}            {push: write|admin|none, required_approvals,
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
                                                  allow_delete, block_on_requested_changes,
-                                                 require_signed_commits, admins_bypass}   (repo admin)
+                                                 require_signed_commits, merge_result_pipelines,
+                                                 admins_bypass}   (repo admin)
     DELETE .../protections/{pattern}            (repo admin)
 
     {pattern} is a branch name or glob (main, release/*). Pushes over SSH and HTTP,
@@ -186,7 +187,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## Pull requests
     GET    .../pulls?state=
     POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
-    GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports
+    GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports, merge_blockers,
+                                                merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale
     GET    .../pulls/{n}/reports                bounded test summaries, failing tests and coverage delta
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}

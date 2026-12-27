@@ -225,6 +225,7 @@
   <p class="meta">An approval by the author, or by whoever pushed the latest commits, doesn't count.</p>
   <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
   <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
+  <label class="check"><input type="checkbox" name="merge_result" value="1"{{if $r.MergeResult}} checked{{end}}> Run pull request pipelines against the merge result with this branch</label>
   <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow force pushes</label>
   <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting the branch</label>
   <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>

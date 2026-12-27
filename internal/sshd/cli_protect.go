@@ -48,6 +48,7 @@ type protectSetCmd struct {
 	BlockOnChanges bool   `default:"true" negatable:"" help:"No merging while changes are requested."`
 	AdminsBypass   bool   `help:"Repository admins can bypass the rules."`
 	RequireSigned  bool   `help:"Require all commits to have a verified GPG or SSH signature."`
+	MergeResult    bool   `help:"Run pull request pipelines against a temporary merge commit with the target branch."`
 	Repo           string `arg:"" help:"owner/name"`
 	Pattern        string `arg:"" help:"Branch or tag name or pattern, e.g. main, release/* or v*."`
 }
@@ -58,7 +59,7 @@ func (x *protectSetCmd) Run(c *CLI) error {
 		return err
 	}
 	rule := protect.Rule{Pattern: x.Pattern, Push: x.Push, Approvals: x.Approvals, AllowForce: x.AllowForce, AllowDelete: x.AllowDelete,
-		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned}
+		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned, MergeResult: x.MergeResult}
 	if x.Tag {
 		rule.Pattern = protect.TagPattern(x.Pattern)
 	}
