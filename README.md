@@ -257,8 +257,8 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   with no isolation, for trusted machines only.
 - **Limits**: a job container may have 512 processes (`--pids-limit`), but as much memory and CPU as
   the machine has, unless you set `--memory 2g` and `--cpus 2`. Do that where one job could slow down
-  others, or the server on the same machine. The limits are per job: with `--concurrency 4`, four jobs
-  can use them at once.
+  others, or the server on the same machine. The limits are per container: with `--concurrency 4`, four jobs
+  can use them at once, and each [service](#pipelines) of a job has them, too.
 - **Images**: before each job the runner asks the registry whether the image's tag points at a newer
   one. If that fails, for example offline or for an image built on the runner's machine, it uses the one
   it has. `--pull missing` asks only for images that aren't there; images given with a digest
@@ -317,7 +317,8 @@ repository. Entries in the config go by name, so update them before you rename o
 **Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
 configure their repository lists, upgrade the server, then start the updated runners. Older
 runners cannot claim jobs. Each job update now includes its attempt number so delayed updates
-from an earlier run are discarded.
+from an earlier run are discarded. Runners also say which newer job features they support: a job with
+`services:` fails with "upgrade the runner" on one that is too old, instead of running without them.
 
 ## Pipelines
 
@@ -431,6 +432,29 @@ level to supersede older builds on each push. Runs in a group execute one at a t
 Only runs that opt in can be cancelled by another run. Omit `cancel-in-progress` for deployments.
 Groups are separate for each repository, full ref, PR number and protection level.
 Running jobs stop at their next heartbeat. A run waiting for fork approval cannot cancel other runs.
+
+**Services.** A job can have up to 8 service containers, such as a database for its tests:
+
+```yaml
+  test:
+    image: golang:1.23
+    services:
+      db:                                   # the host name the job reaches it by
+        image: postgres:17-alpine
+        env: {POSTGRES_PASSWORD: test}      # one line per value; secrets aren't passed to services
+        ready: pg_isready -h 127.0.0.1 -U postgres   # run in the service until it succeeds
+        ready_timeout: 1m                   # default 2m, at most 30m
+    env: {DATABASE_URL: "postgres://postgres:test@db/postgres?sslmode=disable"}
+    steps: [go test ./...]
+```
+
+The steps start once every service is ready: its `ready` command succeeded, or without one, it is
+still running. Otherwise the job ends with an error and the service's last output. Services run on a
+network of the job's own, so other jobs can't reach them, and are removed with it (also after a
+timeout, cancellation or a killed runner). They get the runner's limits for job containers each: with
+`--memory 2g`, a job with two services can use 6 GB. They need the docker executor; the shell executor
+fails such jobs, and `ci lint` notes which jobs need it. `${{ matrix.key }}` works in their `image`,
+`env` and `ready`. The image's own command runs; there is no `command:` yet.
 
 **Building images.** Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it

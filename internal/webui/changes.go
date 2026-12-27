@@ -281,7 +281,11 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 		for _, f := range slices.Sorted(maps.Keys(pipes)) {
 			x := lintFile{File: f, Name: pipes[f].Name, Warnings: pipes[f].Warnings}
 			for _, j := range pipes[f].Expand("") {
-				x.Jobs = append(x.Jobs, j.Name)
+				if needs := j.RunnerNeeds(); needs != "" {
+					x.Jobs = append(x.Jobs, j.Name+" ("+needs+")")
+				} else {
+					x.Jobs = append(x.Jobs, j.Name)
+				}
 			}
 			d.Files = append(d.Files, x)
 		}
