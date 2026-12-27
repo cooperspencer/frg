@@ -36,6 +36,14 @@ func text(r *http.Request, name string) string {
 
 func ticked(r *http.Request, name string) bool { return r.PostFormValue(name) != "" }
 
+// keepOr is a checkbox that only ever adds: not ticked, everything stays as is.
+func keepOr(on bool) *bool {
+	if !on {
+		return nil
+	}
+	return &on
+}
+
 func formID(r *http.Request) (int64, error) {
 	id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
 	if err != nil {
@@ -107,6 +115,7 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 		NewTags   protect.Rule
 		Secrets   []forge.SecretInfo // the repository's
 		Inherited []forge.SecretInfo // its owner's
+		Refs      []string           // whose runs get protected ones
 		Mirrors   []mirrorForm
 		NewMirror mirrorForm
 	}{page: p, Section: r.PathValue("section"), NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
@@ -139,6 +148,9 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 			} else {
 				d.Inherited = append(d.Inherited, s)
 			}
+		}
+		if d.Refs, err = u.F.SecretRefs(ctx, p.Me, rp); err != nil {
+			return err
 		}
 	case "mirrors":
 		ms, err := u.F.Mirrors(ctx, p.Me, rp)
@@ -187,7 +199,9 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	case "secrets":
 		switch do {
 		case "set":
-			err = u.F.SetRepoSecret(r.Context(), p.Me, p.Repo.Repo, line(r, "name"), text(r, "value"))
+			err = u.F.SetRepoSecret(r.Context(), p.Me, p.Repo.Repo, line(r, "name"), text(r, "value"), keepOr(ticked(r, "protected")))
+		case "protect", "unprotect":
+			err = u.F.ProtectRepoSecret(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"), do == "protect")
 		case "remove":
 			err = u.F.DeleteRepoSecret(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"))
 		default:

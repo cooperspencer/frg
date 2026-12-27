@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -367,6 +368,20 @@ func (r *Repo) IsAncestor(ctx context.Context, a, b string) bool {
 	}
 	c := r.cmd(ctx, "merge-base", "--is-ancestor", a, b)
 	return c.Run() == nil
+}
+
+// RefContains reports whether ref, a full name and nothing else that git
+// could resolve ("refs/heads/x~2", or a tag called "refs/heads/x"), exists
+// and has the commit in its history.
+func (r *Repo) RefContains(ctx context.Context, ref, commit string) (bool, error) {
+	if err := safe(ref, commit); err != nil {
+		return false, err
+	}
+	out, err := r.run(ctx, nil, "for-each-ref", "--format=%(refname)", "--contains="+commit, ref)
+	if err != nil {
+		return false, err
+	}
+	return slices.Contains(strings.Split(strings.TrimSpace(string(out)), "\n"), ref), nil
 }
 
 // ------------------------------------------------------------------ trees

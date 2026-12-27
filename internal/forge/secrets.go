@@ -11,6 +11,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/config"
+	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/secretbox"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
@@ -26,6 +27,11 @@ import (
 // are encrypted with AES-256-GCM (see package secretbox) and can never be read
 // back through the TUI, CLI or API — only jobs receive them, and only the ones
 // they list under `secrets:`.
+//
+// Anyone with write access can push a branch whose pipeline prints a secret.
+// A protected secret is therefore only for runs on branches and tags that a
+// writer can't change alone (protect.Rule.Reviewed); JobSecrets decides that
+// when a runner takes the job.
 
 const maxSecretSize = 64 << 10
 
@@ -37,6 +43,8 @@ type SecretInfo struct {
 	Owner string
 	// Overridden: an inherited secret shadowed by a repository secret.
 	Overridden bool
+	// Protected: only for runs on protected branches and tags.
+	Protected bool
 }
 
 // loadSecretBox picks the secret-encryption key: FRG_SECRET_KEY, then
@@ -169,7 +177,7 @@ func (f *Forge) CanManageOwnerSecrets(ctx context.Context, actor, owner *store.U
 	return actor.SiteAdmin() || actor.ID == owner.ID
 }
 
-func (f *Forge) setSecret(ctx context.Context, sc store.SecretScope, name, value string) error {
+func (f *Forge) setSecret(ctx context.Context, sc store.SecretScope, name, value string, protected *bool) error {
 	n, err := ci.NormalizeSecretName(name)
 	if err != nil {
 		return err
@@ -180,27 +188,61 @@ func (f *Forge) setSecret(ctx context.Context, sc store.SecretScope, name, value
 	if len(value) > maxSecretSize {
 		return fmt.Errorf("secret value too large (max %d KiB)", maxSecretSize>>10)
 	}
-	return f.Store.SetSecret(ctx, sc, n, f.box.Seal(value, sc.Binding(n)), true)
+	return f.Store.SetSecret(ctx, sc, n, f.box.Seal(value, sc.Binding(n)), true, protected)
 }
 
-func (f *Forge) deleteSecret(ctx context.Context, sc store.SecretScope, name string) error {
-	err := f.Store.DeleteSecret(ctx, sc, strings.ToUpper(strings.TrimSpace(name)))
+func (f *Forge) protectSecret(ctx context.Context, sc store.SecretScope, name string, on bool) error {
+	return noSecret(name, f.Store.ProtectSecret(ctx, sc, secretName(name), on))
+}
+
+func secretName(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
+
+func noSecret(name string, err error) error {
 	if errors.Is(err, store.ErrNotFound) {
 		return fmt.Errorf("%w: no secret named %q", ErrNotFound, name)
 	}
 	return err
 }
 
+func (f *Forge) deleteSecret(ctx context.Context, sc store.SecretScope, name string) error {
+	return noSecret(name, f.Store.DeleteSecret(ctx, sc, secretName(name)))
+}
+
 // ---------------------------------------------------------- repository level
 
-func (f *Forge) SetRepoSecret(ctx context.Context, actor *store.User, r *store.Repo, name, value string) error {
+// SetRepoSecret saves a value. protected nil keeps the protection of a secret
+// that exists already.
+func (f *Forge) SetRepoSecret(ctx context.Context, actor *store.User, r *store.Repo, name, value string, protected *bool) error {
 	if !f.canManageRepoSecrets(ctx, actor, r) {
 		return ErrForbidden
 	}
-	if err := f.setSecret(ctx, store.SecretScope{RepoID: r.ID}, name, value); err != nil {
+	if err := f.setSecret(ctx, store.SecretScope{RepoID: r.ID}, name, value, protected); err != nil {
 		return err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s set secret %s", actor.Name, strings.ToUpper(strings.TrimSpace(name))))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s set secret %s%s", actor.Name, secretName(name), protection(protected)))
+	return nil
+}
+
+// protection is what an event adds about a secret whose protection was given.
+func protection(on *bool) string {
+	switch {
+	case on == nil:
+		return ""
+	case *on:
+		return " (protected)"
+	}
+	return " (not protected)"
+}
+
+// ProtectRepoSecret changes who gets a secret, but not its value.
+func (f *Forge) ProtectRepoSecret(ctx context.Context, actor *store.User, r *store.Repo, name string, on bool) error {
+	if !f.canManageRepoSecrets(ctx, actor, r) {
+		return ErrForbidden
+	}
+	if err := f.protectSecret(ctx, store.SecretScope{RepoID: r.ID}, name, on); err != nil {
+		return err
+	}
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s changed secret %s%s", actor.Name, secretName(name), protection(&on)))
 	return nil
 }
 
@@ -211,7 +253,7 @@ func (f *Forge) DeleteRepoSecret(ctx context.Context, actor *store.User, r *stor
 	if err := f.deleteSecret(ctx, store.SecretScope{RepoID: r.ID}, name); err != nil {
 		return err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed secret %s", actor.Name, strings.ToUpper(strings.TrimSpace(name))))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed secret %s", actor.Name, secretName(name)))
 	return nil
 }
 
@@ -233,21 +275,34 @@ func (f *Forge) RepoSecrets(ctx context.Context, actor *store.User, r *store.Rep
 	var out []SecretInfo
 	for _, s := range own {
 		have[s.Name] = true
-		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt})
+		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt, Protected: s.Protected})
 	}
 	for _, s := range inherited {
-		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt, Owner: r.Owner, Overridden: have[s.Name]})
+		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt, Owner: r.Owner, Overridden: have[s.Name], Protected: s.Protected})
 	}
 	return out, nil
 }
 
 // --------------------------------------------------------------- owner level
 
-func (f *Forge) SetOwnerSecret(ctx context.Context, actor, owner *store.User, name, value string) error {
+// SetOwnerSecret is SetRepoSecret for a user or organization.
+func (f *Forge) SetOwnerSecret(ctx context.Context, actor, owner *store.User, name, value string, protected *bool) error {
 	if !f.CanManageOwnerSecrets(ctx, actor, owner) {
 		return ErrForbidden
 	}
-	return f.setSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, value)
+	return f.setSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, value, protected)
+}
+
+// ProtectOwnerSecret is ProtectRepoSecret for a user or organization.
+func (f *Forge) ProtectOwnerSecret(ctx context.Context, actor, owner *store.User, name string, on bool) error {
+	if !f.CanManageOwnerSecrets(ctx, actor, owner) {
+		return ErrForbidden
+	}
+	if err := f.protectSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, on); err != nil {
+		return err
+	}
+	f.audit(actor).Str("owner", owner.Name).Str("secret", secretName(name)).Bool("protected", on).Msg("changed who gets a CI secret")
+	return nil
 }
 
 func (f *Forge) DeleteOwnerSecret(ctx context.Context, actor, owner *store.User, name string) error {
@@ -267,47 +322,159 @@ func (f *Forge) OwnerSecrets(ctx context.Context, actor, owner *store.User) ([]S
 	}
 	out := make([]SecretInfo, 0, len(ss))
 	for _, s := range ss {
-		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt})
+		out = append(out, SecretInfo{Name: s.Name, UpdatedAt: s.CreatedAt, Protected: s.Protected})
 	}
 	return out, nil
 }
 
 // ------------------------------------------------------------------- jobs
 
-// JobSecrets decrypts the named secrets for a job in repository r: repository
-// secrets first, then the owner's. Names that are not defined anywhere are
-// returned in missing; a secret that exists but cannot be decrypted is an
-// error, so the job fails loudly instead of running with an empty value.
-func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, names []string) (vals map[string]string, missing []string, err error) {
-	vals = map[string]string{}
+// JobSecrets are the secrets of one job.
+type JobSecrets struct {
+	Values  map[string]string
+	Missing []string // listed, but not defined anywhere
+	// Withheld are protected secrets the run may not have, and Reason why.
+	Withheld []string
+	Reason   string
+}
+
+// JobSecrets decrypts the named secrets for a job of run in repository r:
+// repository secrets first, then the owner's. A secret that exists but cannot
+// be decrypted is an error, so the job fails loudly instead of running with an
+// empty value. A withheld secret is never replaced by the owner's of the same
+// name, which would be a different value.
+func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, run *store.Run, names []string) (*JobSecrets, error) {
+	out := &JobSecrets{Values: map[string]string{}}
 	if len(names) == 0 {
-		return vals, nil, nil
+		return out, nil
 	}
 	byName := map[string]store.Secret{}
 	for _, sc := range []store.SecretScope{{OwnerID: r.OwnerID}, {RepoID: r.ID}} { // repo last: it wins
 		ss, err := f.Store.Secrets(ctx, sc)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for _, s := range ss {
 			byName[s.Name] = s
 		}
 	}
+	checked := false
 	for _, name := range names {
 		n := strings.ToUpper(name)
 		s, ok := byName[n]
 		if !ok {
-			missing = append(missing, n)
+			out.Missing = append(out.Missing, n)
 			continue
+		}
+		if s.Protected {
+			if !checked {
+				var err error
+				if out.Reason, err = f.withhold(ctx, r, run); err != nil {
+					return nil, err
+				}
+				checked = true
+			}
+			if out.Reason != "" {
+				out.Withheld = append(out.Withheld, n)
+				continue
+			}
 		}
 		v := s.Value
 		if s.Encrypted {
+			var err error
 			if v, err = f.box.Open(s.Value, s.Scope.Binding(s.Name)); err != nil {
-				return nil, nil, fmt.Errorf("secret %s: %w", n, err)
+				return nil, fmt.Errorf("secret %s: %w", n, err)
 			}
 		}
-		vals[n] = v
+		out.Values[n] = v
 	}
-	sort.Strings(missing)
-	return vals, missing, nil
+	sort.Strings(out.Missing)
+	sort.Strings(out.Withheld)
+	return out, nil
+}
+
+// withhold says why run gets no protected secrets, or nothing if it does. It
+// must have started on a protected branch or tag, and still be on one: a
+// rerun may come long after the run, and what was pushed before the branch was
+// protected could be anyone's.
+func (f *Forge) withhold(ctx context.Context, r *store.Repo, run *store.Run) (string, error) {
+	if run.PRNumber > 0 {
+		return "pull requests don't get them", nil
+	}
+	why, err := f.unprotected(ctx, r, run.Ref, run.SHA)
+	if why == "" && err == nil && !run.Protected {
+		why = refTitle(run.Ref) + " wasn't protected like this when the run started; start a new run"
+	}
+	return why, err
+}
+
+// onProtected decides it for a run that starts now.
+func (f *Forge) onProtected(ctx context.Context, r *store.Repo, ref, sha string) bool {
+	why, err := f.unprotected(ctx, r, ref, sha)
+	if err != nil {
+		f.Log.Error().Err(err).Str("repo", r.FullName()).Str("ref", ref).Msg("checking whether a run is on a protected branch or tag")
+	}
+	return err == nil && why == ""
+}
+
+// unprotected says why sha isn't on a protected branch or tag called ref, or
+// nothing if it is.
+func (f *Forge) unprotected(ctx context.Context, r *store.Repo, ref, sha string) (string, error) {
+	if r.Mirror {
+		return "a mirror takes its commits from another server, where the rules here don't apply", nil
+	}
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return "", err
+	}
+	var rule protect.Rule
+	if tag, ok := strings.CutPrefix(ref, protect.TagPrefix); ok {
+		rule, _ = protect.EffectiveTag(rules, tag)
+	} else if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
+		rule, _ = protect.Effective(rules, branch)
+	} else {
+		return "the run isn't on a branch or tag", nil
+	}
+	if !rule.Reviewed() {
+		return "people with write access can change " + refTitle(ref) + " by themselves; protect it so that only admins push, or changes need an approval", nil
+	}
+	ok, err := f.Git(r).RefContains(ctx, ref, sha)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "commit " + shortSHA(sha) + " isn't on " + refTitle(ref), nil
+	}
+	return "", nil
+}
+
+func refTitle(ref string) string {
+	if tag, ok := strings.CutPrefix(ref, protect.TagPrefix); ok {
+		return "tag " + tag
+	}
+	return "branch " + strings.TrimPrefix(ref, "refs/heads/")
+}
+
+// NoSecretRefs is what to do if SecretRefs finds none.
+const NoSecretRefs = "protect a branch or tags so that only admins push, or changes need an approval"
+
+// SecretRefs names the branches and tags of r whose runs get protected
+// secrets, by the patterns of their rules.
+func (f *Forge) SecretRefs(ctx context.Context, actor *store.User, r *store.Repo) ([]string, error) {
+	rules, err := f.Protections(ctx, actor, r)
+	if err != nil || r.Mirror {
+		return nil, err
+	}
+	var out []string
+	for _, rule := range rules {
+		same := protect.Effective
+		if rule.IsTag() {
+			same = protect.EffectiveTag
+		}
+		// other rules may cover the same names and make it stricter
+		if all, ok := same(rules, rule.Name()); rule.Reviewed() || ok && all.Reviewed() {
+			out = append(out, rule.Title())
+		}
+	}
+	return out, nil
 }

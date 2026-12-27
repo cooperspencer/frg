@@ -66,14 +66,30 @@ type Secret struct {
 	CreatedAt time.Time
 	Value     string // as stored: ciphertext when Encrypted
 	Encrypted bool
+	Protected bool // only for runs on protected branches and tags
 }
 
-func (s *Store) SetSecret(ctx context.Context, sc SecretScope, name, value string, encrypted bool) error {
+// SetSecret saves a value. protected nil keeps what a secret that exists
+// already has; a new one is then unprotected.
+func (s *Store) SetSecret(ctx context.Context, sc SecretScope, name, value string, encrypted bool, protected *bool) error {
 	table, col, id := sc.sql()
-	_, err := s.db.ExecContext(ctx, `INSERT INTO `+table+`(`+col+`,name,value,encrypted,created_at) VALUES (?,?,?,?,?)
-		ON CONFLICT(`+col+`,name) DO UPDATE SET value=excluded.value, encrypted=excluded.encrypted, created_at=excluded.created_at`,
-		id, name, value, encrypted, now())
+	_, err := s.db.ExecContext(ctx, `INSERT INTO `+table+`(`+col+`,name,value,encrypted,created_at,protected) VALUES (?1,?2,?3,?4,?5,COALESCE(?6,0))
+		ON CONFLICT(`+col+`,name) DO UPDATE SET value=excluded.value, encrypted=excluded.encrypted, created_at=excluded.created_at, protected=COALESCE(?6,protected)`,
+		id, name, value, encrypted, now(), protected)
 	return err
+}
+
+// ProtectSecret changes only whether a secret is protected.
+func (s *Store) ProtectSecret(ctx context.Context, sc SecretScope, name string, on bool) error {
+	table, col, id := sc.sql()
+	res, err := s.db.ExecContext(ctx, `UPDATE `+table+` SET protected=? WHERE `+col+`=? AND name=?`, on, id, name)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // UpdateSecretValue rewrites a value in place (re-encryption) without
@@ -99,7 +115,7 @@ func (s *Store) DeleteSecret(ctx context.Context, sc SecretScope, name string) e
 // Secrets lists the secrets of one scope, sorted by name, values included.
 func (s *Store) Secrets(ctx context.Context, sc SecretScope) ([]Secret, error) {
 	table, col, id := sc.sql()
-	out, err := s.scanSecrets(ctx, `SELECT 0, 0, name, value, encrypted, created_at FROM `+table+` WHERE `+col+`=? ORDER BY name`, id)
+	out, err := s.scanSecrets(ctx, `SELECT 0, 0, name, value, encrypted, protected, created_at FROM `+table+` WHERE `+col+`=? ORDER BY name`, id)
 	for i := range out {
 		out[i].Scope = sc
 	}
@@ -108,8 +124,8 @@ func (s *Store) Secrets(ctx context.Context, sc SecretScope) ([]Secret, error) {
 
 // AllSecrets returns every secret of every scope (for key migration).
 func (s *Store) AllSecrets(ctx context.Context) ([]Secret, error) {
-	return s.scanSecrets(ctx, `SELECT repo_id, 0, name, value, encrypted, created_at FROM secrets
-		UNION ALL SELECT 0, owner_id, name, value, encrypted, created_at FROM owner_secrets`)
+	return s.scanSecrets(ctx, `SELECT repo_id, 0, name, value, encrypted, protected, created_at FROM secrets
+		UNION ALL SELECT 0, owner_id, name, value, encrypted, protected, created_at FROM owner_secrets`)
 }
 
 func (s *Store) scanSecrets(ctx context.Context, q string, args ...any) ([]Secret, error) {
@@ -122,7 +138,7 @@ func (s *Store) scanSecrets(ctx context.Context, q string, args ...any) ([]Secre
 	for rows.Next() {
 		var sc Secret
 		var ts int64
-		if err := rows.Scan(&sc.Scope.RepoID, &sc.Scope.OwnerID, &sc.Name, &sc.Value, &sc.Encrypted, &ts); err != nil {
+		if err := rows.Scan(&sc.Scope.RepoID, &sc.Scope.OwnerID, &sc.Name, &sc.Value, &sc.Encrypted, &sc.Protected, &ts); err != nil {
 			return nil, err
 		}
 		sc.CreatedAt = time.Unix(ts, 0)
@@ -304,6 +320,7 @@ type Run struct {
 	Status     string
 	Error      string
 	Warnings   []string // parts of the pipeline file that have no effect
+	Protected  bool     // started on a protected branch or tag; see forge.JobSecrets
 	CreatedAt  time.Time
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -351,14 +368,14 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.pr_number, COALESCE(u.name,''),
-	r.status, r.error, r.warnings, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.protected, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var warn string
 	var c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.PRNumber, &r.Actor,
-		&r.Status, &r.Error, &warn, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &r.Protected, &c, &st, &f); err != nil {
 		return nil, notFound(err)
 	}
 	if warn != "" {
@@ -408,8 +425,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now())
 	if err != nil {
 		return nil, err
 	}

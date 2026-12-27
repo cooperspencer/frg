@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -272,11 +273,11 @@ func accountTab(ctx *Ctx) *Tab {
 		}
 		ss, _ := f.OwnerSecrets(c, ctx.User, ctx.User)
 		for _, sc := range ss {
-			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("secret"), sc.Name, st.Faint.Render("•••••• inherited by all your repositories"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: accountItem{kind: "secret", name: sc.Name}})
+			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("secret"), sc.Name, st.Faint.Render("•••••• " + protectedNote(sc) + "inherited by all your repositories"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: accountItem{kind: "secret", name: sc.Name}})
 		}
 		return rows
 	}
-	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
+	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"P", "protect secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "enter":
@@ -321,9 +322,14 @@ func accountTab(ctx *Ctx) *Tab {
 		case "t":
 			return push(newTokenForm(ctx)), true
 		case "s":
-			return push(secretForm(ctx, "Set CI secret for all your repositories", func(name, value string) error {
-				return f.SetOwnerSecret(c, ctx.User, ctx.User, name, value)
+			return push(secretForm(ctx, "Set CI secret for all your repositories", "", func(name, value string, protected *bool) error {
+				return f.SetOwnerSecret(c, ctx.User, ctx.User, name, value, protected)
 			})), true
+		case "P":
+			if row == nil || row.Data.(accountItem).kind != "secret" {
+				return toastErr(fmt.Errorf("select a secret first")), true
+			}
+			return toggleOwnerSecret(ctx, ctx.User, row.Data.(accountItem).name), true
 		case "R":
 			return push(renameForm(ctx, ctx.User, pop)), true
 		case "e":
@@ -492,17 +498,21 @@ func ownerSecretsTab(ctx *Ctx, owner *store.User) *Tab {
 		t.List.Empty = "No secrets. Press s to add one."
 		var rows []Row
 		for _, sc := range ss {
-			rows = append(rows, Row{Cols: []string{sc.Name, st.Faint.Render("••••••"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: sc.Name})
+			rows = append(rows, Row{Cols: []string{sc.Name, st.Faint.Render(strings.TrimSuffix("•••••• "+protectedNote(sc), " · ")), st.Faint.Render(ago(sc.UpdatedAt))}, Data: sc.Name})
 		}
 		return rows
 	}
-	t.Keys = []Key{{"s", "set secret"}, {"d", "remove"}}
+	t.Keys = []Key{{"s", "set secret"}, {"P", "protect"}, {"d", "remove"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "s":
-			return push(secretForm(ctx, "Set "+owner.Name+" secret", func(name, value string) error {
-				return f.SetOwnerSecret(c, ctx.User, owner, name, value)
+			return push(secretForm(ctx, "Set "+owner.Name+" secret", "", func(name, value string, protected *bool) error {
+				return f.SetOwnerSecret(c, ctx.User, owner, name, value, protected)
 			})), true
+		case "P":
+			if row != nil {
+				return toggleOwnerSecret(ctx, owner, row.Data.(string)), true
+			}
 		case "d":
 			if row != nil {
 				name := row.Data.(string)
@@ -516,12 +526,47 @@ func ownerSecretsTab(ctx *Ctx, owner *store.User) *Tab {
 	return t
 }
 
-func secretForm(ctx *Ctx, title string, save func(name, value string) error) Page {
+func protectedNote(sc forge.SecretInfo) string {
+	if sc.Protected {
+		return "protected · "
+	}
+	return ""
+}
+
+// toggleSecret protects a secret, or stops protecting it.
+func toggleSecret(list func() ([]forge.SecretInfo, error), name string, set func(on bool) error) tea.Cmd {
+	ss, err := list()
+	if err != nil {
+		return toastErr(err)
+	}
+	on := !slices.ContainsFunc(ss, func(s forge.SecretInfo) bool { return s.Name == name && s.Owner == "" && s.Protected })
+	msg := name + " is for runs on every branch and tag now"
+	if on {
+		msg = name + " is only for protected branches and tags now"
+	}
+	return do(func() error { return set(on) }, msg, refreshCmd)
+}
+
+func toggleOwnerSecret(ctx *Ctx, owner *store.User, name string) tea.Cmd {
+	return toggleSecret(func() ([]forge.SecretInfo, error) { return ctx.F.OwnerSecrets(ctx.Ctx, ctx.User, owner) }, name,
+		func(on bool) error { return ctx.F.ProtectOwnerSecret(ctx.Ctx, ctx.User, owner, name, on) })
+}
+
+// secretForm sets a secret; where says which runs get protected ones.
+func secretForm(ctx *Ctx, title, where string, save func(name, value string, protected *bool) error) Page {
+	if where == "" {
+		where = "those that need an admin or an approval to change"
+	}
 	return NewForm(ctx, title, []*Field{
 		{Label: "Name", Placeholder: "DEPLOY_TOKEN", Hint: "letters, digits, _ (upper-cased)"},
 		{Label: "Value", Secret: true, Hint: "encrypted; only jobs that list it under secrets: receive it"},
+		{Label: "Protected", Checkbox: true, Placeholder: "only for protected branches and tags", Hint: where + " (an existing secret stays protected)"},
 	}, func(v map[string]string) (tea.Cmd, error) {
-		if err := save(v["Name"], v["Value"]); err != nil {
+		var protected *bool
+		if on := v["Protected"] == "true"; on {
+			protected = &on
+		}
+		if err := save(v["Name"], v["Value"], protected); err != nil {
 			return nil, err
 		}
 		return tea.Sequence(pop, toast("secret saved")), nil

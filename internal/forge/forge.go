@@ -799,7 +799,7 @@ func (f *Forge) postReceive(ctx context.Context, actor *store.User, r *store.Rep
 		}
 		if opt.noCI {
 			// mirrored commits don't run pipelines unless the mirror says so
-		} else if _, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: kind, Ref: u.Ref, SHA: u.New, ActorID: actorID, ChangedFiles: changed}); err != nil {
+		} else if _, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: kind, Ref: u.Ref, SHA: u.New, ActorID: actorID, ChangedFiles: changed, Protected: f.onProtected(ctx, r, u.Ref, u.New)}); err != nil {
 			f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("dispatch")
 		}
 
@@ -1198,7 +1198,7 @@ func (f *Forge) TriggerManual(ctx context.Context, actor *store.User, r *store.R
 		}
 		full = ref
 	}
-	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline})
+	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline, Protected: f.onProtected(ctx, r, full, sha)})
 	if err == nil && len(runs) == 0 {
 		return nil, fmt.Errorf("no pipeline accepts manual triggers (add `on: {manual: true}` or name one explicitly)")
 	}

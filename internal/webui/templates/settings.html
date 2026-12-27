@@ -39,7 +39,8 @@
 
 {{else if eq .Section "secrets"}}
 {{template "secrets" dict "List" .Secrets "To" $to "Hint" "For the pipelines of this repository."}}
-{{if .Inherited}}<h2>From {{.Repo.Owner}}</h2><ul class="list">{{range .Inherited}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">{{if .Overridden}}replaced by this repository's own{{else}}available here{{end}}</span></span></li>{{end}}</ul>{{end}}
+<p class="meta">{{if .Refs}}Runs that get protected secrets here: {{join .Refs ", "}}.{{else}}No run gets protected secrets here yet: <a href="/{{.Repo.FullName}}/settings/branches">protect a branch or tags</a> so that only admins push, or changes need an approval.{{end}}</p>
+{{if .Inherited}}<h2>From {{.Repo.Owner}}</h2><ul class="list">{{range .Inherited}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">{{if .Overridden}}replaced by this repository's own{{else}}available here{{end}}{{if .Protected}} · protected{{end}}</span></span></li>{{end}}</ul>{{end}}
 
 {{else}}
 <p class="meta">Mirrors keep this repository in step with one on another server.</p>

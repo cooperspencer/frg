@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,6 +30,9 @@ type secretCmds struct {
 	List secretListCmd `cmd:"" help:"List CI secret names (of a repository, or a user's/organization's inherited ones)."`
 	Set  secretSetCmd  `cmd:"" help:"Set a secret (the value is read from stdin if omitted)."`
 	Rm   secretRmCmd   `cmd:"" help:"Delete a secret."`
+
+	Protect   secretProtectCmd   `cmd:"" help:"Give a secret only to runs on protected branches and tags."`
+	Unprotect secretUnprotectCmd `cmd:"" help:"Give a secret to runs on every branch and tag again."`
 }
 
 type runArgs struct {
@@ -325,14 +329,35 @@ func (x *secretListCmd) Run(c *CLI) error {
 	}
 	for _, s := range ss {
 		from := ""
+		if s.Protected {
+			from = "\tprotected"
+		}
 		if s.Owner != "" {
-			from = "\tinherited from " + s.Owner
+			from += "\tinherited from " + s.Owner
 			if s.Overridden {
 				from += " (overridden by repo)"
 			}
 		}
 		fmt.Fprintf(c.Out, "%s\t(updated %s)%s\n", s.Name, ts(s.UpdatedAt), from)
 	}
+	if r != nil && slices.ContainsFunc(ss, func(s forge.SecretInfo) bool { return s.Protected }) {
+		return c.secretRefs(r)
+	}
+	return nil
+}
+
+// secretRefs tells where a repository's protected secrets go, and what to do
+// if that is nowhere.
+func (c *CLI) secretRefs(r *store.Repo) error {
+	refs, err := c.F.SecretRefs(c.Ctx, c.User, r)
+	if err != nil {
+		return err
+	}
+	if len(refs) == 0 {
+		fmt.Fprintln(c.Out, "no run gets the protected secrets yet: "+forge.NoSecretRefs)
+		return nil
+	}
+	fmt.Fprintln(c.Out, "runs that get the protected secrets: "+strings.Join(refs, ", "))
 	return nil
 }
 
@@ -340,6 +365,8 @@ type secretSetCmd struct {
 	Target string   `arg:"" placeholder:"owner/name|owner" help:"A repository, or a user or organization."`
 	Name   string   `arg:""`
 	Value  []string `arg:"" optional:"" help:"The value (default: read from stdin, which keeps it out of shell history)."`
+
+	Protected *bool `negatable:"" help:"Only for runs on protected branches and tags (default: as before; no for a new secret)."`
 }
 
 func (x *secretSetCmd) Run(c *CLI) error {
@@ -358,15 +385,46 @@ func (x *secretSetCmd) Run(c *CLI) error {
 		val = strings.TrimRight(string(b), "\r\n")
 	}
 	if r != nil {
-		err = c.F.SetRepoSecret(c.Ctx, c.User, r, x.Name, val)
+		err = c.F.SetRepoSecret(c.Ctx, c.User, r, x.Name, val, x.Protected)
 	} else {
-		err = c.F.SetOwnerSecret(c.Ctx, c.User, o, x.Name, val)
+		err = c.F.SetOwnerSecret(c.Ctx, c.User, o, x.Name, val, x.Protected)
 	}
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(c.Out, "secret", strings.ToUpper(x.Name), "saved")
+	if r != nil && x.Protected != nil && *x.Protected {
+		return c.secretRefs(r)
+	}
 	return nil
+}
+
+type secretProtectCmd struct {
+	Target string `arg:"" placeholder:"owner/name|owner" help:"A repository, or a user or organization."`
+	Name   string `arg:""`
+}
+
+func (x *secretProtectCmd) Run(c *CLI) error { return c.protectSecret(x.Target, x.Name, true) }
+
+type secretUnprotectCmd struct {
+	Target string `arg:"" placeholder:"owner/name|owner" help:"A repository, or a user or organization."`
+	Name   string `arg:""`
+}
+
+func (x *secretUnprotectCmd) Run(c *CLI) error { return c.protectSecret(x.Target, x.Name, false) }
+
+func (c *CLI) protectSecret(target, name string, on bool) error {
+	r, o, err := c.secretTarget(target)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		return c.F.ProtectOwnerSecret(c.Ctx, c.User, o, name, on)
+	}
+	if err := c.F.ProtectRepoSecret(c.Ctx, c.User, r, name, on); err != nil || !on {
+		return err
+	}
+	return c.secretRefs(r)
 }
 
 type secretRmCmd struct {

@@ -1533,7 +1533,7 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request, u *store.Us
 func secretsJSON(ss []forge.SecretInfo) []map[string]any {
 	out := []map[string]any{}
 	for _, sc := range ss {
-		m := map[string]any{"name": sc.Name, "updated_at": sc.UpdatedAt, "scope": "repo"}
+		m := map[string]any{"name": sc.Name, "updated_at": sc.UpdatedAt, "scope": "repo", "protected": sc.Protected}
 		if sc.Owner != "" {
 			m["scope"], m["owner"], m["overridden"] = "owner", sc.Owner, sc.Overridden
 		}
@@ -1555,16 +1555,35 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request, u *store.Us
 	return nil
 }
 
+// secretReq: without a value, only the protection changes; without protected,
+// an existing secret keeps what it has.
+type secretReq struct {
+	Value     *string `json:"value"`
+	Protected *bool   `json:"protected"`
+}
+
+func (q secretReq) value() string {
+	if q.Value == nil {
+		return ""
+	}
+	return *q.Value
+}
+
 func (s *Server) putSecret(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	rp, err := s.repo(r, u, store.AccessAdmin)
 	if err != nil {
 		return err
 	}
-	var req struct{ Value string }
+	var req secretReq
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if err := s.F.SetRepoSecret(r.Context(), u, rp, r.PathValue("name"), req.Value); err != nil {
+	if req.Value == nil && req.Protected != nil {
+		err = s.F.ProtectRepoSecret(r.Context(), u, rp, r.PathValue("name"), *req.Protected)
+	} else {
+		err = s.F.SetRepoSecret(r.Context(), u, rp, r.PathValue("name"), req.value(), req.Protected)
+	}
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(204)
@@ -1617,11 +1636,16 @@ func (s *Server) putOwnerSecret(w http.ResponseWriter, r *http.Request, u *store
 	if err != nil {
 		return err
 	}
-	var req struct{ Value string }
+	var req secretReq
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if err := s.F.SetOwnerSecret(r.Context(), u, o, r.PathValue("secret"), req.Value); err != nil {
+	if req.Value == nil && req.Protected != nil {
+		err = s.F.ProtectOwnerSecret(r.Context(), u, o, r.PathValue("secret"), *req.Protected)
+	} else {
+		err = s.F.SetOwnerSecret(r.Context(), u, o, r.PathValue("secret"), req.value(), req.Protected)
+	}
+	if err != nil {
 		return err
 	}
 	w.WriteHeader(204)

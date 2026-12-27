@@ -86,7 +86,7 @@ func (f *Forge) RunSchedules(ctx context.Context, t time.Time) (int, error) {
 			if !p.DueAt(t) {
 				continue
 			}
-			runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: "schedule", Ref: ref, SHA: sha, Only: file})
+			runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: "schedule", Ref: ref, SHA: sha, Only: file, Protected: f.onProtected(ctx, r, ref, sha)})
 			if err != nil {
 				f.Log.Error().Err(err).Str("repo", r.FullName()).Str("file", file).Msg("scheduled pipeline")
 				continue

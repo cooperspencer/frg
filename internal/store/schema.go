@@ -617,4 +617,12 @@ ALTER TABLE web_sessions ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0; -- w
 
 	// 22: parts of a pipeline file that have no effect, one per line
 	`ALTER TABLE pipeline_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '';`,
+
+	// 23: secrets only for protected branches and tags, and whether a run
+	// started on one (runs from before this don't count)
+	`
+ALTER TABLE secrets ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE owner_secrets ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipeline_runs ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+`,
 }

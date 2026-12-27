@@ -129,6 +129,20 @@ func (r Rule) matches(name string) bool {
 	return ok
 }
 
+// Reviewed reports whether nobody with only write access can change what the
+// rule covers by themselves: pushing is for admins, or changes need a pull
+// request that somebody else approved. A rule that just forbids force pushes
+// doesn't count. Use it on the effective rule.
+func (r Rule) Reviewed() bool {
+	switch r.Push {
+	case PushAdmin:
+		return true // merging is for admins then, too
+	case PushNone:
+		return r.IsTag() || r.Approvals > 0
+	}
+	return false
+}
+
 // Summary describes a rule in a few words.
 func (r Rule) Summary() string {
 	if r.IsTag() {
