@@ -528,7 +528,7 @@ func (u *UI) artifact(w http.ResponseWriter, r *http.Request) error {
 	if _, _, err := u.jobOf(r, a.JobID); err != nil {
 		return err
 	}
-	f, err := os.Open(a.Path)
+	f, err := os.Open(u.F.ArtifactPath(a))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return store.ErrNotFound

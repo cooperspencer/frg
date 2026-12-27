@@ -1,6 +1,6 @@
 //go:build !windows
 
-package runner
+package filelock
 
 import (
 	"errors"
@@ -8,9 +8,9 @@ import (
 	"syscall"
 )
 
-// lockFile opens path and locks it until it is closed or the process ends. The
+// Lock opens path and locks it until it is closed or the process ends. The
 // lock isn't passed on to processes that this one starts.
-func lockFile(path string) (*os.File, error) {
+func Lock(path string) (*os.File, error) {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
 		return nil, err
@@ -18,7 +18,7 @@ func lockFile(path string) (*os.File, error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errLocked
+			return nil, ErrLocked
 		}
 		return nil, err
 	}
@@ -31,7 +31,7 @@ func lockFile(path string) (*os.File, error) {
 	}
 	if !os.SameFile(have, now) {
 		f.Close()
-		return nil, errLocked
+		return nil, ErrLocked
 	}
 	return f, nil
 }

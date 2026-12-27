@@ -261,7 +261,7 @@ func (x *ciArtifactCmd) Run(c *CLI) error {
 	if err != nil || run.RepoID != r.ID {
 		return store.ErrNotFound
 	}
-	f, err := os.Open(a.Path)
+	f, err := os.Open(c.F.ArtifactPath(a))
 	if err != nil {
 		return err
 	}

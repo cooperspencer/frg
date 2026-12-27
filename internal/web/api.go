@@ -1557,7 +1557,7 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request, u *store.Us
 	if err != nil || run.RepoID != rp.ID {
 		return store.ErrNotFound
 	}
-	f, err := os.Open(a.Path)
+	f, err := os.Open(s.F.ArtifactPath(a))
 	if err != nil {
 		return err
 	}
