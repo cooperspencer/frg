@@ -410,6 +410,12 @@ To keep a build for good, publish it as a [package](#packages).
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
+**Concurrent runs.** Add `concurrency: {group: build, cancel-in-progress: true}` at the top
+level to supersede older builds on each push. Runs in a group execute one at a time, in order.
+Only runs that opt in can be cancelled by another run. Omit `cancel-in-progress` for deployments.
+Groups are separate for each repository, full ref, PR number and protection level.
+Running jobs stop at their next heartbeat. A run waiting for fork approval cannot cancel other runs.
+
 **Building images.** Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
 serves (`runner repos`). Only jobs explicitly requesting `runs-on: docker-socket` on this

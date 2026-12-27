@@ -143,6 +143,9 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		if r, err := o.started(ctx, repo, t, file); err == nil {
 			// before the server stopped; only its event may be missing
+			if err := o.supersede(ctx, r); err != nil {
+				return runs, err
+			}
 			if err := o.recordStart(ctx, repo, t, r); err != nil {
 				return runs, err
 			}
@@ -170,7 +173,11 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 				}
 			}
 		}
-		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
+		var group Concurrency
+		if p.Concurrency != nil {
+			group = *p.Concurrency
+		}
+		r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
 			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
@@ -178,6 +185,9 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		runs = append(runs, r)
 		if o.Step != nil {
 			o.Step("run created")
+		}
+		if err := o.supersede(ctx, r); err != nil {
+			return runs, err
 		}
 		if err := o.recordStart(ctx, repo, t, r); err != nil {
 			return runs, err
@@ -480,4 +490,20 @@ func (o *Orchestrator) Loop(ctx context.Context) {
 			o.Reap(ctx)
 		}
 	}
+}
+
+func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {
+	if !r.Supersede || r.Group == "" || r.Status == store.StatusApproval || store.IsTerminal(r.Status) {
+		return nil
+	}
+	ids, err := o.Store.SupersededRuns(ctx, r)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := o.Cancel(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }

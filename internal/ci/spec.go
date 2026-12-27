@@ -45,11 +45,17 @@ func IsPipelineFile(p string) bool {
 	return false
 }
 
+type Concurrency struct {
+	Group  string `yaml:"group"`
+	Cancel bool   `yaml:"cancel-in-progress"`
+}
+
 type Pipeline struct {
-	Name string            `yaml:"name"`
-	On   *Triggers         `yaml:"on"`
-	Env  map[string]string `yaml:"env"`
-	Jobs map[string]*Job   `yaml:"jobs"`
+	Concurrency *Concurrency      `yaml:"concurrency"`
+	Name        string            `yaml:"name"`
+	On          *Triggers         `yaml:"on"`
+	Env         map[string]string `yaml:"env"`
+	Jobs        map[string]*Job   `yaml:"jobs"`
 
 	// Warnings are parts of the file that have no effect, see WarningNote.
 	Warnings []string `yaml:"-"`
@@ -266,6 +272,9 @@ func Parse(data []byte) (*Pipeline, error) {
 }
 
 func (p *Pipeline) validate() error {
+	if c := p.Concurrency; c != nil && (strings.TrimSpace(c.Group) == "" || len(c.Group) > 128 || strings.ContainsAny(c.Group, "\x00\n\r")) {
+		return fmt.Errorf("concurrency group must be 1 to 128 bytes on one line")
+	}
 	if len(p.Jobs) == 0 {
 		return fmt.Errorf("pipeline has no jobs")
 	}

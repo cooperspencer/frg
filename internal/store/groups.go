@@ -1,0 +1,32 @@
+package store
+
+import "context"
+
+// Prefer a run that already started, even if an older run is retried.
+// Check again in AssignJob's transaction since two runners can race.
+const groupReady = `(p.concurrency_group='' OR NOT EXISTS (
+ SELECT 1 FROM pipeline_runs prior
+ WHERE prior.repo_id=p.repo_id AND prior.ref=p.ref AND prior.pr_number=p.pr_number
+ AND prior.protected=p.protected AND prior.concurrency_group=p.concurrency_group
+ AND prior.status IN ('pending','running')
+ AND (prior.started_at>0 AND p.started_at=0 OR (prior.started_at>0)=(p.started_at>0) AND prior.id<p.id)
+))`
+
+// SupersededRuns returns only older runs which also opted in to cancellation.
+// Replaying a change after a crash must never cancel a newer run.
+func (s *Store) SupersededRuns(ctx context.Context, r *Run) ([]int64, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT id FROM pipeline_runs WHERE repo_id=? AND ref=? AND pr_number=? AND protected=? AND concurrency_group=? AND supersede AND id<? AND status IN ('pending','running')`, r.RepoID, r.Ref, r.PRNumber, r.Protected, r.Group, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
