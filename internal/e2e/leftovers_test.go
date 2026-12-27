@@ -77,8 +77,12 @@ func testKilledRunner(t *testing.T, executor, docker string) {
 		return kill
 	}
 	job := func(label string) string {
+		services := ""
+		if docker != "" && label == "one" { // they are left, too
+			services = "    services: {db: {image: postgres:17-alpine, env: {POSTGRES_HOST_AUTH_METHOD: trust}}}\n"
+		}
 		// ends by itself, as nothing stops what a killed shell runner started
-		return "on: {push: {branches: [x]}}\njobs:\n  j:\n    image: alpine:3.22\n    runs-on: [" + label + "]\n    steps: ['" + rootFiles +
+		return "on: {push: {branches: [x]}}\njobs:\n  j:\n    image: alpine:3.22\n    runs-on: [" + label + "]\n" + services + "    steps: ['" + rootFiles +
 			"', 'touch started; for i in $(seq 400); do if [ -e go ]; then exit 0; fi; sleep 0.1; done; exit 1']\n"
 	}
 	killFirst := start("first", "one")
@@ -123,7 +127,11 @@ func testKilledRunner(t *testing.T, executor, docker string) {
 		if err != nil {
 			t.Fatalf("docker ps: %v: %s", err, out)
 		}
-		return strings.TrimSpace(string(out))
+		ids := strings.TrimSpace(string(out))
+		if out, err = exec.Command(docker, "network", "ls", "-q", "--filter", "label=frg.runner="+filepath.Base(filepath.Dir(ws))).CombinedOutput(); err != nil {
+			t.Fatalf("docker network ls: %v: %s", err, out)
+		}
+		return strings.TrimSpace(ids + " " + strings.TrimSpace(string(out)))
 	}
 	if docker != "" && (containers(workspaces["one"]) == "" || containers(workspaces["two"]) == "") {
 		t.Fatal("no containers to clean up")

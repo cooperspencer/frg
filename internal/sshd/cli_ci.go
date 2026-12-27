@@ -293,9 +293,12 @@ func (x *ciLintCmd) Run(c *CLI) error {
 	for f, p := range pipes {
 		jobs := p.Expand("")
 		fmt.Fprintf(c.Out, "ok    %s (%d job(s) after matrix expansion)\n", f, len(jobs))
-		if len(p.Include) > 0 {
-			for _, j := range jobs {
+		for _, j := range jobs {
+			if len(p.Include) > 0 {
 				fmt.Fprintf(c.Out, "      %s (%s)\n", j.Name, j.Image)
+			}
+			if needs := j.RunnerNeeds(); needs != "" {
+				fmt.Fprintf(c.Out, "      note: %s: %s\n", j.Name, needs)
 			}
 		}
 		c.printWarnings(p.Warnings)

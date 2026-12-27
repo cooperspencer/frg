@@ -20,7 +20,7 @@ import (
 // Runner protocol 2. Authenticate with a runner bearer token and include
 // ?attempt=N on each job request, using the attempt from the claim response.
 //
-//	POST /api/v1/runner/claim              {protocol: 2, labels, version} -> 200 JobPayload | 204 no work
+//	POST /api/v1/runner/claim              {protocol: 2, labels, version, features} -> 200 JobPayload | 204 no work
 //	POST /api/v1/runner/jobs/{id}/log      raw bytes appended to the job log
 //	POST /api/v1/runner/jobs/{id}/heartbeat -> {"cancel": bool}
 //	POST /api/v1/runner/jobs/{id}/finish   {status, exit_code}
@@ -60,7 +60,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 		Labels   []string `json:"labels"`
 		Version  string   `json:"version"`
 		Wait     bool     `json:"wait"`
-		Features []string `json:"features"`
+		Features []string `json:"features"` // see ci.RunnerFeatures
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -85,6 +85,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 		j, err := s.F.ClaimJob(r.Context(), rn.ID, req.Labels)
 		if err == nil {
 			p, err := s.payload(r.Context(), j, req.Features)
+			if err == nil {
+				if missing := p.Spec.Missing(req.Features); len(missing) > 0 {
+					err = fmt.Errorf("runner %s is too old for this job, which uses %s; upgrade the runner", rn.Name, strings.Join(missing, ", "))
+				}
+			}
 			if errors.Is(err, forge.ErrArtifactUnavailable) {
 				// the job's fault, not the server's: fail it before its steps and look for other work
 				s.F.Logs.Append(j.ID, []byte("\x1b[31m[frg] "+err.Error()+"\x1b[0m\n"))

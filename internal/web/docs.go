@@ -255,9 +255,11 @@ others are private to the owner.
 
 ## Runner protocol
 Runners authenticate with their own token (Bearer fgr_...). Send protocol 2 on
-claims. Include the returned attempt number on each job request.
+claims, and the features the runner supports ("services"): a job that needs
+one the runner lacks fails at once. Include the returned attempt number on
+each job request.
 
-    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait} -> 200 job | 204
+    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait, features} -> 200 job | 204
     POST /api/v1/runner/jobs/{id}/log?attempt=N         raw bytes
     POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
     POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}

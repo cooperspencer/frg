@@ -19,7 +19,7 @@ func TestWarnings(t *testing.T) {
 		"anchors":             {"x-env: &e {A: \"1\"}\n" + job("    env:\n      <<: *e\n      B: \"2\"\n"), nil},
 		"merged job":          {"x-base: &b\n  image: x\n  tiemout: 5m\n  steps: [x]\njobs:\n  a:\n    <<: *b\n  b:\n    <<: *b\n", []string{`line 3: unknown key "tiemout" in jobs.a`, `line 3: unknown key "tiemout" in jobs.b`}},
 		"merged list":         {"x-a: &a {image: x}\nx-b: &b {steps: [x], opt: never}\njobs:\n  a:\n    <<: [*a, *b]\n", []string{`line 2: unknown key "opt" in jobs.a`}},
-		"job":                 {job("    services: [db]\n    tiemout: 5m\n"), []string{`line 5: unknown key "services" in jobs.a`, `line 6: unknown key "tiemout" in jobs.a`}},
+		"job":                 {job("    caches: [db]\n    tiemout: 5m\n"), []string{`line 5: unknown key "caches" in jobs.a`, `line 6: unknown key "tiemout" in jobs.a`}},
 		"env names are free":  {job("    env: {services: x}\n"), nil},
 		"step":                {"jobs:\n  a:\n    image: x\n    steps:\n      - run: x\n        shell: bash\n", []string{`line 6: unknown key "shell" in jobs.a.steps`}},
 		"package":             {job("    packages:\n      - files: [x]\n        distro: y\n"), []string{`line 7: unknown key "distro" in jobs.a.packages`}},

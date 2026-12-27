@@ -139,7 +139,7 @@ func TestPullImage(t *testing.T) {
 			}
 			d := &dockerExecutor{bin: docker, image: c.image, pull: c.pull}
 			var out strings.Builder
-			err := d.pullImage(t.Context(), io.Writer(&out))
+			err := d.pullImage(t.Context(), io.Writer(&out), d.image)
 			if (err != nil) != (c.err != "") || err != nil && !strings.Contains(err.Error(), c.err) {
 				t.Errorf("error %v, want %q", err, c.err)
 			}
