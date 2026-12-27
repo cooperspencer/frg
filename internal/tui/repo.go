@@ -528,12 +528,17 @@ func (s *repoState) tagsTab() *Tab {
 		}
 		var rows []Row
 		ts, _ := s.git.Tags(c)
+		rules, _ := f.Store.Protections(c, s.repo.ID)
 		for _, tg := range ts {
 			rel := ""
 			if title, ok := released[tg.Name]; ok {
 				rel = st.StatusOK.Render("● ") + title
 			}
-			rows = append(rows, Row{Cols: []string{st.Label.Render(tg.Name), st.Accent.Render(shortSHA(tg.SHA)), tg.Subject, rel, st.Faint.Render(ago(tg.When))}, Filter: tg.Name, Data: tg})
+			name := st.Label.Render(tg.Name)
+			if _, ok := protect.EffectiveTag(rules, tg.Name); ok {
+				name += st.StatusRun.Render(" 🔒")
+			}
+			rows = append(rows, Row{Cols: []string{name, st.Accent.Render(shortSHA(tg.SHA)), tg.Subject, rel, st.Faint.Render(ago(tg.When))}, Filter: tg.Name, Data: tg})
 		}
 		return rows
 	}

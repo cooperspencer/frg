@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -50,7 +51,7 @@ func (s *repoState) settingsTab() *Tab {
 		}
 		rules, _ := f.Store.Protections(c, s.repo.ID)
 		for _, pr := range rules {
-			rows = append(rows, Row{Cols: []string{st.StatusRun.Render("🔒 protected"), st.Bold.Render(pr.Pattern), st.Subtle.Render(pr.Summary())},
+			rows = append(rows, Row{Cols: []string{st.StatusRun.Render("🔒 protected"), st.Bold.Render(pr.Title()), st.Subtle.Render(pr.Summary())},
 				Data: settingItem{kind: "protection", name: pr.Pattern}})
 		}
 		cs, _ := f.Store.Collaborators(c, s.repo.ID)
@@ -69,10 +70,10 @@ func (s *repoState) settingsTab() *Tab {
 			}
 			rows = append(rows, Row{Cols: []string{st.Faint.Render("secret"), st.Faint.Render(sc.Name), st.Faint.Render(note)}, Data: settingItem{"inherited", sc.Owner, 0}})
 		}
-		t.List.Empty = "No protected branches, collaborators or secrets. Press p, c or s to add."
+		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"p", "protect branch"}, {"c", "collaborator"}, {"s", "secret"}, {"enter", "edit rule"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"enter", "edit rule"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -140,6 +141,8 @@ func (s *repoState) settingsTab() *Tab {
 			return push(NewTextPage(s.ctx, "deploy key", body)), true
 		case "p":
 			return push(protectForm(s.ctx, r, protect.Rule{Pattern: r.DefaultBranch, BlockOnChanges: true}, false)), true
+		case "t":
+			return push(tagRuleForm(s.ctx, r, protect.DefaultRules()[0], false)), true
 		case "enter":
 			if row == nil {
 				return nil, false
@@ -154,6 +157,9 @@ func (s *repoState) settingsTab() *Tab {
 			if it := row.Data.(settingItem); it.kind == "protection" {
 				rules, _ := f.Store.Protections(c, r.ID)
 				for _, pr := range rules {
+					if pr.Pattern == it.name && pr.IsTag() {
+						return push(tagRuleForm(s.ctx, r, pr, true)), true
+					}
 					if pr.Pattern == it.name {
 						return push(protectForm(s.ctx, r, pr, true)), true
 					}
@@ -173,6 +179,9 @@ func (s *repoState) settingsTab() *Tab {
 				return toastErr(fmt.Errorf("inherited from %s; manage it in %s", it.name, where)), true
 			}
 			q := "Remove " + it.kind + " " + it.name + "?"
+			if it.kind == "protection" {
+				q = "Stop protecting " + protect.Rule{Pattern: it.name}.Title() + "?"
+			}
 			if it.kind == "mirror" && r.Mirror {
 				if m, err := f.Store.MirrorByID(c, it.id); err == nil && m.Direction == forge.MirrorPull {
 					q = "Stop mirroring " + it.name + "? The repository keeps its contents and becomes a normal, writable repository."
@@ -270,6 +279,35 @@ func protectForm(ctx *Ctx, r *store.Repo, rule protect.Rule, editing bool) Page 
 			ctx.F.RemoveProtection(ctx.Ctx, ctx.User, r, rule.Pattern)
 		}
 		return tea.Sequence(pop, toast("protected "+nr.Pattern)), nil
+	})
+}
+
+var createChoices = []string{"everyone with write access", "admins only", "nobody"}
+
+// tagRuleForm creates or edits a protection rule for tags.
+func tagRuleForm(ctx *Ctx, r *store.Repo, rule protect.Rule, editing bool) Page {
+	title := "Protect tags"
+	if editing {
+		title = "Protection of " + rule.Title()
+	}
+	return NewForm(ctx, title, []*Field{
+		{Label: "Tags", Value: rule.Name(), Hint: "a name or pattern: v*"},
+		{Label: "Created by", Options: createChoices, Value: createChoices[max(0, slices.Index(pushValues, rule.Push))]},
+		{Label: "Moving", Checkbox: true, Value: fmt.Sprint(rule.AllowForce), Placeholder: "Allow moving them to another commit"},
+		{Label: "Deletion", Checkbox: true, Value: fmt.Sprint(rule.AllowDelete), Placeholder: "Allow deleting them"},
+		{Label: "Admins", Checkbox: true, Value: fmt.Sprint(rule.AdminBypass), Placeholder: "Repository admins can bypass these rules"},
+	}, func(v map[string]string) (tea.Cmd, error) {
+		nr := protect.Rule{Pattern: protect.TagPattern(v["Tags"]), Push: pushValues[max(0, slices.Index(createChoices, v["Created by"]))],
+			AllowForce: v["Moving"] == "true", AllowDelete: v["Deletion"] == "true", AdminBypass: v["Admins"] == "true"}
+		if err := ctx.F.SetProtection(ctx.Ctx, ctx.User, r, nr); err != nil {
+			return nil, err
+		}
+		if editing && nr.Pattern != rule.Pattern {
+			if err := ctx.F.RemoveProtection(ctx.Ctx, ctx.User, r, rule.Pattern); err != nil {
+				return nil, err
+			}
+		}
+		return tea.Sequence(pop, toast("protected "+nr.Title())), nil
 	})
 }
 

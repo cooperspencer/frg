@@ -9,8 +9,8 @@ import (
 )
 
 type protectCmds struct {
-	List protectListCmd `cmd:"" help:"List protected branches."`
-	Set  protectSetCmd  `cmd:"" help:"Protect branches (repository admin)."`
+	List protectListCmd `cmd:"" help:"List protected branches and tags."`
+	Set  protectSetCmd  `cmd:"" help:"Protect branches, or tags with --tag (repository admin)."`
 	Rm   protectRmCmd   `cmd:"" help:"Remove a protection rule (repository admin)."`
 }
 
@@ -28,27 +28,28 @@ func (x *protectListCmd) Run(c *CLI) error {
 		return err
 	}
 	if len(rules) == 0 {
-		fmt.Fprintln(c.Out, "no protected branches")
+		fmt.Fprintln(c.Out, "no protected branches or tags")
 		return nil
 	}
 	w := c.table()
 	for _, pr := range rules {
-		fmt.Fprintf(w, "%s\t%s\n", pr.Pattern, pr.Summary())
+		fmt.Fprintf(w, "%s\t%s\n", pr.Title(), pr.Summary())
 	}
 	return w.Flush()
 }
 
 type protectSetCmd struct {
+	Tag            bool   `help:"Protect tags: --push is who may create them, --allow-force lets them be moved."`
 	Push           string `default:"write" enum:"write,admin,none" help:"Who may push directly: write, admin, or none (pull requests only)."`
 	Approvals      int    `help:"Approvals required to merge a pull request."`
 	Checks         string `placeholder:"ci,lint|*" help:"Pipelines that must pass to merge, comma separated (* = all)."`
 	AllowForce     bool   `help:"Allow force pushes."`
-	AllowDelete    bool   `help:"Allow deleting the branch."`
+	AllowDelete    bool   `help:"Allow deleting the branch or tag."`
 	BlockOnChanges bool   `default:"true" negatable:"" help:"No merging while changes are requested."`
 	AdminsBypass   bool   `help:"Repository admins can bypass the rules."`
 	RequireSigned  bool   `help:"Require all commits to have a verified GPG or SSH signature."`
 	Repo           string `arg:"" help:"owner/name"`
-	Pattern        string `arg:"" help:"Branch name or pattern, e.g. main or release/*."`
+	Pattern        string `arg:"" help:"Branch or tag name or pattern, e.g. main, release/* or v*."`
 }
 
 func (x *protectSetCmd) Run(c *CLI) error {
@@ -58,6 +59,9 @@ func (x *protectSetCmd) Run(c *CLI) error {
 	}
 	rule := protect.Rule{Pattern: x.Pattern, Push: x.Push, Approvals: x.Approvals, AllowForce: x.AllowForce, AllowDelete: x.AllowDelete,
 		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned}
+	if x.Tag {
+		rule.Pattern = protect.TagPattern(x.Pattern)
+	}
 	if x.Checks != "" {
 		rule.Checks = strings.Split(x.Checks, ",")
 	}
@@ -65,11 +69,12 @@ func (x *protectSetCmd) Run(c *CLI) error {
 		return err
 	}
 	rule.Validate()
-	fmt.Fprintf(c.Out, "protected %s: %s\n", rule.Pattern, rule.Summary())
+	fmt.Fprintf(c.Out, "protected %s: %s\n", rule.Title(), rule.Summary())
 	return nil
 }
 
 type protectRmCmd struct {
+	Tag     bool   `help:"Remove a rule for tags."`
 	Repo    string `arg:"" help:"owner/name"`
 	Pattern string `arg:""`
 }
@@ -78,6 +83,9 @@ func (x *protectRmCmd) Run(c *CLI) error {
 	r, err := c.repo(x.Repo, store.AccessAdmin)
 	if err != nil {
 		return err
+	}
+	if x.Tag {
+		x.Pattern = protect.TagPattern(x.Pattern)
 	}
 	return c.F.RemoveProtection(c.Ctx, c.User, r, x.Pattern)
 }

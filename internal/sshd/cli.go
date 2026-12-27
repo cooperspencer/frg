@@ -47,7 +47,7 @@ type root struct {
 	Release       releaseCmds `cmd:"" help:"Releases."`
 	CI            ciCmds      `cmd:"" name:"ci" help:"Pipelines and runs."`
 	Mirror        mirrorCmds  `cmd:"" help:"Pull and push mirrors."`
-	Protect       protectCmds `cmd:"" help:"Branch protection."`
+	Protect       protectCmds `cmd:"" help:"Protection of branches and tags."`
 	Search        searchCmds  `cmd:"" help:"Code search."`
 	Secret        secretCmds  `cmd:"" help:"CI secrets."`
 	Package       packageCmds `cmd:"" help:"Container images, generic files and Linux repositories (deb, rpm, apk)."`

@@ -113,6 +113,9 @@ func TestCLI(t *testing.T) {
 	ok("merged #2", "pr", "merge", "-method", "squash", "admin/app", "2")
 
 	// branch protection: bools with values, negation, defaults
+	ok("tags v*", "protect", "list", "admin/app")
+	ok("", "protect", "rm", "--tag", "admin/app", "v*")
+	ok("no protected branches or tags", "protect", "list", "admin/app")
 	ok("protected main", "protect", "set", "-push", "none", "-approvals", "1", "-block-on-changes=false", "admin/app", "main")
 	rules, _ := f.Store.Protections(ctx, mustRepo(t, f, "admin/app").ID)
 	if len(rules) != 1 || rules[0].Push != "none" || rules[0].Approvals != 1 || rules[0].BlockOnChanges {

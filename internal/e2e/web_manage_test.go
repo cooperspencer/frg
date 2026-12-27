@@ -96,6 +96,12 @@ func TestWebRepoSettings(t *testing.T) {
 		t.Errorf("still there: %+v", cs)
 	}
 
+	has(t, "default rule", b.ok("rules", 200, "")(b.get(at+"/branches")), "tags v*", "no moving · no delete")
+	b.ok("edit the tag rule", 200, "")(b.post(at+"/branches", "do", "set", "tags", "1", "id", "refs/tags/v*", "pattern", "v*", "push", "admin", "delete", "1"))
+	if rules, _ := f.Store.Protections(ctx, repo().ID); len(rules) != 1 || rules[0].Pattern != "refs/tags/v*" || rules[0].Push != "admin" || !rules[0].AllowDelete || rules[0].AllowForce {
+		t.Errorf("tag rule: %+v", rules)
+	}
+	b.ok("remove the tag rule", 200, "")(b.post(at+"/branches", "do", "remove", "id", "refs/tags/v*"))
 	b.ok("protect", 200, at+"/branches")(b.post(at+"/branches", "do", "set", "pattern", "main", "push", "none", "approvals", "2", "checks", "ci, , lint", "changes", "1"))
 	b.ok("bad number", 422, "")(b.post(at+"/branches", "do", "set", "pattern", "main", "approvals", "many"))
 	b.ok("rename the rule", 200, "")(b.post(at+"/branches", "do", "set", "id", "main", "pattern", "release/*", "push", "admin", "signed", "1"))
@@ -319,10 +325,10 @@ func TestWebRefsReleasesWiki(t *testing.T) {
 	b.ok("branch", 200, "/admin/app/branches")(b.post("/admin/app/branches", "do", "create", "name", "release/1", "from", "main"))
 	b.ok("bad branch", 422, "")(b.post("/admin/app/branches", "do", "create", "name", "a..b", "from", "main"))
 	b.ok("tag", 200, "/admin/app/tags")(b.post("/admin/app/tags", "do", "create", "name", "v0/1", "from", "main", "message", "first\r\none"))
-	b.ok("tag 2", 200, "")(b.post("/admin/app/tags", "do", "create", "name", "v2", "from", "main"))
-	b.ok("delete tag", 200, "")(b.post("/admin/app/tags", "do", "delete", "id", "v2"))
-	b.ok("no such tag", 404, "")(b.post("/admin/app/tags", "do", "delete", "id", "v2"))
-	if ref("refs/heads/release/1") == "" || ref("refs/tags/v0/1") == "" || ref("refs/tags/v2") != "" {
+	b.ok("tag 2", 200, "")(b.post("/admin/app/tags", "do", "create", "name", "two", "from", "main"))
+	b.ok("delete tag", 200, "")(b.post("/admin/app/tags", "do", "delete", "id", "two"))
+	b.ok("no such tag", 404, "")(b.post("/admin/app/tags", "do", "delete", "id", "two"))
+	if ref("refs/heads/release/1") == "" || ref("refs/tags/v0/1") == "" || ref("refs/tags/two") != "" {
 		t.Error("refs are wrong")
 	}
 	b.ok("default branch", 422, "")(b.post("/admin/app/branches", "do", "delete", "id", "main"))

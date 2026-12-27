@@ -104,11 +104,12 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 		Collabs   []store.Collaborator
 		Rules     []protect.Rule
 		NewRule   protect.Rule
+		NewTags   protect.Rule
 		Secrets   []forge.SecretInfo // the repository's
 		Inherited []forge.SecretInfo // its owner's
 		Mirrors   []mirrorForm
 		NewMirror mirrorForm
-	}{page: p, Section: r.PathValue("section"), NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}}
+	}{page: p, Section: r.PathValue("section"), NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
 	switch d.Section {
 	case "":
 		refs, err := g.RefMap(ctx)
@@ -237,6 +238,9 @@ func (u *UI) saveRule(r *http.Request, p page, do string) error {
 		rule := protect.Rule{Pattern: line(r, "pattern"), Push: r.PostFormValue("push"), Checks: strings.Split(line(r, "checks"), ","),
 			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"),
 			RequireSigned: ticked(r, "signed"), AdminBypass: ticked(r, "bypass")}
+		if ticked(r, "tags") {
+			rule.Pattern = protect.TagPattern(rule.Pattern)
+		}
 		if n := line(r, "approvals"); n != "" {
 			var err error
 			if rule.Approvals, err = strconv.Atoi(n); err != nil {

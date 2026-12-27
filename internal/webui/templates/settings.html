@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$to := printf "%s/settings" (path .Repo.Path)}}{{if .Section}}{{$to = printf "%s/%s" $to .Section}}{{end}}{{$base := printf "%s/settings" (path .Repo.Path)}}
-<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protected branches</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a></nav>
+<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protection</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a></nav>
 <div class="sheet">
 {{if eq .Section ""}}
 <form method="post" class="form card pad"><input type="hidden" name="do" value="save">
@@ -29,12 +29,13 @@
   <div class="acts"><button class="btn primary">Add</button></div></form>
 
 {{else if eq .Section "branches"}}
-<p class="meta">Rules for pushes and merges into a branch, however the changes arrive.</p>
-{{range $n, $r := .Rules}}<details class="card fold"><summary><span class="rn">{{.Pattern}}</span><span class="meta grow">{{.Summary}}</span></summary><div class="pad">
+<p class="meta">Rules for branches and tags, however the changes arrive.</p>
+{{range $n, $r := .Rules}}<details class="card fold"><summary><span class="rn">{{.Title}}</span><span class="meta grow">{{.Summary}}</span></summary><div class="pad">
   {{template "rule" dict "Rule" . "To" $to "Old" .Pattern}}
-  {{template "confirm" dict "Key" (printf "r%d" $n) "To" $to "Do" "remove" "ID" .Pattern "Label" "Remove this rule" "Yes" "Remove" "Ask" (printf "Stop protecting %s?" .Pattern)}}</div></details>
-{{else}}<p class="empty">No branch is protected.</p>{{end}}
+  {{template "confirm" dict "Key" (printf "r%d" $n) "To" $to "Do" "remove" "ID" .Pattern "Label" "Remove this rule" "Yes" "Remove" "Ask" (printf "Stop protecting %s?" .Title)}}</div></details>
+{{else}}<p class="empty">No branch or tag is protected.</p>{{end}}
 <h2>Protect a branch</h2>{{template "rule" dict "Rule" .NewRule "To" $to "Old" ""}}
+<h2>Protect tags</h2>{{template "rule" dict "Rule" .NewTags "To" $to "Old" ""}}
 
 {{else if eq .Section "secrets"}}
 {{template "secrets" dict "List" .Secrets "To" $to "Hint" "For the pipelines of this repository."}}

@@ -144,10 +144,23 @@ func TestPushWithoutHooks(t *testing.T) {
 	if _, err := f.BeginPush(t.Context(), admin, r, f.Git(r), false); err == nil {
 		t.Fatal("protected push accepted after installation failure")
 	}
-	if err := f.RemoveProtection(t.Context(), admin, r, "main"); err != nil {
-		t.Fatal(err)
+	for _, pattern := range []string{"main", "refs/tags/v*"} {
+		if err := f.RemoveProtection(t.Context(), admin, r, pattern); err != nil {
+			t.Fatal(err)
+		}
 	}
 	ctx := context.Background()
+	// a repository created now has no default rule, which would refuse every push
+	r2, err := f.CreateRepo(ctx, admin, "", "nohooks", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rules, err := f.Protections(ctx, admin, r2); err != nil || len(rules) != 0 {
+		t.Errorf("rules without hooks: %+v, %v", rules, err)
+	}
+	if _, err := f.BeginPush(ctx, admin, r2, f.Git(r2), false); err != nil {
+		t.Errorf("push to a repository without rules: %v", err)
+	}
 	g := f.Git(r)
 	p, err := f.BeginPush(ctx, admin, r, g, false)
 	if err != nil {

@@ -525,6 +525,7 @@ func (u *UI) refs(w http.ResponseWriter, r *http.Request) error {
 			if i >= 0 {
 				x.Release = rels[i]
 			}
+			_, x.Protected = protect.EffectiveTag(rules, ref.Name)
 		} else {
 			d.Branches = append(d.Branches, ref.Name)
 			_, x.Protected = protect.Effective(rules, ref.Name)

@@ -14,13 +14,14 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-// Branch protection. Rules are enforced in three places:
+// Protection of branches and tags. Rules are enforced in three places:
 //   - pushes (SSH and HTTP): git runs a pre-receive hook, the forge binary
 //     itself (`frg hook pre-receive`), with the rules in its environment
 //     (see BeginPush);
 //   - pull request merges (MergePR);
 //   - branches the server creates or deletes itself (CreateBranch, reverts
-//     and cherry-picks, DeleteBranch).
+//     and cherry-picks, DeleteBranch), and tags (CreateTag, CreateRelease,
+//     DeleteTag).
 
 // Protections lists a repository's rules (readers may see them).
 func (f *Forge) Protections(ctx context.Context, actor *store.User, r *store.Repo) ([]protect.Rule, error) {
@@ -41,7 +42,7 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 	if err := f.Store.SaveProtection(ctx, r.ID, rule); err != nil {
 		return err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Pattern, rule.Summary()))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Title(), rule.Summary()))
 	return nil
 }
 
@@ -52,7 +53,7 @@ func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *stor
 	if err := f.Store.DeleteProtection(ctx, r.ID, pattern); err != nil {
 		return err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed the protection of %s", actor.Name, pattern))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed the protection of %s", actor.Name, protect.Rule{Pattern: pattern}.Title()))
 	return nil
 }
 
@@ -61,8 +62,8 @@ func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *stor
 func (f *Forge) rules(ctx context.Context, r *store.Repo) ([]protect.Rule, error) {
 	rules, err := f.Store.Protections(ctx, r.ID)
 	if err != nil {
-		f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("reading branch protection rules")
-		return nil, errors.New("the branch protection rules can't be read; try again later")
+		f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("reading protection rules")
+		return nil, errors.New("the protection rules can't be read; try again later")
 	}
 	return rules, nil
 }
@@ -92,7 +93,7 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 		return nil, nil, err
 	}
 	if !f.HooksReady() {
-		return nil, nil, errors.New("push refused: branch protection hook unavailable")
+		return nil, nil, errors.New("push refused: protection hook unavailable")
 	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
 	env = protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
@@ -115,6 +116,30 @@ func (f *Forge) checkSigned(ctx context.Context, r *store.Repo, rules []protect.
 		return c.Output()
 	}
 	return protect.CheckSigned(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) })
+}
+
+// checkTag applies the rules to a tag the server creates (old is ZeroSHA) or
+// deletes (new is ZeroSHA) itself.
+func (f *Forge) checkTag(ctx context.Context, actor *store.User, r *store.Repo, name, old, new string) error {
+	rules, err := f.rules(ctx, r)
+	if err != nil {
+		return err
+	}
+	return protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: new, Ref: protect.TagPrefix + name}, nil)
+}
+
+// protectNew gives a new repository the default rules. Where git hooks don't
+// work it gets none: they would refuse every push.
+func (f *Forge) protectNew(ctx context.Context, r *store.Repo) error {
+	if !f.HooksReady() {
+		return nil
+	}
+	for _, rule := range protect.DefaultRules() {
+		if err := f.Store.SaveProtection(ctx, r.ID, rule); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteBranch deletes a branch unless it is the default or protected.

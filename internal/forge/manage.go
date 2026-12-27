@@ -12,7 +12,7 @@ import (
 // Changes to who may do what, and deletions, with the checks every interface
 // needs.
 
-// DeleteTag deletes a tag; a release of it stays.
+// DeleteTag deletes a tag unless it is protected; a release of it stays.
 func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
@@ -28,6 +28,9 @@ func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo,
 	old, ok := refs[ref]
 	if !ok {
 		return ErrNotFound
+	}
+	if err := f.checkTag(ctx, actor, r, name, old, gitx.ZeroSHA); err != nil {
+		return err
 	}
 	if err := g.DeleteRef(ctx, ref); err != nil {
 		return err

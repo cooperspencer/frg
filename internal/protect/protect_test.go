@@ -3,6 +3,7 @@ package protect
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -84,6 +85,93 @@ func TestRules(t *testing.T) {
 	}
 	if err := CheckPush(delAdmin, PushAdmin, Update{"a", ZeroSHA, "refs/heads/release/1"}, ff); err != nil {
 		t.Errorf("admin delete with PushAdmin+AllowDelete: %v", err)
+	}
+}
+
+func TestTagRules(t *testing.T) {
+	const z = ZeroSHA
+	v := DefaultRules()[0]
+	if err := v.Validate(); err != nil || v.Pattern != "refs/tags/v*" || v.Title() != "tags v*" || v.Summary() != "no moving · no delete" {
+		t.Errorf("default rule: %v %+v %q", err, v, v.Summary())
+	}
+	admins := Rule{Pattern: "refs/tags/v*", Push: PushAdmin, AllowForce: true, AllowDelete: true}
+	bypass := Rule{Pattern: "refs/tags/v*", Push: PushNone, AdminBypass: true}
+	for _, c := range []struct {
+		what   string
+		rule   Rule
+		access string
+		u      Update
+		want   string // "" = allowed
+	}{
+		{"create", v, PushWrite, Update{z, "a", "refs/tags/v1"}, ""},
+		{"move", v, PushWrite, Update{"a", "b", "refs/tags/v1"}, "tag v1 is protected and can't be moved"},
+		{"move, admin", v, PushAdmin, Update{"a", "b", "refs/tags/v1"}, "can't be moved"},
+		{"delete", v, PushAdmin, Update{"a", z, "refs/tags/v1"}, "can't be deleted"},
+		{"other tag", v, PushWrite, Update{"a", z, "refs/tags/nightly"}, ""},
+		{"a branch of that name", v, PushWrite, Update{"a", z, "refs/heads/v1"}, ""},
+		{"a branch called refs/tags/v1", v, PushWrite, Update{"a", z, "refs/heads/refs/tags/v1"}, ""},
+		{"a branch rule", Rule{Pattern: "v*", Push: PushNone}, PushWrite, Update{"a", z, "refs/tags/v1"}, ""},
+		{"admins create, writer", admins, PushWrite, Update{z, "a", "refs/tags/v1"}, "only repository admins may create"},
+		{"admins create, writer moves", admins, PushWrite, Update{"a", "b", "refs/tags/v1"}, "only repository admins may move"},
+		{"admins create, writer deletes", admins, PushWrite, Update{"a", z, "refs/tags/v1"}, "only repository admins may delete"},
+		{"admins create, admin moves", admins, PushAdmin, Update{"a", "b", "refs/tags/v1"}, ""},
+		{"nobody", bypass, PushWrite, Update{z, "a", "refs/tags/v1"}, "nobody may create"},
+		{"bypass", bypass, PushAdmin, Update{"a", "b", "refs/tags/v1"}, ""},
+	} {
+		err := CheckPush([]Rule{c.rule}, c.access, c.u, func(_, _ string) bool { return true })
+		if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: %v, want %q", c.what, err, c.want)
+		}
+	}
+	// the strictest of several rules wins
+	if r, ok := EffectiveTag([]Rule{admins, v}, "v1"); !ok || r.Push != PushAdmin || r.AllowForce || r.AllowDelete {
+		t.Errorf("combined: %+v", r)
+	}
+	for _, bad := range []Rule{{Pattern: "refs/tags/"}, {Pattern: "refs/tags/-x"}, {Pattern: "refs/tags/[a"}, {Pattern: "refs/tags/v*", Approvals: 1},
+		{Pattern: "refs/tags/v*", Checks: []string{"ci"}}, {Pattern: "refs/tags/v*", RequireSigned: true}} {
+		if bad.Validate() == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+	if TagPattern(" refs/tags/v* ") != "refs/tags/v*" {
+		t.Error("the prefix was added twice")
+	}
+}
+
+// A repository's own hook runs after the rules, and can refuse as well.
+func TestOwnHook(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("GIT_DIR", dir)
+	t.Setenv(EnvRules, `[{"pattern":"refs/tags/v*","push":"write"}]`)
+	t.Setenv(EnvAccess, "write")
+	t.Setenv(EnvHint, "pr create")
+	hook := func(script string, mode os.FileMode) {
+		t.Helper()
+		p := filepath.Join(dir, "hooks", "pre-receive")
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.Remove(p)
+		if err := os.WriteFile(p, []byte(script), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(in string) (int, string) {
+		var stderr bytes.Buffer
+		return RunHook(strings.NewReader(in), &stderr), stderr.String()
+	}
+	const ok, bad = ZeroSHA + " a refs/tags/v1\n", "a b refs/tags/v1\n"
+	if code, out := run(ok); code != 0 {
+		t.Errorf("no own hook: %d %s", code, out)
+	}
+	hook("#!/bin/sh\necho own; cat; exit 3\n", 0o755)
+	if code, out := run(ok); code != 3 || out != "own\n"+ok {
+		t.Errorf("own hook: %d %q", code, out)
+	}
+	if code, out := run(bad); code != 1 || strings.Contains(out, "own") || !strings.Contains(out, "can't be moved") || strings.Contains(out, "pull request") {
+		t.Errorf("refused by a rule: %d %q", code, out)
+	}
+	hook("#!/bin/sh\nexit 3\n", 0o644)
+	if code, _ := run(ok); code != 0 {
+		t.Error("a hook that isn't executable must be skipped, as git does")
 	}
 }
 

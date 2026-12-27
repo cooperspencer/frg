@@ -545,6 +545,10 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 	if err != nil {
 		return nil, err
 	}
+	if err := f.protectNew(ctx, r); err != nil {
+		f.Store.DeleteRepo(ctx, r.ID)
+		return nil, err
+	}
 	if _, err := gitx.Init(ctx, f.RepoPath(r), r.DefaultBranch); err != nil {
 		f.Store.DeleteRepo(ctx, r.ID)
 		return nil, err
@@ -581,6 +585,10 @@ func (f *Forge) Fork(ctx context.Context, actor *store.User, src *store.Repo, ow
 	}
 	r, err := f.Store.CreateRepo(ctx, owner.ID, src.Name, src.Description, src.Private, src.ID, src.DefaultBranch)
 	if err != nil {
+		return nil, err
+	}
+	if err := f.protectNew(ctx, r); err != nil {
+		f.Store.DeleteRepo(ctx, r.ID)
 		return nil, err
 	}
 	if _, err := gitx.Clone(ctx, f.RepoPath(src), f.RepoPath(r)); err != nil {
@@ -1134,6 +1142,13 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 		}
 		if target == "" {
 			target = "refs/heads/" + r.DefaultBranch
+		}
+		sha, err := g.ResolveRef(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		if err := f.checkTag(ctx, actor, r, tag, gitx.ZeroSHA, sha); err != nil {
+			return nil, err
 		}
 		msg := title
 		if msg == "" {
