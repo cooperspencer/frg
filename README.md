@@ -923,8 +923,43 @@ docker compose -f deploy/docker-compose.yml --profile runner up -d
   that matters to you (point `FRG_RUNNER_SERVER` at the public URL).
 - Images run as non-root may not be able to write to the workspace, which belongs to root.
 
-Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile). Back up by copying the data
-directory (stop the server, or use `sqlite3 data/frg.db .backup` for a hot copy of the DB).
+Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile).
+
+`GET /readyz` answers 200 if the server can read its database, write files and run git hooks, and 503 otherwise. It is
+for monitoring and load balancers; `/healthz` only checks the hooks.
+
+### Backup and restore
+
+```sh
+frg admin backup /backups/frg-$(date +%F).tar     # the server can go on working
+frg admin verify /backups/frg-2026-12-27.tar      # is the file complete and undamaged?
+frg admin verify                                  # is everything in the data directory all right?
+frg admin restore --key-file secret.key frg-2026-12-27.tar   # into an empty data directory
+```
+
+Run them on the server, as the user it runs as, with the same configuration (`frg admin -c FILE backup …`). A backup is
+one tar file, readable only by you, with the database, repositories, wikis, packages, LFS objects, logs and artifacts.
+Your configuration file isn't in it. `-` instead of a file name is the standard output or input, so that a backup can go
+through `zstd` or `ssh`, and `--rate-limit 20` writes at most 20 MB per second. While it runs, a copy of the database
+needs room in the data directory.
+
+- **Keep `data/secret.key` somewhere else.** It isn't in the backup, and the command reminds you: without it, CI
+  secrets, mirror credentials, package signing keys and authenticator secrets can't be read. The SSH host key isn't
+  included either. `--with-keys` includes both; keep such a backup as safe as the server. If you have set
+  `secret_key_file` or `FRG_SECRET_KEY`, that key is never included.
+- `restore` never overwrites anything, and checks at the end that nothing is missing. If it is interrupted, the server
+  refuses to start with what is there.
+- A restored server does what the old one did, such as running pipelines and updating mirrors. Don't start it to try a
+  backup while the original is in use; `restore` and `verify` don't need a running server.
+- A push that arrives in the first moments of a backup can be restored without its pipeline and activity entry.
+- Restore only backups you trust: repositories bring their git configuration with them.
+
+With Docker Compose:
+
+```sh
+docker compose -f deploy/docker-compose.yml exec -T frg frg admin backup --with-keys - > frg.tar
+docker compose -f deploy/docker-compose.yml run --rm -T frg admin restore - < frg.tar     # with a new, empty volume
+```
 
 ### Upgrading
 

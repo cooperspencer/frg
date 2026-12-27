@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
+	"github.com/cooperspencer/frg/internal/filelock"
 )
 
 // A runner that is killed leaves the containers and workspaces of its jobs. The
@@ -30,8 +31,6 @@ const ownerLabel = "frg.runner"
 // which can remove files that the job wrote as root.
 const imageSuffix = ".image"
 
-var errLocked = errors.New("locked by another process")
-
 type workArea struct {
 	dir  string // runner-<x>
 	lock *os.File
@@ -47,8 +46,8 @@ func (r *Runner) newWorkArea() (*workArea, error) {
 			return nil, err
 		}
 		t.Close()
-		f, err := lockFile(t.Name())
-		if errors.Is(err, errLocked) || errors.Is(err, os.ErrNotExist) {
+		f, err := filelock.Lock(t.Name())
+		if errors.Is(err, filelock.ErrLocked) || errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			os.Remove(t.Name())
@@ -65,7 +64,7 @@ func (r *Runner) newWorkArea() (*workArea, error) {
 		}
 		return w, nil
 	}
-	return nil, errLocked
+	return nil, filelock.ErrLocked
 }
 
 // remove gives up the area. If files are left in it, it stays for the next
@@ -108,8 +107,8 @@ func (r *Runner) removeLeftovers(ctx context.Context) {
 			continue
 		}
 		path := filepath.Join(r.cfg.WorkDir, e.Name())
-		f, err := lockFile(path)
-		if errors.Is(err, errLocked) || errors.Is(err, os.ErrNotExist) {
+		f, err := filelock.Lock(path)
+		if errors.Is(err, filelock.ErrLocked) || errors.Is(err, os.ErrNotExist) {
 			continue // in use, or somebody else was faster
 		}
 		log := r.log.With().Str("path", strings.TrimSuffix(path, ".lock")).Logger()

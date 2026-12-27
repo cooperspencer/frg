@@ -35,7 +35,10 @@ type Store struct {
 // pragmas are for every connection to the database.
 const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 
-func Open(path string) (*Store, error) {
+// Open opens a database, and creates or upgrades it if necessary.
+func Open(path string) (*Store, error) { return open(path, (*Store).migrate) }
+
+func open(path string, prepare func(*Store, string) error) (*Store, error) {
 	// Transactions take the write lock at once. Otherwise one that reads first
 	// fails if another process, such as frg admin, writes in between.
 	db, err := sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)&_txlock=immediate")
@@ -44,9 +47,9 @@ func Open(path string) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: &writer{DB: db, wal: path + "-wal"}}
-	if err := s.migrate(path); err != nil {
+	if err := prepare(s, path); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("migrate: %w", err)
+		return nil, err
 	}
 	if s.read, err = sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=query_only(1)"); err != nil {
 		db.Close()
@@ -68,6 +71,11 @@ var driverName = "sqlite"
 func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
 
 func (s *Store) migrate(path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("migrate: %w", err)
+		}
+	}()
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
 		return err
 	}
@@ -224,7 +232,7 @@ func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 
 // reservedNames collide with top-level HTTP paths (/v2/ is the container
 // registry, /api/ the REST API and package endpoints).
-var reservedNames = map[string]bool{"v2": true, "api": true, "healthz": true}
+var reservedNames = map[string]bool{"v2": true, "api": true, "healthz": true, "readyz": true}
 
 // ValidUserName checks a user or organization name.
 func ValidUserName(name string) error {

@@ -58,9 +58,13 @@ type Forge struct {
 	expireMu     sync.Mutex             // reruns and uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
+	readiness    readiness
 }
 
 func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
+	if p := cfg.Path(restoring); fileExists(p) {
+		return nil, fmt.Errorf("a restore into %s didn't finish: empty the directory and restore again, or delete %s to use what is there", cfg.DataDir, p)
+	}
 	for _, d := range []string{"repos", "logs", "artifacts", "lfs"} {
 		if err := os.MkdirAll(cfg.Path(d), 0o755); err != nil {
 			return nil, err
@@ -1181,6 +1185,12 @@ func (f *Forge) VerifyJobToken(tok string) (int64, int, bool) {
 		return 0, 0, false
 	}
 	return id, att, hmac.Equal([]byte(f.JobToken(id, att)), []byte(tok))
+}
+
+// ArtifactPath is where a is. The path in the database is the one from when it
+// was uploaded: the data directory may have moved since.
+func (f *Forge) ArtifactPath(a *store.Artifact) string {
+	return filepath.Join(f.ArtifactDir(a.JobID), filepath.Base(a.Path))
 }
 
 func (f *Forge) ArtifactDir(jobID int64) string {

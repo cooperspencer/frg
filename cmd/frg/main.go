@@ -36,7 +36,7 @@ var version = "0.1.0-dev"
 type cli struct {
 	Serve   serveCmd   `cmd:"" help:"Run the server (SSH + HTTP + CI orchestrator)."`
 	Runner  runnerCmd  `cmd:"" help:"Run a CI runner agent."`
-	Admin   adminCmd   `cmd:"" help:"Run an SSH CLI command locally as a site admin, or rekey."`
+	Admin   adminCmd   `cmd:"" help:"Run an SSH CLI command locally as a site admin, or backup, restore, verify, rekey."`
 	Config  configCmd  `cmd:"" help:"Print an example configuration file."`
 	Version versionCmd `cmd:"" help:"Print the version."`
 	Hook    hookCmd    `cmd:"" hidden:"" help:"Run by git during pushes to protected repositories."`
@@ -95,7 +95,7 @@ func (r *runnerCmd) Validate() error {
 
 type adminCmd struct {
 	Config string   `short:"c" env:"FRG_CONFIG" placeholder:"FILE" help:"Config file (default ./frg.yaml if present)."`
-	Args   []string `arg:"" optional:"" passthrough:"" help:"An SSH CLI command (frg admin help lists them), or: rekey --old-key-file PATH."`
+	Args   []string `arg:"" optional:"" passthrough:"" help:"An SSH CLI command (frg admin help lists them), or: backup, restore, verify, rekey."`
 }
 
 func (adminCmd) Help() string {
@@ -103,6 +103,9 @@ func (adminCmd) Help() string {
 for bootstrapping and recovery without SSH access. Examples:
   frg admin user create --admin alice "ssh-ed25519 AAAA..."
   frg admin runner create builder
+  frg admin backup FILE       (also while the server runs; see frg admin backup --help)
+  frg admin restore FILE      (into an empty data directory)
+  frg admin verify [FILE]     (check the data directory or a backup)
   frg admin rekey --old-key-file data/secret.key   (re-encrypt secrets after changing the key)`
 }
 
@@ -217,7 +220,7 @@ func newLogger(format, level string, debug bool) zerolog.Logger {
 	return logging.New(logging.Options{Format: format, Level: level})
 }
 
-func loadForge(cfgPath string, debug bool) (*forge.Forge, zerolog.Logger, error) {
+func loadConfig(cfgPath string, debug bool) (*config.Config, zerolog.Logger, error) {
 	if cfgPath == "" {
 		cfgPath = os.Getenv("FRG_CONFIG")
 	}
@@ -234,6 +237,14 @@ func loadForge(cfgPath string, debug bool) (*forge.Forge, zerolog.Logger, error)
 	}
 	log := newLogger(cfg.Log.Format, cfg.Log.Level, debug)
 	warnLegacy(log, cfgPath)
+	return cfg, log, nil
+}
+
+func loadForge(cfgPath string, debug bool) (*forge.Forge, zerolog.Logger, error) {
+	cfg, log, err := loadConfig(cfgPath, debug)
+	if err != nil {
+		return nil, log, err
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, log, err
 	}
@@ -324,6 +335,11 @@ func (cmd *runnerCmd) Run() error {
 // rights — for bootstrapping and recovery without SSH access.
 func (cmd *adminCmd) Run() error {
 	args := cmd.Args
+	if len(args) > 0 {
+		if c := dataCommand(args[0]); c != nil {
+			return c.parseAndRun(cmd.Config, args)
+		}
+	}
 	var rk rekeyCmd
 	if len(args) > 0 && args[0] == "rekey" {
 		p, err := kong.New(&rk, kong.Name("frg admin rekey"), kong.Description("Re-encrypt CI secrets and mirror credentials after changing the secret key."))

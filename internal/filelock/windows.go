@@ -1,6 +1,6 @@
 //go:build windows
 
-package runner
+package filelock
 
 import (
 	"errors"
@@ -8,9 +8,9 @@ import (
 	"syscall"
 )
 
-// lockFile opens path so that no other process can until it is closed or this
+// Lock opens path so that no other process can until it is closed or this
 // process ends.
-func lockFile(path string) (*os.File, error) {
+func Lock(path string) (*os.File, error) {
 	p, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
@@ -19,7 +19,7 @@ func lockFile(path string) (*os.File, error) {
 	if err != nil {
 		const sharingViolation = syscall.Errno(32)
 		if errors.Is(err, sharingViolation) {
-			return nil, errLocked
+			return nil, ErrLocked
 		}
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
