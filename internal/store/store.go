@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -32,7 +33,7 @@ func Open(path string) (*Store, error) {
 	// storms and keeps transactions simple.
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	if err := s.migrate(); err != nil {
+	if err := s.migrate(path); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -41,7 +42,7 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate() error {
+func (s *Store) migrate(path string) (err error) {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)`); err != nil {
 		return err
 	}
@@ -49,8 +50,22 @@ func (s *Store) migrate() error {
 	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&cur); err != nil {
 		return err
 	}
-	if cur >= len(migrations) {
+	if cur > len(migrations) {
+		return fmt.Errorf("%s has schema version %d, but this version of frg only knows %d: it was used by a newer frg. Start that one again, or restore a copy from before the upgrade", path, cur, len(migrations))
+	}
+	if cur == len(migrations) {
 		return nil
+	}
+	if cur > 0 {
+		saved, cerr := s.saveCopy(path, cur)
+		if cerr != nil {
+			return fmt.Errorf("copying the database before upgrading it (nothing was changed): %w", cerr)
+		}
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("%w (the database from before the upgrade is in %s)", err, saved)
+			}
+		}()
 	}
 	if _, err := s.db.Exec(`PRAGMA foreign_keys = OFF`); err != nil {
 		return err
@@ -85,6 +100,37 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("foreign key check failed after migration")
 	}
 	return rows.Err()
+}
+
+// saveCopy writes a consistent copy of the database next to it, readable by
+// the same users, and returns its path.
+func (s *Store) saveCopy(path string, version int) (string, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	dst := fmt.Sprintf("%s.schema-%d.bak", path, version)
+	tmp := dst + ".tmp"
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp) // gone already if all went well
+	defer f.Close()
+	if err := f.Chmod(fi.Mode().Perm()); err != nil {
+		return "", err
+	}
+	// VACUUM INTO accepts an existing file if it is empty
+	if _, err := s.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		return "", err
+	}
+	if err := f.Sync(); err != nil {
+		return "", err
+	}
+	return dst, os.Rename(tmp, dst)
 }
 
 func now() int64 { return time.Now().Unix() }

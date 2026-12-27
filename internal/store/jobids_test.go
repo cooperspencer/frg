@@ -28,15 +28,17 @@ func TestJobIDsNotReused(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run, err := s.CreateRun(ctx, &Run{RepoID: r.ID, Pipeline: "p"}, u.ID, []NewJob{{Key: "a", Name: "a", Spec: "{}", Labels: []string{"x"}}})
+		// not CreateRun, which needs the columns of later migrations
+		res, err := s.db.Exec(`INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,status,created_at) VALUES (?,1,'p','','','','',?,0)`, r.ID, StatusPending)
 		if err != nil {
 			t.Fatal(err)
 		}
-		jobs, err := s.Jobs(ctx, run.ID)
-		if err != nil || len(jobs) != 1 {
-			t.Fatalf("%v %v", jobs, err)
+		run, _ := res.LastInsertId()
+		if res, err = s.db.Exec(`INSERT INTO jobs(run_id,key,name,spec,needs,labels,status) VALUES (?,'a','a','{}','','x',?)`, run, StatusQueued); err != nil {
+			t.Fatal(err)
 		}
-		return r.ID, jobs[0].ID
+		jobID, _ = res.LastInsertId()
+		return r.ID, jobID
 	}
 	_, first := newJob("one")
 	art := &Artifact{JobID: first, Name: "f", Path: "p"}

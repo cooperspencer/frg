@@ -842,6 +842,15 @@ docker compose -f deploy/docker-compose.yml --profile runner up -d
 Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile). Back up by copying the data
 directory (stop the server, or use `sqlite3 data/frg.db .backup` for a hot copy of the DB).
 
+### Upgrading
+
+Replace the binary or image and restart. If the new version changes the database, frg first saves a copy next to
+it, such as `frg.db.schema-21.bak`. Without enough room for the copy it doesn't start, and changes nothing. Delete old
+copies once you are happy with the upgrade; they hold everything the database does.
+
+An older frg refuses a database that a newer one has upgraded. To go back, stop the server, delete `frg.db-wal` and
+`frg.db-shm`, replace `frg.db` with the copy and start the old version. What happened since the upgrade is lost.
+
 ### Upgrading from forge
 
 The project used to be called forge. Existing installs keep working without changes (the server logs a
