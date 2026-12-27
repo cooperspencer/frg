@@ -439,7 +439,7 @@ name or a pattern (`release/*`) and decides:
 | Setting | Default | |
 |---|---|---|
 | Direct pushes | everyone with write access | or *admins only*, or *nobody* (changes only through pull requests) |
-| Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count |
+| Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count, nor that of whoever pushed the latest commits |
 | Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all). One skipped by its `paths` filter counts as not passed |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
 | Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |

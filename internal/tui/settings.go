@@ -256,7 +256,7 @@ func protectForm(ctx *Ctx, r *store.Repo, rule protect.Rule, editing bool) Page 
 	return NewForm(ctx, title, []*Field{
 		{Label: "Branches", Value: rule.Pattern, Hint: "a name or pattern: main, release/*"},
 		{Label: "Direct pushes", Options: pushChoices, Value: push},
-		{Label: "Required approvals", Value: fmt.Sprint(rule.Approvals), Hint: "to merge a pull request (the author's own doesn't count)"},
+		{Label: "Required approvals", Value: fmt.Sprint(rule.Approvals), Hint: "to merge a pull request (not by the author or whoever pushed last)"},
 		{Label: "Required checks", Value: strings.Join(rule.Checks, ", "), Placeholder: "pipeline names, comma separated; * = all; empty = none"},
 		{Label: "Block on changes", Checkbox: true, Value: fmt.Sprint(rule.BlockOnChanges), Placeholder: "No merging while a reviewer requests changes"},
 		{Label: "Signed commits", Checkbox: true, Value: fmt.Sprint(rule.RequireSigned), Placeholder: "Require all commits to have a verified GPG or SSH signature"},

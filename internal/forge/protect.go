@@ -196,14 +196,23 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 		out = append(out, fmt.Sprintf("only repository admins may merge into %s", i.PR.BaseBranch))
 	}
 	if rule.Approvals > 0 {
-		n := 0
+		// Nobody approves their own changes: not the author, and not whoever
+		// pushed the latest commits to somebody else's pull request.
+		n, why := 0, ""
 		for _, u := range st.Approvals {
-			if u != i.Author { // authors can't approve their own changes
+			switch u {
+			case i.Author:
+			case st.Pusher:
+				why = fmt.Sprintf(" (%s pushed the latest commits, so their approval doesn't count)", u)
+			default:
 				n++
 			}
 		}
-		if n < rule.Approvals {
-			out = append(out, fmt.Sprintf("needs %d approval(s), has %d", rule.Approvals, n))
+		switch {
+		case st.PusherLost:
+			out = append(out, "it isn't recorded who pushed the latest commits; push to the pull request again")
+		case n < rule.Approvals:
+			out = append(out, fmt.Sprintf("needs %d approval(s), has %d%s", rule.Approvals, n, why))
 		}
 	}
 	if rule.BlockOnChanges && len(st.Changes) > 0 {
