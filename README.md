@@ -26,6 +26,7 @@ and secrets — without a browser.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
+- **Webhooks** — signed JSON POSTs for pushes, tags, pull requests, issues, comments and pipelines, with durable queuing, exponential backoff retries, delivery logs and SSRF protection.
 - **Branch and tag protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits; released versions can't be replaced.
 - **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
 - **Web UI, if you want one** — everything the terminal does, in the browser, in the same themes. Off by default; the TUI can be switched off too.
@@ -128,7 +129,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -177,7 +178,7 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   users where to connect; the sign-in page doesn't.
 - Everything else the TUI and the SSH commands do is there too: branches, tags, releases, revert and
   cherry-pick, wiki editing with history, board columns, packages, pull request revisions and stacks;
-  *Settings* of a repository (people, protection, secrets, mirrors); *Settings* in the account
+  *Settings* of a repository (people, protection, secrets, mirrors, webhooks); *Settings* in the account
   menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
   *Administration* (users, runners, package cleanup).
 - Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
@@ -220,6 +221,8 @@ ssh -p 23231 host ci artifact acme/api 9 > build.tar.gz
 ssh -p 23231 host user rename andy                       # rename yourself (or: user rename acme acme-corp)
 ssh -p 23231 host key add --read-only ssh-ed25519 AAAA… deploy  # git-read: pull/clone only, no TUI/CLI/push (or --access git)
 ssh -p 23231 host key access 2 git-read                  # change an existing key's access mode
+ssh -p 23231 host webhook add --events push,pull_request acme/api https://hooks.example.com/frg
+ssh -p 23231 host webhook deliveries acme/api 1          # inspect recent deliveries (add a delivery id for payload/response)
 ```
 
 OpenSSH joins remote arguments with spaces, so quote multi-word values twice as shown.
@@ -858,6 +861,48 @@ the Home page. On a page: `e` edit, `o` follow a link, `h` history (and older ve
 
 Issue and pull request descriptions and comments are rendered as Markdown too.
 
+## Webhooks
+
+Repository admins (and users, org owners or site admins for owner-wide hooks covering all of an
+owner's repositories) can register HTTP/HTTPS webhooks to receive signed JSON POSTs when events
+happen. Manage them in the TUI (repository Settings › `W` add, `enter` edit, `v` deliveries, `g`
+ping, `d` remove), the Web UI (*Settings → Webhooks*), over SSH (`ssh host webhook list|add|edit|rm|ping|deliveries|redeliver`),
+or through the REST API (`/api/v1/repos/{owner}/{repo}/hooks` and `/api/v1/users/{owner}/hooks`,
+requiring the `admin` scope).
+
+```sh
+ssh -p 23231 host webhook add --events push,pull_request,pipeline acme/api https://hooks.example.com/frg
+ssh -p 23231 host webhook ping acme/api 1
+ssh -p 23231 host webhook deliveries acme/api 1
+ssh -p 23231 host webhook redeliver acme/api 1 42
+```
+
+- **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`),
+  `issue` (`opened`, `closed`, `reopened`), `comment` (`created`, on issues and pull requests,
+  including reviews) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
+  demand to verify connectivity.
+- **Signature verification**: every webhook has a secret (encrypted at rest using the same key as
+  CI secrets, rotated by `frg admin rekey`). If you leave the secret empty on creation, frg
+  generates a random one and displays it once. Every delivery sends:
+  - `X-Frg-Event`: event name (`push`, `pull_request`, `ping`, …)
+  - `X-Frg-Delivery`: numeric delivery ID
+  - `X-Frg-Signature-256`: `sha256=<hex HMAC-SHA256(secret, raw request body)>`
+
+  Verify it in your receiver using a constant-time comparison against the raw request bytes before
+  parsing JSON (for example, `hmac.Equal` in Go or `hmac.compare_digest` in Python).
+- **Durable queuing & retries**: deliveries are stored in SQLite before sending (and push/PR merge
+  deliveries are deduplicated per ref change, so server restarts never drop or duplicate them).
+  Any non-2xx response or timeout (10 s per attempt) is retried with exponential backoff (15 s,
+  1 m, 4 m, 16 m, then hourly) for up to 24 hours. Pending queues and concurrency are bounded,
+  payloads and stored responses are size-capped, and the latest 100 finished deliveries are kept
+  per webhook for inspection and manual redelivery.
+- **SSRF protection**: receivers are validated both when saved and again on every connection using
+  the same IP filter and dialer as mirrors. Loopback, private (RFC 1918 / ULA / CGNAT),
+  link-local, multicast and reserved addresses are blocked, DNS is resolved and connected directly
+  by IP to prevent DNS rebinding, HTTP proxies are bypassed, and HTTP redirects are never
+  followed. To deliver to receivers on this host or private networks, set `mirror.allow_loopback`
+  or `mirror.allow_private`.
+
 ## Git LFS
 
 Large files can be stored with [Git LFS](https://git-lfs.com). It is switched on per repository:
@@ -948,7 +993,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CI_MAX_JOB_ARTIFACTS_MB`, `FRG_CI_MAX_REPO_ARTIFACTS_MB` | `ci.max_job_artifacts_mb` (default `1024`), `ci.max_repo_artifacts_mb` (default `10240`) — total size of the artifacts of a job / repository (`0`: no limit, the default of older installations) |
 | `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
-| `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors use remotes on this machine / on private networks |
+| `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
@@ -1071,7 +1116,7 @@ through `zstd` or `ssh`, and `--rate-limit 20` writes at most 20 MB per second. 
 needs room in the data directory.
 
 - **Keep `data/secret.key` somewhere else.** It isn't in the backup, and the command reminds you: without it, CI
-  secrets, mirror credentials, package signing keys and authenticator secrets can't be read. The SSH host key isn't
+  secrets, mirror credentials, webhook secrets, package signing keys and authenticator secrets can't be read. The SSH host key isn't
   included either. `--with-keys` includes both; keep such a backup as safe as the server. If you have set
   `secret_key_file` or `FRG_SECRET_KEY`, that key is never included.
 - `restore` never overwrites anything, and checks at the end that nothing is missing. If it is interrupted, the server
@@ -1147,7 +1192,7 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-Webhooks, email notifications,
+Email notifications,
 service containers for jobs, caches between runs, LFS file locking, LFS in mirrors, OIDC/LDAP login.
 
 ## Development

@@ -71,6 +71,10 @@ func (s *repoState) settingsTab() *Tab {
 			}
 			rows = append(rows, Row{Cols: []string{kind, st.Bold.Render(m.URL), mirrorState(st, m)}, Data: settingItem{kind: "mirror", name: m.URL, id: m.ID}})
 		}
+		hs, _ := f.Webhooks(c, s.ctx.User, forge.WebhookScope{Repo: s.repo})
+		for _, h := range hs {
+			rows = append(rows, Row{Cols: []string{st.Accent.Render("webhook"), st.Bold.Render(h.URL), webhookState(st, h)}, Data: settingItem{kind: "webhook", name: h.URL, id: h.ID}})
+		}
 		rules, _ := f.Store.Protections(c, s.repo.ID)
 		for _, pr := range rules {
 			rows = append(rows, Row{Cols: []string{st.StatusRun.Render("🔒 protected"), st.Bold.Render(pr.Title()), st.Subtle.Render(pr.Summary())},
@@ -95,7 +99,7 @@ func (s *repoState) settingsTab() *Tab {
 		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "edit rule"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -157,6 +161,28 @@ func (s *repoState) settingsTab() *Tab {
 				func(on bool) error { return f.ProtectRepoSecret(c, s.ctx.User, r, name, on) }), true
 		case "M":
 			return push(mirrorForm(s.ctx, r, nil)), true
+		case "W":
+			return push(webhookForm(s.ctx, forge.WebhookScope{Repo: r}, nil)), true
+		case "g":
+			if row == nil || row.Data.(settingItem).kind != "webhook" {
+				return toastErr(fmt.Errorf("select a webhook first")), true
+			}
+			it := row.Data.(settingItem)
+			return do(func() error {
+				_, err := f.PingWebhook(c, s.ctx.User, forge.WebhookScope{Repo: r}, it.id)
+				return err
+			}, "ping queued", refreshCmd), true
+		case "v":
+			if row == nil || row.Data.(settingItem).kind != "webhook" {
+				return toastErr(fmt.Errorf("select a webhook first")), true
+			}
+			it := row.Data.(settingItem)
+			sc := forge.WebhookScope{Repo: r}
+			h, err := f.Webhook(c, s.ctx.User, sc, it.id)
+			if err != nil {
+				return toastErr(err), true
+			}
+			return push(webhookDeliveriesPage(s.ctx, sc, h)), true
 		case "y", "K":
 			if row == nil || row.Data.(settingItem).kind != "mirror" {
 				return toastErr(fmt.Errorf("select a mirror first")), true
@@ -191,6 +217,14 @@ func (s *repoState) settingsTab() *Tab {
 					return toastErr(err), true
 				}
 				return push(mirrorForm(s.ctx, r, m)), true
+			}
+			if it := row.Data.(settingItem); it.kind == "webhook" {
+				sc := forge.WebhookScope{Repo: r}
+				h, err := f.Webhook(c, s.ctx.User, sc, it.id)
+				if err != nil {
+					return toastErr(err), true
+				}
+				return push(webhookForm(s.ctx, sc, h)), true
 			}
 			if it := row.Data.(settingItem); it.kind == "protection" {
 				rules, _ := f.Store.Protections(c, r.ID)
@@ -238,6 +272,8 @@ func (s *repoState) settingsTab() *Tab {
 							r.Mirror = r.Mirror && func() bool { _, e := f.Store.PullMirror(c, r.ID); return e == nil }()
 						}
 						return err
+					case "webhook":
+						return f.RemoveWebhook(c, s.ctx.User, forge.WebhookScope{Repo: r}, it.id)
 					}
 					return f.RemoveCollaborator(c, s.ctx.User, r, it.id)
 				}, "removed", refreshCmd)

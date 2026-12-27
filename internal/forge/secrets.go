@@ -146,6 +146,14 @@ func (f *Forge) Rekey(ctx context.Context, oldMaterial []byte) (int, error) {
 	if err != nil {
 		return n, err
 	}
+	w, err := f.rekeyWebhooks(ctx, old.Open, func(ct string) bool {
+		kid, _ := secretbox.KeyID(ct)
+		return kid == old.ID() && kid != f.box.ID()
+	})
+	n += w
+	if err != nil {
+		return n, err
+	}
 	t, err := f.rekeyTOTP(ctx, old)
 	n += t
 	if err != nil {

@@ -277,6 +277,7 @@ func (cmd *serveCmd) Run() error {
 	go f.CI.Loop(ctx)
 	go f.ScheduleLoop(ctx)
 	go f.MirrorLoop(ctx)
+	go f.WebhookLoop(ctx)
 	go f.ExpireLoop(ctx)
 	if cfg := f.Cfg; cfg.Packages.Enabled {
 		go f.PackageGCLoop(ctx)
@@ -349,7 +350,7 @@ func (cmd *adminCmd) Run() error {
 	}
 	var rk rekeyCmd
 	if len(args) > 0 && args[0] == "rekey" {
-		p, err := kong.New(&rk, kong.Name("frg admin rekey"), kong.Description("Re-encrypt CI secrets and mirror credentials after changing the secret key."))
+		p, err := kong.New(&rk, kong.Name("frg admin rekey"), kong.Description("Re-encrypt CI secrets, mirror credentials, webhook secrets, signing keys and authenticator secrets after changing the secret key."))
 		if err != nil {
 			return err
 		}

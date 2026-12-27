@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$to := printf "%s/settings" (path .Repo.Path)}}{{if .Section}}{{$to = printf "%s/%s" $to .Section}}{{end}}{{$base := printf "%s/settings" (path .Repo.Path)}}
-<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protection</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a></nav>
+<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protection</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a><a href="{{$base}}/hooks"{{if eq .Section "hooks"}} aria-current="page"{{end}}>Webhooks</a></nav>
 <div class="sheet">
 {{if eq .Section ""}}
 <form method="post" class="form card pad"><input type="hidden" name="do" value="save">
@@ -45,6 +45,24 @@
 <p class="meta">{{if .Refs}}Runs that get protected secrets here: {{join .Refs ", "}}.{{else}}No run gets protected secrets here yet: <a href="/{{.Repo.FullName}}/settings/branches">protect a branch or tags</a> so that only admins push, or changes need an approval.{{end}}</p>
 {{if .Inherited}}<h2>From {{.Repo.Owner}}</h2><ul class="list">{{range .Inherited}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">{{if .Overridden}}replaced by this repository's own{{else}}available here{{end}}{{if .Protected}} · protected{{end}}</span></span></li>{{end}}</ul>{{end}}
 
+{{else if eq .Section "hooks"}}
+{{if .Secret}}<section class="card pad"><p><b>Webhook added.</b> Its secret is shown only now: deliveries carry <code>X-Frg-Signature-256: sha256=</code> and the HMAC-SHA256 of the body with it.</p><div class="clone"><code>{{.Secret}}</code><button type="button" class="btn" data-copy="{{.Secret}}">Copy</button></div></section>{{end}}
+{{if .Hook}}{{$hook := .Hook}}<h2>Deliveries to {{.Hook.URL}}</h2><p class="meta"><a href="{{$to}}">All webhooks</a> · the latest 100 are kept; a failed delivery is retried for 24 hours.</p>
+{{with .Delivery}}<section class="card pad"><p><b>Delivery {{.ID}}</b> · {{.Event}} · {{template "delivery" .}}{{if .RedeliveryOf}} · a redelivery of {{.RedeliveryOf}}{{end}}</p><h3>Payload</h3><pre class="wrapp">{{.Payload}}</pre>{{if .Response}}<h3>Response ({{.Code}})</h3><pre class="wrapp">{{.Response}}</pre>{{end}}</section>{{end}}
+{{if .Sent}}<ul class="list">{{range .Sent}}<li class="row"><span class="grow"><a class="rn" href="{{$to}}?hook={{$hook.ID}}&amp;delivery={{.ID}}">{{.Event}} #{{.ID}}</a><span class="meta">{{template "time" .CreatedAt}} · {{template "delivery" .}}</span></span>
+  <form method="post"><input type="hidden" name="do" value="redeliver"><input type="hidden" name="id" value="{{$hook.ID}}"><input type="hidden" name="delivery" value="{{.ID}}"><button class="btn">Redeliver</button></form></li>{{end}}</ul>
+{{else}}<p class="empty">Nothing sent yet.</p>{{end}}
+{{else}}
+<p class="meta">Webhooks send events of this repository as signed JSON to another server. A delivery is stored first and retried for 24 hours while the receiver is down.</p>
+{{range .Hooks}}<section class="card pad"><div class="bar"><span class="pill">{{if .Active}}on{{else}}off{{end}}</span><b class="grow rn">{{.URL}}</b>
+  <form method="post"><input type="hidden" name="do" value="ping"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">Ping</button></form><a class="btn" href="{{$to}}?hook={{.ID}}">Deliveries</a></div>
+  <p class="meta">{{join .Events ", "}} · {{if .LastAt.IsZero}}nothing sent yet{{else if .LastError}}<span class="bad-t">Failed: {{.LastError}}</span> {{template "time" .LastAt}}{{else}}<span class="ok-t">Delivered</span> {{template "time" .LastAt}}{{end}}</p>
+  <details class="edit"><summary class="btn">Edit</summary><form method="post" class="form"><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{{.ID}}">{{template "hookfields" .}}<div class="acts"><button class="btn primary">Save</button></div></form></details>
+  {{template "confirm" dict "Key" (printf "h%d" .ID) "To" $to "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (printf "Stop sending events to %s? Its deliveries are deleted." .URL)}}</section>
+{{else}}<p class="empty">No webhooks.</p>{{end}}
+<h2>Add a webhook</h2>
+<form method="post" class="form card pad"><input type="hidden" name="do" value="add">{{template "hookfields" .NewHook}}<div class="acts"><button class="btn primary">Add webhook</button></div></form>
+{{end}}
 {{else}}
 <p class="meta">Mirrors keep this repository in step with one on another server.</p>
 {{range $n, $m := .Mirrors}}<section class="card pad mirror"><div class="bar"><span class="pill">{{if .Pull}}follows{{else}}pushes to{{end}}</span><b class="grow rn">{{.URL}}</b>
@@ -60,3 +78,10 @@
 </div>
 {{end}}
 {{define "serverdays"}}{{if .}}{{.}}{{else}}forever{{end}}{{end}}
+{{define "hookfields"}}
+<label>URL<input name="url" value="{{.URL}}" required placeholder="https://example.com/hook" autocomplete="off" spellcheck="false"></label>
+<fieldset><legend>Events</legend>{{range .All}}<label class="check"><input type="checkbox" name="events" value="{{.}}"{{if $.Wants .}} checked{{end}}> {{.}}</label>{{end}}</fieldset>
+<label>Secret<input type="password" name="secret" placeholder="{{if .ID}}Leave empty to keep it{{else}}Leave empty for a random one{{end}}" autocomplete="new-password"></label>
+<label class="check"><input type="checkbox" name="active" value="1"{{if .Active}} checked{{end}}> Send events</label>
+{{end}}
+{{define "delivery"}}{{if eq .Status "ok"}}<span class="ok-t">delivered</span> ({{.Code}}){{else if eq .Status "failed"}}<span class="bad-t">failed: {{.Error}}</span>{{else if .Error}}retrying {{date .NextAt}}: {{.Error}}{{else}}waiting{{end}} · {{plural .Attempts "attempt"}}{{end}}

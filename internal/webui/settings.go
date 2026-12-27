@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,7 +97,24 @@ func newMirrorForm(m *store.Mirror) mirrorForm {
 // Pull: whether the repository follows the remote.
 func (f mirrorForm) Pull() bool { return f.Direction == forge.MirrorPull }
 
+// hookForm is a webhook (or a new one) with the events to choose from.
+type hookForm struct {
+	*store.Webhook
+	All []string
+}
+
+// Wants tells whether the webhook gets event.
+func (h hookForm) Wants(event string) bool { return slices.Contains(h.Events, event) }
+
+func newHookForm(h *store.Webhook) hookForm { return hookForm{Webhook: h, All: forge.WebhookEvents} }
+
 func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
+	return u.settingsPage(w, r, "")
+}
+
+// settingsPage shows a section of the settings; secret is the secret of a
+// webhook that was just added, shown only then.
+func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string) error {
 	ctx := r.Context()
 	p, g, err := u.adminRepo(r)
 	if err != nil {
@@ -120,6 +138,12 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 		Refs      []string           // whose runs get protected ones
 		Mirrors   []mirrorForm
 		NewMirror mirrorForm
+		Hooks     []hookForm
+		NewHook   hookForm
+		Secret    string
+		Hook      *store.Webhook    // whose deliveries are shown
+		Sent      []*store.Delivery // its deliveries
+		Delivery  *store.Delivery   // one shown in full
 	}{page: p, Section: r.PathValue("section"), CI: u.F.Cfg.CI, NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
 	switch d.Section {
 	case "":
@@ -166,6 +190,11 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 			d.Mirrors = append(d.Mirrors, newMirrorForm(m))
 		}
 		d.NewMirror = newMirrorForm(&store.Mirror{Direction: forge.MirrorPush})
+	case "hooks":
+		if err := u.hookSection(r, rp, &d.Hooks, &d.Hook, &d.Sent, &d.Delivery); err != nil {
+			return err
+		}
+		d.NewHook, d.Secret = newHookForm(&store.Webhook{Events: []string{"push"}, Active: true}), secret
 	default:
 		return store.ErrNotFound
 	}
@@ -214,6 +243,14 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 		}
 	case "mirrors":
 		err = u.saveMirror(r, p, do)
+	case "hooks":
+		var secret string
+		if secret, err = u.saveHook(r, p, do); err == nil && secret != "" {
+			return u.settingsPage(w, r, secret)
+		}
+		if err == nil && (do == "ping" || do == "redeliver") { // to its deliveries
+			return see(w, r, escapePath(at+"/hooks")+"?hook="+url.QueryEscape(r.PostFormValue("id"))+"&saved")
+		}
 	default:
 		err = store.ErrNotFound
 	}
@@ -321,6 +358,73 @@ func (u *UI) saveMirror(r *http.Request, p page, do string) error {
 		return u.F.RemoveMirror(ctx, p.Me, rp, id)
 	}
 	return store.ErrNotFound
+}
+
+// hookSection loads the webhooks, and with ?hook= the deliveries of one,
+// with ?delivery= one of them in full.
+func (u *UI) hookSection(r *http.Request, rp *store.Repo, hooks *[]hookForm, hook **store.Webhook, sent *[]*store.Delivery, one **store.Delivery) error {
+	ctx, me, sc := r.Context(), viewer(r), forge.WebhookScope{Repo: rp}
+	hs, err := u.F.Webhooks(ctx, me, sc)
+	if err != nil {
+		return err
+	}
+	for _, h := range hs {
+		*hooks = append(*hooks, newHookForm(h))
+	}
+	id, err := strconv.ParseInt(r.URL.Query().Get("hook"), 10, 64)
+	if err != nil {
+		return nil
+	}
+	if *hook, err = u.F.Webhook(ctx, me, sc, id); err != nil {
+		return err
+	}
+	if *sent, err = u.F.WebhookDeliveries(ctx, me, sc, id); err != nil {
+		return err
+	}
+	if did, err := strconv.ParseInt(r.URL.Query().Get("delivery"), 10, 64); err == nil {
+		if *one, err = u.F.WebhookDelivery(ctx, me, sc, id, did); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func hookOptions(r *http.Request) forge.WebhookOptions {
+	return forge.WebhookOptions{URL: line(r, "url"), Secret: line(r, "secret"), Events: r.PostForm["events"], Active: ticked(r, "active")}
+}
+
+// saveHook changes webhooks; it returns the secret of one that it added.
+func (u *UI) saveHook(r *http.Request, p page, do string) (string, error) {
+	ctx, sc := r.Context(), forge.WebhookScope{Repo: p.Repo.Repo}
+	if do == "add" {
+		o := hookOptions(r)
+		_, secret, err := u.F.AddWebhook(ctx, p.Me, sc, o)
+		if o.Secret != "" {
+			secret = "" // they know it
+		}
+		return secret, err
+	}
+	id, err := formID(r)
+	if err != nil {
+		return "", err
+	}
+	switch do {
+	case "save":
+		return "", u.F.UpdateWebhook(ctx, p.Me, sc, id, hookOptions(r))
+	case "ping":
+		_, err = u.F.PingWebhook(ctx, p.Me, sc, id)
+		return "", err
+	case "redeliver":
+		did, err := strconv.ParseInt(r.PostFormValue("delivery"), 10, 64)
+		if err != nil {
+			return "", store.ErrNotFound
+		}
+		_, err = u.F.RedeliverWebhook(ctx, p.Me, sc, id, did)
+		return "", err
+	case "remove":
+		return "", u.F.RemoveWebhook(ctx, p.Me, sc, id)
+	}
+	return "", store.ErrNotFound
 }
 
 type newMirrorPage struct {
