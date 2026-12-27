@@ -51,6 +51,8 @@ type Concurrency struct {
 }
 
 type Pipeline struct {
+	Include     []Include         `yaml:"include"`
+	Inputs      map[string]string `yaml:"inputs"`
 	Concurrency *Concurrency      `yaml:"concurrency"`
 	Name        string            `yaml:"name"`
 	On          *Triggers         `yaml:"on"`
@@ -250,6 +252,19 @@ type JobSpec struct {
 }
 
 func Parse(data []byte) (*Pipeline, error) {
+	p, err := decodePipeline(data)
+	if err != nil {
+		return nil, err
+	}
+	if len(p.Include) > 0 || len(p.Inputs) > 0 {
+		return nil, fmt.Errorf("includes require a repository and commit")
+	}
+	if err := p.validate(); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+func decodePipeline(data []byte) (*Pipeline, error) {
 	var p Pipeline
 	var root yaml.Node
 	if err := yaml.Unmarshal(data, &root); err != nil {
@@ -273,8 +288,10 @@ func Parse(data []byte) (*Pipeline, error) {
 			}
 		}
 	}
-	if err := p.validate(); err != nil {
-		return nil, err
+	for k, j := range p.Jobs {
+		if j == nil {
+			return nil, fmt.Errorf("job %q is empty", k)
+		}
 	}
 	p.Warnings = p.lint(&root)
 	return &p, nil

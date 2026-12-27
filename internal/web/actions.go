@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 
-	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -159,7 +158,7 @@ func (s *Server) lintPipelines(w http.ResponseWriter, r *http.Request, u *store.
 	if err != nil {
 		return err
 	}
-	pipes, errs := ci.LoadPipelines(r.Context(), g, sha)
+	pipes, errs := s.F.CI.LoadPipelines(r.Context(), g, sha)
 	out := map[string]any{}
 	for file, p := range pipes {
 		out[file] = map[string]any{"warnings": p.Warnings, "jobs": p.Expand(p.Name)}

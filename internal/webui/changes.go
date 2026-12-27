@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
@@ -278,7 +277,7 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		pipes, errs := ci.LoadPipelines(ctx, g, sha)
+		pipes, errs := u.F.CI.LoadPipelines(ctx, g, sha)
 		for _, f := range slices.Sorted(maps.Keys(pipes)) {
 			x := lintFile{File: f, Name: pipes[f].Name, Warnings: pipes[f].Warnings}
 			for _, j := range pipes[f].Expand("") {

@@ -1055,3 +1055,28 @@ FRG_TEST_DOCKER=docker go test ./internal/e2e -run 'TestDocker|TestKilledRunner'
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```
+
+### Including pipeline jobs
+
+Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
+relative to the repository root. Keep templates outside `.frg/pipelines/` to avoid starting
+them as standalone pipelines. Job names must be unique. Use `needs` across files as usual.
+Templates may contain `jobs`, nested `include` and typed `inputs`. The limits per pipeline are
+eight levels, 32 files and 1 MiB combined. Reruns use the stored expanded job specifications.
+
+A template with `inputs: {version: int, verbose: bool, target: string}` receives all three
+values as `INPUT_VERSION`, `INPUT_VERBOSE` and `INPUT_TARGET` in its jobs' environment.
+For instance, a template in another repository on the same forge can be imported with
+
+```yaml
+include:
+  - repo: tools/builds
+    ref: refs/tags/v1
+    file: ci/check.yml
+    with: {version: 2, verbose: true, target: linux}
+```
+
+Use a full commit ID or a protected tag. Expanded jobs are visible to readers of the consuming
+repository, so external templates must be readable anonymously and cannot request secrets.
+Only include trusted code. It runs with the job's ordinary workspace and token permissions.
+Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.

@@ -73,7 +73,7 @@ func (f *Forge) RunSchedules(ctx context.Context, t time.Time) (int, error) {
 		}
 		e, ok := f.sched.repos[r.ID]
 		if !ok || e.sha != sha {
-			pipes, _ := ci.LoadPipelines(ctx, f.Git(r), sha)
+			pipes, _ := f.CI.LoadPipelines(ctx, f.Git(r), sha)
 			e = scheduleEntry{sha: sha, pipes: map[string]*ci.Pipeline{}}
 			for file, p := range pipes {
 				if p.On != nil && len(p.On.Schedule) > 0 {

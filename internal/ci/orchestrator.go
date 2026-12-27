@@ -19,6 +19,7 @@ import (
 // Orchestrator turns repository events into pipeline runs and advances job
 // state machines. It never executes anything itself.
 type Orchestrator struct {
+	Template TemplateResolver
 	// Step is set by tests to stop at a point where the server could.
 	Step func(string)
 	// Serialize multi-step state transitions and publication of attempt files.
@@ -56,7 +57,7 @@ type Trigger struct {
 }
 
 // LoadPipelines reads all pipeline definitions at sha.
-func LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
+func (o *Orchestrator) LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
 	pipes := map[string]*Pipeline{}
 	errs := map[string]error{}
 	var files []string
@@ -84,12 +85,8 @@ func LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*P
 		files = files[:MaxPipelineFiles]
 	}
 	for _, f := range files {
-		data, _, err := g.Blob(ctx, sha, f, 1<<20)
-		if err != nil {
-			errs[f] = err
-			continue
-		}
-		p, err := Parse(data)
+		loader := pipelineLoader{resolve: o.Template, stack: map[string]bool{}}
+		p, err := loader.load(ctx, g, sha, Include{File: f}, false)
 		if err != nil {
 			errs[f] = err
 			continue
@@ -113,7 +110,7 @@ func pipelineName(file string, p *Pipeline) string {
 // Dispatch creates runs for every pipeline matching t. It returns the runs created.
 func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger) ([]*store.Run, error) {
 	g := gitx.Open(o.RepoPath(repo))
-	pipes, errs := LoadPipelines(ctx, g, t.SHA)
+	pipes, errs := o.LoadPipelines(ctx, g, t.SHA)
 	ev := Event{Kind: t.Kind, Ref: t.Ref, BaseBranch: t.BaseBranch, ChangedFiles: t.ChangedFiles}
 	var runs []*store.Run
 	for file, perr := range errs {
