@@ -301,6 +301,17 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("DELETE "+R+"/mirrors/{id}", "admin", s.deleteMirror)
 	h("POST "+R+"/mirrors/{id}/sync", "admin", s.syncMirror)
 
+	for _, at := range []string{R, "/api/v1/users/{name}"} {
+		h("GET "+at+"/hooks", "admin", s.listWebhooks)
+		h("POST "+at+"/hooks", "admin", s.createWebhook)
+		h("PATCH "+at+"/hooks/{id}", "admin", s.patchWebhook)
+		h("DELETE "+at+"/hooks/{id}", "admin", s.deleteWebhook)
+		h("POST "+at+"/hooks/{id}/ping", "admin", s.pingWebhook)
+		h("GET "+at+"/hooks/{id}/deliveries", "admin", s.listDeliveries)
+		h("GET "+at+"/hooks/{id}/deliveries/{delivery}", "admin", s.getDelivery)
+		h("POST "+at+"/hooks/{id}/deliveries/{delivery}/redeliver", "admin", s.redeliver)
+	}
+
 	h("GET "+R+"/protections", "admin", s.listProtections)
 	h("PUT "+R+"/protections/{pattern...}", "admin", s.putProtection)
 	h("DELETE "+R+"/protections/{pattern...}", "admin", s.deleteProtection)

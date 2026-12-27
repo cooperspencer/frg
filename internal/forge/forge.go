@@ -53,6 +53,7 @@ type Forge struct {
 	renameMu     sync.Mutex             // serialize repository path creation, deletion and renames
 	lfsMu        sync.Mutex             // LFS uploads vs. LFS garbage collection
 	mirrors      mirrorRunner           // mirror sync scheduling
+	webhooks     webhookSender          // webhook deliveries
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     sync.Mutex             // pushes update pull request heads in order
 	expireMu     sync.Mutex             // reruns and uploads vs. deleting old logs and artifacts
@@ -106,7 +107,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	}
 	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
 	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, ArtifactDir: f.ArtifactDir, Log: log,
-		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second}
+		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
 		return nil, fmt.Errorf("reserving job ids: %w", err)
 	}
@@ -752,6 +753,7 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 		return nil, err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "issue", fmt.Sprintf("%s opened issue #%d: %s", actor.Name, i.Number, i.Title))
+	f.issueWebhook(ctx, r, i, "opened", actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issues:%d", r.ID))
 	return i, nil
 }
@@ -792,7 +794,11 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", i.Number).Msg("new pull request")
 	}
 	f.Broker.Publish(fmt.Sprintf("issues:%d", base.ID))
-	return f.Store.IssueByNumber(ctx, base.ID, i.Number)
+	i, err = f.Store.IssueByNumber(ctx, base.ID, i.Number)
+	if err == nil {
+		f.issueWebhook(ctx, base, i, "opened", actor.Name)
+	}
+	return i, err
 }
 
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
@@ -833,6 +839,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 		what = "PR"
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "comment", fmt.Sprintf("%s %s %s #%d", actor.Name, kind, what, i.Number))
+	f.commentWebhook(ctx, r, i, c, actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }
@@ -857,6 +864,7 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 		verb = "reopened"
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "issue", fmt.Sprintf("%s %s #%d", actor.Name, verb, i.Number))
+	f.issueWebhook(ctx, r, i, verb, actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }

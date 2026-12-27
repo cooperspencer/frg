@@ -706,10 +706,49 @@ ALTER TABLE pipeline_runs ADD COLUMN concurrency_group TEXT NOT NULL DEFAULT '';
 ALTER TABLE pipeline_runs ADD COLUMN supersede INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX runs_group ON pipeline_runs(repo_id,ref,pr_number,protected,concurrency_group,id) WHERE status IN ('pending','running');
 `,
-
 	// 29: artifacts that are directories packed by the runner, which jobs
 	// downloading them unpack (0 for those uploaded before).
 	`
 ALTER TABLE artifacts ADD COLUMN archive INTEGER NOT NULL DEFAULT 0;
+`,
+
+	// 30: webhooks of a repository or of an owner (user or organization), and
+	// their deliveries. A delivery is stored before it is sent and kept until
+	// it is pruned from the history; next_at is in milliseconds.
+	`
+CREATE TABLE webhooks (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	repo_id    INTEGER REFERENCES repos(id) ON DELETE CASCADE,
+	owner_id   INTEGER REFERENCES users(id) ON DELETE CASCADE,
+	url        TEXT NOT NULL,
+	secret     TEXT NOT NULL,             -- encrypted
+	events     TEXT NOT NULL,             -- comma separated
+	active     INTEGER NOT NULL DEFAULT 1,
+	created_at INTEGER NOT NULL,
+	CHECK ((repo_id IS NULL) <> (owner_id IS NULL))
+);
+CREATE INDEX webhooks_repo ON webhooks(repo_id);
+CREATE INDEX webhooks_owner ON webhooks(owner_id);
+CREATE TABLE webhook_deliveries (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	hook_id       INTEGER NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+	repo_id       INTEGER,                -- where the event happened
+	event         TEXT NOT NULL,
+	event_key     TEXT NOT NULL DEFAULT '', -- the same event is delivered once
+	payload       TEXT NOT NULL,
+	status        TEXT NOT NULL,          -- pending | ok | failed
+	attempts      INTEGER NOT NULL DEFAULT 0,
+	next_at       INTEGER NOT NULL DEFAULT 0,
+	redelivery_of INTEGER NOT NULL DEFAULT 0,
+	created_at    INTEGER NOT NULL,
+	last_at       INTEGER NOT NULL DEFAULT 0,
+	code          INTEGER NOT NULL DEFAULT 0,
+	response      TEXT NOT NULL DEFAULT '',
+	error         TEXT NOT NULL DEFAULT '',
+	duration_ms   INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX webhook_deliveries_key ON webhook_deliveries(hook_id, event_key) WHERE event_key <> '';
+CREATE INDEX webhook_deliveries_hook ON webhook_deliveries(hook_id, id);
+CREATE INDEX webhook_deliveries_due ON webhook_deliveries(next_at) WHERE status = 'pending';
 `,
 }

@@ -33,6 +33,9 @@ type Orchestrator struct {
 	ArtifactDir func(jobID int64) string
 	Log         zerolog.Logger
 
+	// Finished is told about a run that has just finished (optional).
+	Finished func(ctx context.Context, run *store.Run)
+
 	// StaleAfter is how long a running job may go without a heartbeat before
 	// it is failed (runner crashed or lost connectivity).
 	StaleAfter time.Duration
@@ -127,6 +130,10 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			return runs, err
 		}
 		o.Store.SetRunStatus(ctx, r.ID, store.StatusError, perr.Error())
+		if o.Finished != nil {
+			r.Status, r.Error = store.StatusError, perr.Error()
+			o.Finished(ctx, r)
+		}
 		runs = append(runs, r)
 	}
 	for file, p := range pipes {
@@ -325,6 +332,10 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 		}
 		if store.IsTerminal(status) {
 			o.Store.RecordEvent(ctx, run.RepoID, 0, "pipeline", fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status))
+			if o.Finished != nil {
+				run.Status = status
+				o.Finished(ctx, run)
+			}
 		}
 	}
 	o.Logs.StatusChanged(jobs)

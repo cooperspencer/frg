@@ -431,7 +431,8 @@ func sealedValues(ctx context.Context, st *store.Store) ([]sealed, error) {
 	mirrors, err2 := st.AllMirrors(ctx)
 	keys, err3 := st.AllSigningKeys(ctx)
 	totp, err4 := st.AllTOTP(ctx)
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
+	hooks, err5 := st.AllWebhooks(ctx)
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		return nil, err
 	}
 	var out []sealed
@@ -451,6 +452,9 @@ func sealedValues(ctx context.Context, st *store.Store) ([]sealed, error) {
 	}
 	for _, k := range keys {
 		out = append(out, sealed{fmt.Sprintf("the %s signing key of owner %d", k.Kind, k.OwnerID), k.PrivateKey, store.SigningKeyBinding(k.OwnerID, k.Kind)})
+	}
+	for _, h := range hooks {
+		out = append(out, sealed{fmt.Sprintf("the secret of webhook %d", h.ID), h.Secret, webhookAD(h)})
 	}
 	for id, v := range totp {
 		out = append(out, sealed{fmt.Sprintf("the authenticator secret of user %d", id), v, totpAD(id)})

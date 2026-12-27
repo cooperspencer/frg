@@ -49,6 +49,7 @@ type root struct {
 	Release       releaseCmds `cmd:"" help:"Releases."`
 	CI            ciCmds      `cmd:"" name:"ci" help:"Pipelines and runs."`
 	Mirror        mirrorCmds  `cmd:"" help:"Pull and push mirrors."`
+	Webhook       webhookCmds `cmd:"" help:"Webhooks of a repository or owner (admin)."`
 	Protect       protectCmds `cmd:"" help:"Protection of branches and tags."`
 	Search        searchCmds  `cmd:"" help:"Code search."`
 	Secret        secretCmds  `cmd:"" help:"CI secrets."`
