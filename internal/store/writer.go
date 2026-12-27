@@ -76,3 +76,11 @@ func (w *writer) emptyWAL() error {
 	}
 	return nil
 }
+
+// Changes is the number of rows inserted, updated or deleted on the write
+// connection since the database was opened (SQLite's total_changes).
+func (s *Store) Changes(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&n)
+	return n, err
+}

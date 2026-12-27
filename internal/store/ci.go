@@ -171,7 +171,12 @@ type Runner struct {
 	CreatedAt time.Time
 }
 
-func (r *Runner) Online() bool { return time.Since(r.LastSeen) < 30*time.Second }
+// RunnerSeenEvery is how often a waiting runner's last_seen is written at most.
+const RunnerSeenEvery = 30 * time.Second
+
+// Online reports whether the runner asked for work recently. Idle runners
+// update last_seen at most every RunnerSeenEvery and long-poll for up to 25s.
+func (r *Runner) Online() bool { return time.Since(r.LastSeen) < 3*RunnerSeenEvery }
 
 // MergeLabels returns a's labels followed by b's that a lacks.
 func MergeLabels(a, b []string) []string {
@@ -285,11 +290,13 @@ func (s *Store) RunnerByToken(ctx context.Context, token string) (*Runner, error
 }
 
 func (s *Store) RunnerSeen(ctx context.Context, id int64, version string, labels []string) {
+	every := int64(RunnerSeenEvery / time.Second)
 	if labels != nil {
-		s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?, version=?, labels=? WHERE id=?`, now(), version, strings.Join(labels, ","), id)
+		s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1, version=?2, labels=?3 WHERE id=?4 AND (last_seen<=?1-?5 OR version<>?2 OR labels<>?3)`,
+			now(), version, strings.Join(labels, ","), id, every)
 		return
 	}
-	s.db.ExecContext(ctx, `UPDATE runners SET last_seen=? WHERE id=?`, now(), id)
+	s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1 WHERE id=?2 AND last_seen<=?1-?3`, now(), id, every)
 }
 
 // SetRunnerLabels replaces the labels an admin gave a runner (Extra). The
@@ -708,9 +715,21 @@ type QueuedJob struct {
 // QueuedJobs lists the queued jobs that match, oldest first, up to limit (0 =
 // all). match must not use the database.
 func (s *Store) QueuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool) ([]QueuedJob, error) {
+	return s.queuedJobs(ctx, limit, match, "")
+}
+
+// QueuedJobsNear lists the queued jobs that runners may take now, of run and
+// of runs in its concurrency group that may start once run has ended.
+func (s *Store) QueuedJobsNear(ctx context.Context, run *Run) ([]QueuedJob, error) {
+	return s.queuedJobs(ctx, 0, func(*QueuedJob) bool { return true },
+		` AND (p.id=? OR (?<>'' AND p.repo_id=? AND p.ref=? AND p.pr_number=? AND p.protected=? AND p.concurrency_group=?))`,
+		run.ID, run.Group, run.RepoID, run.Ref, run.PRNumber, run.Protected, run.Group)
+}
+
+func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool, where string, args ...any) ([]QueuedJob, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
-		WHERE j.status='queued' AND `+groupReady+` ORDER BY j.id`)
+		WHERE j.status='queued' AND `+groupReady+where+` ORDER BY j.id`, args...)
 	if err != nil {
 		return nil, err
 	}
