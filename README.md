@@ -410,6 +410,22 @@ To keep a build for good, publish it as a [package](#packages).
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
+**Conditions.** A job waits for all its direct dependencies. By default all must succeed.
+Use `if: failure` on a cleanup job to run only after a failure or error, or `if: always` to
+ignore dependency results. Jobs and steps accept up to 512 bytes of conditions joined by
+`&&`, including `success`, `failure` (also `on_failure`), `always`, `ref == 'refs/heads/main'`,
+`event != 'manual'` and `needs.build.result == 'failure'`. Use single or double quotes.
+An explicit result test replaces the default success requirement. Matrix results use the worst
+cell (error, failure, cancelled, skipped, success). The server selects steps from the same
+dependency results before execution. A failed step still ends the job. Set a step's own
+`timeout: 30s` within the job timeout.
+
+Alongside `matrix: {os: [linux, mac], arch: [amd64, arm64]}`, write `exclude: [{os: mac}]`
+to drop both Mac cells and `include: [{os: mac, arch: arm64}]` to add one back. Each include
+needs every axis. Set `fail-fast: true` to stop sibling cells on failure. With
+`allow_failure: true`, failed steps remain visible but count as successful for dependencies
+and the overall result. Infrastructure errors still fail the run.
+
 **Concurrent runs.** Add `concurrency: {group: build, cancel-in-progress: true}` at the top
 level to supersede older builds on each push. Runs in a group execute one at a time, in order.
 Only runs that opt in can be cancelled by another run. Omit `cancel-in-progress` for deployments.
@@ -426,7 +442,7 @@ Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branc
 A broken pipeline file shows up as an errored run with the parse error.
 
 Parts of a pipeline file that have no effect give a warning, in `ci lint` and on the run: unknown keys (often a typo),
-an `if:` other than `always`, a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
+a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
 doesn't exist, and `${{ … }}` in `artifacts`. The pipeline still runs, but **the next release will refuse such files**.
 A matrix key without values is an error already. Top-level keys starting with `x-` are ignored, so you can keep YAML
 anchors there.

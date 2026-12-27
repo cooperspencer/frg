@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -156,12 +157,14 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		specs := p.Expand(name)
 		var jobs []store.NewJob
+		conditional := false
 		for _, s := range specs {
 			if t.FromFork {
 				s.Secrets, s.Fork = nil, true
 			}
 			b, _ := json.Marshal(s)
-			jobs = append(jobs, store.NewJob{Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
+			conditional = conditional || s.Condition != ""
+			jobs = append(jobs, store.NewJob{Blocked: s.Condition != "", Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
 		}
 		status := ""
 		if t.Hold {
@@ -181,6 +184,15 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
+		}
+		if conditional && !t.Hold {
+			if err := o.Advance(ctx, r.ID); err != nil {
+				return runs, err
+			}
+			r, err = o.Store.RunByID(ctx, r.ID)
+			if err != nil {
+				return runs, err
+			}
 		}
 		runs = append(runs, r)
 		if o.Step != nil {
@@ -254,6 +266,27 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			byKey[j.Key] = append(byKey[j.Key], j)
 		}
 		changed := false
+		for key, cells := range byKey {
+			if len(cells) < 2 {
+				continue
+			}
+			for _, cell := range cells {
+				if (cell.Status != store.StatusFailure && cell.Status != store.StatusError) || allowedFailure(cell) {
+					continue
+				}
+				var spec JobSpec
+				if err := json.Unmarshal([]byte(cell.Spec), &spec); err != nil {
+					return err
+				}
+				if spec.FailFast && slices.ContainsFunc(cells, func(j *store.Job) bool { return !store.IsTerminal(j.Status) && !j.CancelReq }) {
+					if err := o.Store.StopMatrix(ctx, runID, key); err != nil {
+						return err
+					}
+					changed = true
+				}
+				break
+			}
+		}
 		for _, j := range jobs {
 			if j.Status != store.StatusBlocked {
 				continue
@@ -262,21 +295,16 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
 				return err
 			}
-			ready, failed := true, false
-			for _, need := range j.Needs {
-				for _, dep := range byKey[need] {
-					if !store.IsTerminal(dep.Status) {
-						ready = false
-					} else if dep.Status != store.StatusSuccess {
-						failed = true
-					}
-				}
-			}
+			res, ready := dependencyResults(run, j.Needs, byKey)
 			if !ready {
 				continue
 			}
 			next := store.StatusQueued
-			if failed && !spec.Always {
+			match, err := res.matches(spec.Condition, j.Needs)
+			if err != nil {
+				return err
+			}
+			if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
 				next = store.StatusSkipped
 			}
 			ok, err := o.Store.UnblockJob(ctx, j, next)
@@ -323,7 +351,7 @@ func aggregate(jobs []*store.Job) string {
 		case store.StatusQueued, store.StatusBlocked:
 			waiting = true
 		case store.StatusFailure:
-			failure = true
+			failure = failure || !allowedFailure(j)
 		case store.StatusCancelled:
 			cancelled = true
 		case store.StatusError:

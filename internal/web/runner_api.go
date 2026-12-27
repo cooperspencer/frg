@@ -123,6 +123,9 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 	if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
 		return nil, err
 	}
+	if err := s.F.CI.FilterSteps(ctx, run, &spec); err != nil {
+		return nil, err
+	}
 	secrets, err := s.F.JobSecrets(ctx, repo, run, spec.Secrets)
 	if err != nil {
 		return nil, err

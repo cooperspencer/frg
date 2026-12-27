@@ -66,9 +66,6 @@ func (p *Pipeline) lint(root *yaml.Node) []string {
 	for _, key := range p.JobOrder() {
 		n, j := child(jobs, key), p.Jobs[key]
 		where := "job \"" + clip(key) + "\""
-		if j.If != "" && j.If != "always" {
-			w.add(child(n, "if"), "%s: \"if: %s\" is not supported, only \"if: always\" is", where, clip(j.If))
-		}
 		w.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
 		if a := child(n, "artifacts"); a != nil {
 			for _, s := range scalars(a) {
@@ -113,7 +110,7 @@ func (w *warnings) unknownKeys(n *yaml.Node, t reflect.Type, where string) {
 				w.merged(v, t, where)
 				continue
 			}
-			w.unknownKeys(v, t.Elem(), where+"."+clip(k.Value))
+			w.unknownKeys(v, t.Elem(), where+"."+clip(target(k).Value))
 		}
 	case t.Kind() == reflect.Struct && n.Kind == yaml.MappingNode:
 		fields := map[string]reflect.Type{}

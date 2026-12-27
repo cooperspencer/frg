@@ -466,6 +466,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 
 // NewJob is the input for CreateRun.
 type NewJob struct {
+	Blocked         bool
 	Key, Name, Spec string
 	Needs, Labels   []string
 }
@@ -496,7 +497,7 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	runID, _ := res.LastInsertId()
 	for _, j := range jobs {
 		st := StatusQueued
-		if len(j.Needs) > 0 {
+		if j.Blocked || len(j.Needs) > 0 {
 			st = StatusBlocked
 		}
 		if status == StatusApproval {
@@ -528,7 +529,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' THEN 'queued' ELSE 'blocked' END
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END
 		WHERE run_id=? AND status=?`, runID, StatusApproval); err != nil {
 		return err
 	}
@@ -849,7 +850,7 @@ func (s *Store) ResetJobsForRetry(ctx context.Context, runID int64, failedOnly b
 	if _, err := tx.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id IN (SELECT id FROM jobs WHERE run_id=? AND `+cond+`)`, runID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END, cancel_req=0, attempt=attempt+1,
 		runner_id=NULL, exit_code=0, started_at=0, finished_at=0 WHERE run_id=? AND `+cond, runID); err != nil {
 		return err
 	}

@@ -125,15 +125,19 @@ type RefFilter struct {
 }
 
 type Job struct {
-	Name      string              `yaml:"name"`
-	Image     string              `yaml:"image"`
-	Needs     StringList          `yaml:"needs"`
-	RunsOn    StringList          `yaml:"runs-on"`
-	Env       map[string]string   `yaml:"env"`
-	Secrets   []string            `yaml:"secrets"`
-	Matrix    map[string][]string `yaml:"matrix"`
-	Steps     []Step              `yaml:"steps"`
-	Artifacts []string            `yaml:"artifacts"`
+	Include      []map[string]string `yaml:"include"`
+	Exclude      []map[string]string `yaml:"exclude"`
+	FailFast     bool                `yaml:"fail-fast"`
+	AllowFailure bool                `yaml:"allow_failure"`
+	Name         string              `yaml:"name"`
+	Image        string              `yaml:"image"`
+	Needs        StringList          `yaml:"needs"`
+	RunsOn       StringList          `yaml:"runs-on"`
+	Env          map[string]string   `yaml:"env"`
+	Secrets      []string            `yaml:"secrets"`
+	Matrix       map[string][]string `yaml:"matrix"`
+	Steps        []Step              `yaml:"steps"`
+	Artifacts    []string            `yaml:"artifacts"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
@@ -188,8 +192,10 @@ func NormalizePackageType(t string) (string, error) {
 }
 
 type Step struct {
-	Name string `yaml:"name"`
-	Run  string `yaml:"run"`
+	If      string `yaml:"if" json:"if,omitempty"`
+	Timeout string `yaml:"timeout" json:"timeout,omitempty"`
+	Name    string `yaml:"name"`
+	Run     string `yaml:"run"`
 }
 
 // StringList accepts either a scalar or a sequence in YAML.
@@ -220,6 +226,9 @@ func (s *Step) UnmarshalYAML(n *yaml.Node) error {
 
 // JobSpec is a fully resolved job (one matrix cell) as handed to a runner.
 type JobSpec struct {
+	Condition        string            `json:"condition,omitempty"`
+	FailFast         bool              `json:"fail_fast,omitempty"`
+	AllowFailure     bool              `json:"allow_failure,omitempty"`
 	Pipeline         string            `json:"pipeline"`
 	Key              string            `json:"key"`
 	Name             string            `json:"name"`
@@ -362,7 +371,10 @@ func (p *Pipeline) validate() error {
 			}
 			cells *= len(mvs)
 		}
-		totalJobs += cells
+		if err := j.checkControls(); err != nil {
+			return fmt.Errorf("job %q: %w", k, err)
+		}
+		totalJobs += len(j.cells())
 		if totalJobs > MaxPipelineJobs {
 			return fmt.Errorf("pipeline expands to more than %d jobs", MaxPipelineJobs)
 		}
@@ -606,7 +618,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 	var out []JobSpec
 	for _, key := range p.JobOrder() {
 		j := p.Jobs[key]
-		for _, cell := range matrixCells(j.Matrix) {
+		for _, cell := range j.cells() {
 			name := j.Name
 			if name == "" {
 				name = key
@@ -627,7 +639,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			}
 			steps := make([]Step, len(j.Steps))
 			for i, s := range j.Steps {
-				steps[i] = Step{Name: interpolate(s.Name, cell), Run: interpolate(s.Run, cell)}
+				steps[i] = Step{If: s.If, Timeout: s.Timeout, Name: interpolate(s.Name, cell), Run: interpolate(s.Run, cell)}
 				if steps[i].Name == "" {
 					first, _, _ := strings.Cut(strings.TrimSpace(steps[i].Run), "\n")
 					steps[i].Name = first
@@ -670,7 +682,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
 				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Timeout: timeout,
-				Labels: labels, Needs: j.Needs, Matrix: cell, Always: j.If == "always",
+				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
 			})
 		}
 	}
