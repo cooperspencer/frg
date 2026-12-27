@@ -255,6 +255,17 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   work out of the box; pass `--cap-drop` / `--cap-add` (e.g. `--cap-drop ALL` to disable package
   installs) to tighten or customize them. `--executor shell` runs on the host
   with no isolation, for trusted machines only.
+- **Limits**: a job container may have 512 processes (`--pids-limit`), but as much memory and CPU as
+  the machine has, unless you set `--memory 2g` and `--cpus 2`. Do that where one job could slow down
+  others, or the server on the same machine. The limits are per job: with `--concurrency 4`, four jobs
+  can use them at once.
+- **Images**: before each job the runner asks the registry whether the image's tag points at a newer
+  one. If that fails, for example offline or for an image built on the runner's machine, it uses the one
+  it has. `--pull missing` asks only for images that aren't there; images given with a digest
+  (`alpine@sha256:…`) are never asked for again. Replaced images stay on disk until you run `docker image prune`.
+- **Cleanup**: containers and workspaces are removed after each job. If a runner is killed, the next one to
+  start with the same `--workdir` removes what it left; several runners can share the directory. What a
+  shell job started keeps running if only the runner is killed (systemd stops both).
 - Run as many runners as you like; each job goes to exactly one. `ssh host runner list` shows which
   are online, `runner disable NAME` stops new jobs going to one.
 - Use `https://` for `--server` when the runner is outside a trusted network: the runner token,
@@ -836,7 +847,7 @@ The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
 `FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
 `FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host),
-`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_CAP_DROP` and
+`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP` and
 `FRG_RUNNER_CAP_ADD`.
 
 **Logging** goes to stderr, either human-readable or as JSON lines (for journald, Docker, Loki, …):
@@ -966,7 +977,7 @@ service containers for jobs, caches between runs, LFS file locking, LFS in mirro
 make build    # bin/frg for this machine (server and runner are the same binary)
 make dist     # cross-compile into dist/: linux, macOS (amd64/arm64), windows/amd64
 make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executor runner)
-FRG_TEST_DOCKER=docker go test ./internal/e2e -run TestDocker   # jobs in real containers
+FRG_TEST_DOCKER=docker go test ./internal/e2e -run 'TestDocker|TestKilledRunner'   # jobs in real containers
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
 ```

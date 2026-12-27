@@ -142,7 +142,20 @@ func TestDockerJobs(t *testing.T) {
 		t.Fatalf("docker import: %v: %s", err, out)
 	}
 	t.Cleanup(func() { exec.Command(d.bin, "rmi", "-f", "localhost/frg-test-empty:1").Run() })
+	// an image that no registry has
+	if out, err := exec.Command(d.bin, "pull", "-q", "alpine:3.22").CombinedOutput(); err != nil {
+		t.Fatalf("docker pull: %v: %s", err, out)
+	}
+	if out, err := exec.Command(d.bin, "tag", "alpine:3.22", "localhost:1/frg-test-local:1").CombinedOutput(); err != nil {
+		t.Fatalf("docker tag: %v: %s", err, out)
+	}
+	t.Cleanup(func() { exec.Command(d.bin, "rmi", "localhost:1/frg-test-local:1").Run() })
 	runs := d.run(map[string]string{
+		"local": `
+  j:
+    image: localhost:1/frg-test-local:1
+    steps: ['true']
+`,
 		"empty": `
   j:
     image: localhost/frg-test-empty:1
@@ -206,6 +219,7 @@ func TestDockerJobs(t *testing.T) {
 		"slow":      {store.StatusFailure, -1, "exceeded its timeout of 6s"},
 		"cancelled": {store.StatusCancelled, -1, "job cancelled"},
 		"missing":   {store.StatusError, -1, "could not start environment"},
+		"local":     {store.StatusSuccess, 0, "using the one on this machine"},
 		"empty":     {store.StatusError, -1, "could not start environment"},
 		"isolated":  {store.StatusSuccess, 0, "\nno-socket=1\n"},
 	} {

@@ -59,6 +59,8 @@ const defaultPidsLimit = 512
 // across steps) and runs each step with `docker exec`.
 type dockerExecutor struct {
 	bin, name, image, ws, network string
+	owner                         string   // the runner process, see ownerLabel
+	pull                          string   // see Config.Pull
 	socket                        string   // host Docker socket to mount, if any
 	memory                        string   // --memory limit (e.g. "2g"), optional
 	cpus                          string   // --cpus limit (e.g. "2"), optional
@@ -189,10 +191,10 @@ func normalizeCaps(caps []string) ([]string, error) {
 	return out, nil
 }
 
-// limits are the restrictions for every container that runs the job's image,
-// which may be anything.
+// limits are the labels and restrictions for every container that runs the
+// job's image, which may be anything.
 func (d *dockerExecutor) limits() ([]string, error) {
-	args := []string{"--security-opt=no-new-privileges:true"}
+	args := []string{"--label", "frg.job=1", "--label", ownerLabel + "=" + d.owner, "--security-opt=no-new-privileges:true"}
 	capDrop, err := normalizeCaps(d.capDrop)
 	if err != nil {
 		return nil, fmt.Errorf("invalid cap-drop: %w", err)
@@ -234,16 +236,10 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	}
 	d.multi = multi
 
-	// pull explicitly so progress is visible in the log
-	if err := d.cmd(ctx, "image", "inspect", d.image).Run(); err != nil {
-		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, d.image, cReset)
-		pull := d.cmd(ctx, "pull", "-q", d.image)
-		pull.Stdout, pull.Stderr = out, out
-		if err := pull.Run(); err != nil {
-			return fmt.Errorf("pull %s: %w", d.image, err)
-		}
+	if err := d.pullImage(ctx, out); err != nil {
+		return err
 	}
-	args := append([]string{"run", "-d", "--name", d.name, "--label", "frg.job=1",
+	args := append([]string{"run", "-d", "--name", d.name,
 		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}, limits...)
 	if d.network != "" {
 		args = append(args, "--network", d.network)
@@ -266,6 +262,43 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("docker run: %v: %s", err, b)
 	}
 	d.started = true
+	return nil
+}
+
+// pullImage gets the image. A tag can point at a newer image than the one that
+// is here, so the registry is asked even then; if that fails, for example for an
+// image that was built on this machine, the one that is here does.
+func (d *dockerExecutor) pullImage(ctx context.Context, out io.Writer) error {
+	id := func() string {
+		b, err := d.cmd(ctx, "image", "inspect", "-f", "{{.Id}}", d.image).Output()
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(b))
+	}
+	have := id()
+	if have == "" {
+		fmt.Fprintf(out, "%spulling %s…%s\n", cDim, d.image, cReset)
+		pull := d.cmd(ctx, "pull", "-q", d.image) // progress is visible in the log
+		pull.Stdout, pull.Stderr = out, out
+		if err := pull.Run(); err != nil {
+			return fmt.Errorf("pull %s: %w", d.image, err)
+		}
+		return nil
+	}
+	if d.pull == "missing" || strings.Contains(d.image, "@") { // a digest never changes
+		return nil
+	}
+	if b, err := d.cmd(ctx, "pull", "-q", d.image).CombinedOutput(); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("pull %s: %w", d.image, ctx.Err())
+		}
+		why := strings.TrimSpace(string(b))
+		why = why[strings.LastIndexByte(why, '\n')+1:]
+		fmt.Fprintf(out, "%s[frg] couldn't check for a newer %s, using the one on this machine: %s%s\n", cDim, d.image, why, cReset)
+	} else if id() != have {
+		fmt.Fprintf(out, "%s[frg] updated %s%s\n", cDim, d.image, cReset)
+	}
 	return nil
 }
 
@@ -294,31 +327,43 @@ func (d *dockerExecutor) Fix(ctx context.Context) {
 	}
 }
 
-// Stop removes the container and the workspace. On Linux, files that the job
-// wrote as root can only be removed from inside a container.
+// emptyWorkspace is a script that deletes everything in the workspace.
+const emptyWorkspace = "rm -rf /workspace/* /workspace/.[!.]* /workspace/..?*"
+
+// quietly runs a cleanup command, whatever happened to the job.
+func (d *dockerExecutor) quietly(args ...string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d.cmd(ctx, args...).Run()
+}
+
+// Stop removes the container and the workspace.
 func (d *dockerExecutor) Stop() {
 	if !d.created {
 		return
 	}
-	const empty = "rm -rf /workspace/* /workspace/.[!.]* /workspace/..?*"
-	run := func(args ...string) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		d.cmd(ctx, args...).Run()
-	}
 	if d.started {
-		run("exec", d.name, "sh", "-c", empty)
+		d.quietly("exec", d.name, "sh", "-c", emptyWorkspace)
 	}
-	run("rm", "-f", d.name)
-	if os.RemoveAll(d.ws) != nil && d.started {
-		// The container was killed because the job was cancelled or took too
-		// long: use a new one, with the same limits but no network.
-		limits, _ := d.limits() // Start checked them
-		args := append([]string{"run", "--rm", "--name", d.name + "-cleanup", "--label", "frg.job=1", "--network", "none", "--user", "0",
-			"-v", d.ws + ":/workspace", "--entrypoint", "sh"}, limits...)
-		run(append(args, d.image, "-c", empty)...)
-		run("rm", "-f", d.name+"-cleanup") // if that took too long
+	d.quietly("rm", "-f", d.name)
+	if d.started {
+		d.removeFiles()
 	}
+}
+
+// removeFiles removes the workspace. On Linux, files that the job wrote as root
+// can only be removed from inside a container. The job's own is gone if it was
+// killed, because the job was cancelled or took too long, so this uses a new
+// one, with the same limits but no network.
+func (d *dockerExecutor) removeFiles() {
+	if os.RemoveAll(d.ws) == nil {
+		return
+	}
+	limits, _ := d.limits() // New checked them
+	args := append([]string{"run", "--rm", "--name", d.name + "-cleanup", "--network", "none", "--user", "0",
+		"-v", d.ws + ":/workspace", "--entrypoint", "sh"}, limits...)
+	d.quietly(append(args, d.image, "-c", emptyWorkspace)...)
+	d.quietly("rm", "-f", d.name+"-cleanup") // if that took too long
 }
 
 // ---------------------------------------------------------------- shell

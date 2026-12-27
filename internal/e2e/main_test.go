@@ -14,6 +14,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 2 && os.Args[1] == "hook" && os.Args[2] == "pre-receive" {
 		os.Exit(protect.RunHook(os.Stdin, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == runnerProcess {
+		os.Exit(runRunnerProcess())
+	}
 	os.Exit(run(m))
 }
 

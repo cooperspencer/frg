@@ -57,11 +57,13 @@ type Config struct {
 	PidsLimit int      // --pids-limit (0 = default 512, <0 = unlimited)
 	CapDrop   []string // --cap-drop (e.g. "ALL" to lock down job containers)
 	CapAdd    []string // --cap-add (e.g. "CHOWN", "SETUID", "SETGID")
+	Pull      string   // when to ask the registry for an image: "always" (default) or "missing"
 	Version   string
 }
 
 type Runner struct {
 	cfg  Config
+	area *workArea // while Run runs
 	http *http.Client
 	log  zerolog.Logger
 }
@@ -84,6 +86,13 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 				cfg.Docker = "podman"
 			}
 		}
+	}
+	switch cfg.Pull {
+	case "":
+		cfg.Pull = "always"
+	case "always", "missing":
+	default:
+		return nil, fmt.Errorf("--pull must be always or missing, not %q", cfg.Pull)
 	}
 	if cfg.WorkDir == "" {
 		cfg.WorkDir = filepath.Join(os.TempDir(), "frg-runner")
@@ -137,8 +146,15 @@ const (
 // Run claims and executes jobs until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info().Str("server", r.cfg.Server).Str("labels", strings.Join(r.cfg.Labels, ",")).Str("executor", r.cfg.Executor).Int("concurrency", r.cfg.Concurrency).Msg("runner started")
+	area, err := r.newWorkArea()
+	if err != nil {
+		return fmt.Errorf("work directory %s: %w", r.cfg.WorkDir, err)
+	}
+	r.area = area
+	defer area.remove()
 	sem := make(chan struct{}, r.cfg.Concurrency)
 	var wg sync.WaitGroup
+	wg.Go(func() { r.removeLeftovers(ctx) }) // jobs needn't wait for it
 	backoff := time.Second
 	for ctx.Err() == nil {
 		sem <- struct{}{}
@@ -566,9 +582,27 @@ func (r *Runner) socketForJob(spec ci.JobSpec) string {
 	return r.cfg.DockerSocket
 }
 
+// dockerExecutor is for a job whose workspace ws is in area w.
+func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
+	return &dockerExecutor{
+		bin:       r.cfg.Docker,
+		name:      "frg-" + filepath.Base(ws),
+		owner:     w.id(),
+		image:     image,
+		ws:        ws,
+		pull:      r.cfg.Pull,
+		network:   r.cfg.Network,
+		memory:    r.cfg.Memory,
+		cpus:      r.cfg.CPUs,
+		pidsLimit: r.cfg.PidsLimit,
+		capDrop:   r.cfg.CapDrop,
+		capAdd:    r.cfg.CapAdd,
+	}
+}
+
 // runJob prepares the workspace, runs every step and collects artifacts.
 func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) (status string, exit int) {
-	ws, err := os.MkdirTemp(r.cfg.WorkDir, fmt.Sprintf("job-%d-", p.JobID))
+	ws, err := os.MkdirTemp(r.area.dir, fmt.Sprintf("job-%d-", p.JobID))
 	if err != nil {
 		out.Printf("%s[frg] cannot create workspace: %v%s\n", cRed, err, cReset)
 		return "error", -1
@@ -578,8 +612,8 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		_ = os.Chmod(ws, 0o755)
 	}
 	defer func() {
-		if err := os.RemoveAll(ws); err != nil {
-			r.log.Error().Err(err).Int64("job", p.JobID).Str("path", ws).Msg("a job's workspace couldn't be removed; delete it as root")
+		if err := removeWorkspace(ws); err != nil {
+			r.log.Error().Err(err).Int64("job", p.JobID).Str("path", ws).Msg("a job's workspace couldn't be removed; the next runner to start tries again")
 		}
 	}()
 
@@ -623,18 +657,11 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 	case "shell":
 		ex = &shellExecutor{dir: ws, env: env}
 	default:
-		d := &dockerExecutor{
-			bin:       r.cfg.Docker,
-			name:      fmt.Sprintf("frg-job-%d-%d", p.JobID, time.Now().Unix()),
-			image:     p.Spec.Image,
-			ws:        ws,
-			env:       env,
-			network:   r.cfg.Network,
-			memory:    r.cfg.Memory,
-			cpus:      r.cfg.CPUs,
-			pidsLimit: r.cfg.PidsLimit,
-			capDrop:   r.cfg.CapDrop,
-			capAdd:    r.cfg.CapAdd,
+		d := r.dockerExecutor(r.area, ws, p.Spec.Image)
+		d.env = env
+		if err := os.WriteFile(ws+imageSuffix, []byte(p.Spec.Image), 0o600); err != nil {
+			out.Printf("%s[frg] cannot prepare the workspace: %v%s\n", cRed, err, cReset)
+			return "error", -1
 		}
 		d.socket = r.socketForJob(p.Spec)
 		if d.socket != "" {
