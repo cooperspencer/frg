@@ -381,6 +381,7 @@ type Run struct {
 	Error      string
 	Warnings   []string // parts of the pipeline file that have no effect
 	Protected  bool     // started on a protected branch or tag; see forge.JobSecrets
+	ChangeID   int64    // for CreateRun: the ref change that starts it, once
 	CreatedAt  time.Time
 	StartedAt  time.Time
 	FinishedAt time.Time
@@ -485,8 +486,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID))
 	if err != nil {
 		return nil, err
 	}
@@ -550,6 +551,12 @@ func (s *Store) HeldRuns(ctx context.Context, repoID, prNumber int64, pipeline s
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// RunByChange is the run of a pipeline file that a ref change started already.
+func (s *Store) RunByChange(ctx context.Context, changeID, repoID int64, trigger string, prNumber int64, file string) (*Run, error) {
+	return scanRun(s.db.QueryRowContext(ctx, runSelect+` WHERE r.change_id=? AND r.repo_id=? AND r.trigger=? AND r.pr_number=? AND r.file=?`,
+		changeID, repoID, trigger, prNumber, file))
 }
 
 func (s *Store) RunByID(ctx context.Context, id int64) (*Run, error) {

@@ -255,6 +255,7 @@ func (cmd *serveCmd) Run() error {
 		return err
 	}
 	httpSrv := web.New(f)
+	go f.Recover(ctx)() // finds what is left over before anything new comes in
 	go f.CI.Loop(ctx)
 	go f.ScheduleLoop(ctx)
 	go f.MirrorLoop(ctx)

@@ -930,7 +930,10 @@ var refspecs = []string{"+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"
 
 func (f *Forge) pullMirror(ctx context.Context, r *store.Repo, m *store.Mirror) error {
 	g := f.Git(r)
-	before, _ := g.RefMap(ctx)
+	before, err := g.RefMap(ctx)
+	if err != nil {
+		return err
+	}
 	if g.IsEmpty(ctx) {
 		// first sync: follow the remote's default branch
 		if out, err := f.runMirrorGit(ctx, m, r, "ls-remote", "--symref"); err == nil {
@@ -946,15 +949,13 @@ func (f *Forge) pullMirror(ctx context.Context, r *store.Repo, m *store.Mirror) 
 			}
 		}
 	}
-	if _, err := f.runMirrorGitFetch(ctx, m, r); err != nil {
+	p, err := f.follow(r, pushInfo{Who: "mirror", NoCI: !m.RunCI, Before: before})
+	if err != nil {
 		return err
 	}
-	after, _ := g.RefMap(ctx)
-	ups := DiffRefs(before, after)
-	if len(ups) > 0 {
-		f.postReceive(ctx, nil, r, ups, postOpts{noCI: !m.RunCI, who: "mirror"})
-	}
-	return nil
+	_, err = f.runMirrorGitFetch(ctx, m, r)
+	p.Finish() // a fetch that fails can have changed some refs
+	return err
 }
 
 // runMirrorGitFetch is `git fetch --prune <url> <refspecs>`.

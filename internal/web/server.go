@@ -200,7 +200,6 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 		return
 	}
 	repoPath := s.F.RepoPath(repo)
-	g := s.F.Git(repo)
 	if push && repo.Mirror && !isWiki {
 		http.Error(w, s.F.ReadOnlyError(ctx, repo).Error(), http.StatusForbidden)
 		return
@@ -216,7 +215,6 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 			http.Error(w, "the wiki of "+repo.FullName()+" has no pages yet", http.StatusNotFound)
 			return
 		}
-		g = gitx.Open(repoPath)
 	}
 	root := filepath.Dir(filepath.Dir(repoPath))
 	rel, _ := filepath.Rel(root, repoPath)
@@ -248,7 +246,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	gitCfg := []string{"receive.hideRefs=refs/pull", "http.receivepack=" + receivePack}
 	var pu *forge.Push
 	if rest == "/git-receive-pack" {
-		if pu, err = s.F.BeginPush(ctx, pr.user, repo, g, isWiki); err != nil {
+		if pu, err = s.F.BeginPush(ctx, pr.user, repo, isWiki); err != nil {
 			http.Error(w, err.Error(), 500)
 			return
 		}
@@ -268,15 +266,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	}
 	if pu != nil {
 		h.ServeHTTP(w, r)
-		ups, err := pu.Updates()
-		if err != nil {
-			glog.Error().Err(err).Msg("reading what a push changed")
-		}
-		if len(ups) > 0 && isWiki {
-			s.F.WikiPostPush(context.Background(), pr.user, repo)
-		} else if len(ups) > 0 {
-			s.F.PostReceive(context.Background(), pr.user, repo, ups)
-		}
+		pu.Finish()
 		return
 	}
 	h.ServeHTTP(w, r)

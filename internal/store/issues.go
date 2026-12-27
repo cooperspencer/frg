@@ -115,6 +115,10 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 	return s.IssueByNumber(ctx, repoID, n)
 }
 
+func (s *Store) IssueByID(ctx context.Context, id int64) (*Issue, error) {
+	return scanIssue(s.db.QueryRowContext(ctx, issueSelect+` WHERE i.id=?`, id))
+}
+
 func (s *Store) IssueByNumber(ctx context.Context, repoID, number int64) (*Issue, error) {
 	return scanIssue(s.db.QueryRowContext(ctx, issueSelect+` WHERE i.repo_id=? AND i.number=?`, repoID, number))
 }
@@ -193,7 +197,7 @@ func (s *Store) MarkMerged(ctx context.Context, issueID, userID int64, mergeSHA 
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET merge_sha=?, merged_by=? WHERE issue_id=?`, mergeSHA, userID, issueID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET merge_sha=?, merged_by=? WHERE issue_id=?`, mergeSHA, orNull(userID), issueID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET state='merged', updated_at=? WHERE id=?`, now(), issueID); err != nil {
@@ -328,21 +332,43 @@ type Event struct {
 // RecordEvent stores an activity entry and fans out notifications to watchers
 // (excluding the actor).
 func (s *Store) RecordEvent(ctx context.Context, repoID, actorID int64, kind, summary string) error {
-	var actor any
-	if actorID != 0 {
-		actor = actorID
-	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO events(repo_id,actor_id,kind,summary,created_at) VALUES (?,?,?,?,?)`, repoID, actor, kind, summary, now())
+	return s.RecordChangeEvent(ctx, 0, repoID, actorID, kind, summary)
+}
+
+// RecordChangeEvent is RecordEvent for a consequence of a ref change (0:
+// none). The same event of the same change is recorded once.
+func (s *Store) RecordChangeEvent(ctx context.Context, changeID, repoID, actorID int64, kind, summary string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO events(repo_id,actor_id,kind,summary,created_at,change_id) VALUES (?,?,?,?,?,?)
+		ON CONFLICT(change_id, repo_id, kind, summary) WHERE change_id IS NOT NULL DO NOTHING`, repoID, orNull(actorID), kind, summary, now(), orNull(changeID))
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
 	id, _ := res.LastInsertId()
-	_, err = s.db.ExecContext(ctx, `INSERT INTO notifications(user_id,event_id)
+	_, err = tx.ExecContext(ctx, `INSERT INTO notifications(user_id,event_id)
 		SELECT w.user_id, ? FROM watches w
 		JOIN repos r ON r.id=w.repo_id
 		JOIN users u ON u.id=w.user_id
 		WHERE w.repo_id=? AND w.user_id<>? AND `+userCanReadRepoSQL, id, repoID, actorID)
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// orNull is NULL for the ID 0.
+func orNull(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
 }
 
 const eventSelect = `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at

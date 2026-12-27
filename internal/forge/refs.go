@@ -66,10 +66,16 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 		return err
 	}
 	g := f.Git(r)
-	if err := g.UpdateRef(ctx, full, sha, gitx.ZeroSHA); err != nil {
-		return errors.New(name + " already exists")
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: full, Old: gitx.ZeroSHA, New: sha}, func(ctx context.Context) error {
+		if err := g.UpdateRef(ctx, full, sha, gitx.ZeroSHA); err != nil {
+			return errors.New(name + " already exists")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
-	f.RefChanged(ctx, actor, r, full, gitx.ZeroSHA, sha)
+	apply()
 	return nil
 }
 
@@ -87,9 +93,12 @@ func (f *Forge) CreateTag(ctx context.Context, actor *store.User, r *store.Repo,
 	if err := f.checkTag(ctx, actor, r, name, protect.ZeroSHA, sha); err != nil {
 		return err
 	}
-	if err := f.Git(r).CreateTag(ctx, name, sha, strings.TrimSpace(message), actor.Name); err != nil {
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: full, Old: gitx.ZeroSHA}, func(ctx context.Context) error {
+		return f.Git(r).CreateTag(ctx, name, sha, strings.TrimSpace(message), actor.Name)
+	})
+	if err != nil {
 		return err
 	}
-	f.tagCreated(ctx, actor, r, name)
+	apply()
 	return nil
 }

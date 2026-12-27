@@ -256,16 +256,24 @@ func (f *Forge) PRStack(ctx context.Context, r *store.Repo, i *store.Issue) (bel
 }
 
 // retargetStack: when a PR merges, the PRs stacked on it now target its base.
-func (f *Forge) retargetStack(ctx context.Context, actor *store.User, r *store.Repo, merged *store.Issue) {
+func (f *Forge) retargetStack(ctx context.Context, r *store.Repo, merged *store.Issue, c store.RefChange) error {
 	if merged.PR.HeadRepoID != r.ID {
-		return
+		return nil
 	}
-	prs, _ := f.Store.OpenPRsForBase(ctx, r.ID, merged.PR.HeadBranch)
+	prs, err := f.Store.OpenPRsForBase(ctx, r.ID, merged.PR.HeadBranch)
+	if err != nil {
+		return err
+	}
 	for _, p := range prs {
-		if err := f.Store.SetPRBase(ctx, p.ID, merged.PR.BaseBranch); err != nil {
-			continue
+		// the event first: once retargeted, the pull request isn't found here again
+		if err := f.Store.RecordChangeEvent(ctx, c.ID, r.ID, c.ActorID, "pr", fmt.Sprintf("PR #%d now targets %s (#%d, which it was stacked on, was merged)", p.Number, merged.PR.BaseBranch, merged.Number)); err != nil {
+			return err
 		}
-		f.Store.RecordEvent(ctx, r.ID, actor.ID, "pr", fmt.Sprintf("PR #%d now targets %s (#%d, which it was stacked on, was merged)", p.Number, merged.PR.BaseBranch, merged.Number))
+		f.step("stack event")
+		if err := f.Store.SetPRBase(ctx, p.ID, merged.PR.BaseBranch); err != nil {
+			return err
+		}
 		f.Broker.Publish(fmt.Sprintf("issue:%d", p.ID))
 	}
+	return nil
 }

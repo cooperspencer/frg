@@ -311,11 +311,3 @@ func (f *Forge) WikiHistory(ctx context.Context, actor *store.User, r *store.Rep
 	f.nameAuthors(ctx, cs)
 	return cs, err
 }
-
-// WikiPostPush runs after a git push to the wiki (no CI, just an event).
-func (f *Forge) WikiPostPush(ctx context.Context, actor *store.User, r *store.Repo) {
-	if actor != nil {
-		f.Store.RecordEvent(ctx, r.ID, actor.ID, "wiki", fmt.Sprintf("%s pushed to the wiki", actor.Name))
-	}
-	f.Broker.Publish(fmt.Sprintf("wiki:%d", r.ID))
-}
