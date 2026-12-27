@@ -49,7 +49,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
                                                 with "mirror": {url, username?, password?, interval?,
                                                 run_ci?} it creates a read-only pull mirror
     GET    /api/v1/repos/{owner}/{repo}
-    PATCH  /api/v1/repos/{owner}/{repo}         {description?, private?, default_branch?, name?, lfs?}
+    PATCH  /api/v1/repos/{owner}/{repo}         {description?, private?, default_branch?, name?, lfs?,
+                                                 keep_log_days?, keep_artifact_days?} (0: as long as the server)
     DELETE /api/v1/repos/{owner}/{repo}
     POST   /api/v1/repos/{owner}/{repo}/forks   {owner?}
     GET    .../branches | .../tags

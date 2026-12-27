@@ -114,7 +114,7 @@ type ciLogsCmd struct {
 }
 
 func (x *ciLogsCmd) Run(c *CLI) error {
-	_, run, err := c.run(x.Repo, x.Number)
+	r, run, err := c.run(x.Repo, x.Number)
 	if err != nil {
 		return err
 	}
@@ -137,7 +137,7 @@ func (x *ciLogsCmd) Run(c *CLI) error {
 		}
 		snap, ch, cancel := c.F.Logs.Subscribe(j.ID)
 		c.Out.Write(snap)
-		if note := c.F.ExpiredNote(run, "log"); note != "" && len(snap) == 0 && j.StartedAt.Unix() > 0 {
+		if note := c.F.LogNote(r, run); note != "" && len(snap) == 0 && j.StartedAt.Unix() > 0 {
 			fmt.Fprintln(c.Err, note)
 		}
 		if !x.Follow {

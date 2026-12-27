@@ -20,6 +20,21 @@ type settingItem struct {
 	id   int64
 }
 
+// days is the value of a form field for a number of days, empty for 0.
+func days(n int) string {
+	if n == 0 {
+		return ""
+	}
+	return strconv.Itoa(n)
+}
+
+func serverDays(n int) string {
+	if n == 0 {
+		return "forever, like the server"
+	}
+	return fmt.Sprintf("%d, like the server (or less)", n)
+}
+
 func (s *repoState) settingsTab() *Tab {
 	st, f, c := s.ctx.St, s.ctx.F, s.ctx.Ctx
 	t := &Tab{Name: "Settings", List: NewList(st, Column{Title: "KIND", Width: 13}, Column{Title: "NAME", Flex: 1}, Column{Title: "VALUE", Flex: 1})}
@@ -35,9 +50,16 @@ func (s *repoState) settingsTab() *Tab {
 		} else if n > 0 {
 			lfs = st.Faint.Render(fmt.Sprintf("off · %d object(s), %s still served", n, humanSize(size)))
 		}
-		return fmt.Sprintf(" %s %s   %s %s   %s %s   %s %s", st.Subtle.Render("default branch"), st.Bold.Render(r.DefaultBranch),
+		use, _ := f.ArtifactUsage(c, r)
+		arts := humanSize(use.Bytes)
+		if use.Limit > 0 {
+			arts += " of " + humanSize(use.Limit)
+		}
+		keepLogs, keepArts := f.KeepDays(r)
+		return fmt.Sprintf(" %s %s   %s %s   %s %s   %s %s\n %s %s   %s %s   %s %s", st.Subtle.Render("default branch"), st.Bold.Render(r.DefaultBranch),
 			st.Subtle.Render("visibility"), st.Bold.Render(vis), st.Subtle.Render("owner"), st.Bold.Render(r.Owner),
-			st.Subtle.Render("Git LFS"), lfs)
+			st.Subtle.Render("Git LFS"), lfs,
+			st.Subtle.Render("artifacts"), st.Bold.Render(arts), st.Subtle.Render("kept"), st.Bold.Render(keepArts), st.Subtle.Render("logs kept"), st.Bold.Render(keepLogs))
 	}
 	t.Load = func() []Row {
 		var rows []Row
@@ -88,10 +110,19 @@ func (s *repoState) settingsTab() *Tab {
 				{Label: "Visibility", Options: []string{"public", "private"}, Value: vis},
 				{Label: "Git LFS", Checkbox: true, Value: fmt.Sprint(r.LFS), Placeholder: "Store large files with Git LFS",
 					Hint: "turning it off refuses new uploads; existing LFS files stay downloadable"},
+				{Label: "Keep logs", Value: days(r.KeepLogDays), Placeholder: serverDays(f.Cfg.CI.KeepLogDays), Hint: "days after a run finished"},
+				{Label: "Keep artifacts", Value: days(r.KeepArtifactDays), Placeholder: serverDays(f.Cfg.CI.KeepArtifactDays), Hint: "days after a run finished; the latest builds stay"},
 			}, func(v map[string]string) (tea.Cmd, error) {
 				cp := *r
 				cp.Description, cp.DefaultBranch, cp.Private = v["Description"], v["Default branch"], v["Visibility"] == "private"
 				cp.LFS = v["Git LFS"] == "true"
+				var err error
+				if cp.KeepLogDays, err = forge.ParseKeepDays(v["Keep logs"]); err != nil {
+					return nil, err
+				}
+				if cp.KeepArtifactDays, err = forge.ParseKeepDays(v["Keep artifacts"]); err != nil {
+					return nil, err
+				}
 				if _, err := s.git.ResolveRef(c, "refs/heads/"+cp.DefaultBranch); err != nil && !s.git.IsEmpty(c) {
 					return nil, fmt.Errorf("branch %q does not exist", cp.DefaultBranch)
 				}

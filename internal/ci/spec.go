@@ -128,9 +128,11 @@ type Job struct {
 	Matrix    map[string][]string `yaml:"matrix"`
 	Steps     []Step              `yaml:"steps"`
 	Artifacts []string            `yaml:"artifacts"`
-	Packages  []PackagePublish    `yaml:"packages"`
-	Timeout   string              `yaml:"timeout"`
-	If        string              `yaml:"if"` // "always" runs even if needs failed
+	// KeepArtifactDays: delete them earlier than the server and repository do.
+	KeepArtifactDays int              `yaml:"keep_artifact_days"`
+	Packages         []PackagePublish `yaml:"packages"`
+	Timeout          string           `yaml:"timeout"`
+	If               string           `yaml:"if"` // "always" runs even if needs failed
 }
 
 // PackagePublish declares files produced by a job to upload to frg's package
@@ -212,20 +214,21 @@ func (s *Step) UnmarshalYAML(n *yaml.Node) error {
 
 // JobSpec is a fully resolved job (one matrix cell) as handed to a runner.
 type JobSpec struct {
-	Pipeline  string            `json:"pipeline"`
-	Key       string            `json:"key"`
-	Name      string            `json:"name"`
-	Image     string            `json:"image"`
-	Steps     []Step            `json:"steps"`
-	Env       map[string]string `json:"env"`
-	Secrets   []string          `json:"secrets"`
-	Artifacts []string          `json:"artifacts"`
-	Packages  []PackagePublish  `json:"packages,omitempty"`
-	Timeout   time.Duration     `json:"timeout"`
-	Labels    []string          `json:"labels"`
-	Needs     []string          `json:"needs"`
-	Matrix    map[string]string `json:"matrix,omitempty"`
-	Always    bool              `json:"always,omitempty"`
+	Pipeline         string            `json:"pipeline"`
+	Key              string            `json:"key"`
+	Name             string            `json:"name"`
+	Image            string            `json:"image"`
+	Steps            []Step            `json:"steps"`
+	Env              map[string]string `json:"env"`
+	Secrets          []string          `json:"secrets"`
+	Artifacts        []string          `json:"artifacts"`
+	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
+	Packages         []PackagePublish  `json:"packages,omitempty"`
+	Timeout          time.Duration     `json:"timeout"`
+	Labels           []string          `json:"labels"`
+	Needs            []string          `json:"needs"`
+	Matrix           map[string]string `json:"matrix,omitempty"`
+	Always           bool              `json:"always,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
 	// its job token may not push packages.
 	Fork bool `json:"fork,omitempty"`
@@ -365,6 +368,9 @@ func (p *Pipeline) validate() error {
 				return fmt.Errorf("job %q: %v", k, err)
 			}
 			j.Secrets[i] = n
+		}
+		if j.KeepArtifactDays < 0 {
+			return fmt.Errorf("job %q: keep_artifact_days can't be negative", k)
 		}
 		if j.Timeout != "" {
 			d, err := time.ParseDuration(j.Timeout)
@@ -654,7 +660,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Packages: pkgs, Timeout: timeout,
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Always: j.If == "always",
 			})
 		}

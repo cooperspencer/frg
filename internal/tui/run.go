@@ -167,7 +167,7 @@ func (p *RunPage) renderLog() {
 			raw = p.ctx.St.Faint.Render("Skipped because a dependency did not succeed.")
 		default:
 			raw = "No output."
-			if note := p.ctx.F.ExpiredNote(p.run, "log"); note != "" {
+			if note := p.ctx.F.LogNote(p.repo, p.run); note != "" {
 				raw = note
 			}
 			raw = p.ctx.St.Faint.Render(raw)
@@ -361,7 +361,8 @@ func (p *RunPage) artifactsPage() Page {
 	st := p.ctx.St
 	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "URL", Flex: 2})}
 	t.List.Empty = "This run has no artifacts."
-	if note := p.ctx.F.ExpiredNote(p.run, "artifact"); note != "" {
+	jobs, _ := p.ctx.F.Store.Jobs(p.ctx.Ctx, p.run.ID)
+	if note := p.ctx.F.ArtifactNote(p.repo, p.run, jobs); note != "" {
 		t.List.Empty += " If it had any: " + note
 	}
 	t.Load = func() []Row {

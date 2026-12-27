@@ -108,6 +108,8 @@ func TestNoTableScans(t *testing.T) {
 		"stale jobs":           func() { s.StaleJobs(ctx, time.Minute) },
 		"jobs":                 func() { s.Jobs(ctx, 1) },
 		"artifacts":            func() { s.RunArtifacts(ctx, 1) },
+		"artifact space":       func() { s.ArtifactUse(ctx, 1, 1) },
+		"latest artifacts":     func() { s.LatestArtifacts(ctx, 1) },
 		"deleting artifacts":   func() { s.DeleteJobArtifacts(ctx, 1) },
 		"rerun":                func() { s.ResetJobsForRetry(ctx, 1, true) },
 		"mirrors":              func() { s.RepoMirrors(ctx, 1) },

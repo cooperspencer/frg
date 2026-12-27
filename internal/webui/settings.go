@@ -109,6 +109,8 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 		Branches  []string
 		LFSFiles  int
 		LFSSize   int64
+		Use       forge.ArtifactUsage
+		CI        any // the server's settings
 		Collabs   []store.Collaborator
 		Rules     []protect.Rule
 		NewRule   protect.Rule
@@ -118,7 +120,7 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 		Refs      []string           // whose runs get protected ones
 		Mirrors   []mirrorForm
 		NewMirror mirrorForm
-	}{page: p, Section: r.PathValue("section"), NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
+	}{page: p, Section: r.PathValue("section"), CI: u.F.Cfg.CI, NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
 	switch d.Section {
 	case "":
 		refs, err := g.RefMap(ctx)
@@ -126,6 +128,9 @@ func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		d.Branches = listRefs(refs).Branches
+		if d.Use, err = u.F.ArtifactUsage(ctx, rp); err != nil {
+			return err
+		}
 		if d.LFSFiles, d.LFSSize, err = u.F.Store.LFSUsage(ctx, rp.ID); err != nil {
 			return err
 		}
@@ -225,6 +230,13 @@ func (u *UI) saveRepo(r *http.Request, rp *store.Repo, g *gitx.Repo) error {
 	c := *rp
 	c.Description, c.DefaultBranch = line(r, "description"), line(r, "branch")
 	c.Private, c.LFS = ticked(r, "private"), ticked(r, "lfs")
+	var err error
+	if c.KeepLogDays, err = forge.ParseKeepDays(line(r, "keep_logs")); err != nil {
+		return err
+	}
+	if c.KeepArtifactDays, err = forge.ParseKeepDays(line(r, "keep_artifacts")); err != nil {
+		return err
+	}
 	if _, err := g.ResolveRef(r.Context(), "refs/heads/"+c.DefaultBranch); err != nil && !g.IsEmpty(r.Context()) {
 		return fmt.Errorf("branch %q does not exist", c.DefaultBranch)
 	}

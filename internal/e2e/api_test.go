@@ -380,6 +380,24 @@ func TestAPIArtifacts(t *testing.T) {
 	if b := a.call("reader", "GET", repoAPI+log, "", 200, nil); string(b) != "output" {
 		t.Errorf("log: %q", b)
 	}
+	var repo struct {
+		KeepLogDays      int `json:"keep_log_days"`
+		KeepArtifactDays int `json:"keep_artifact_days"`
+		Artifacts        *struct {
+			Count int
+			Bytes int64
+			Limit int64 `json:"limit_bytes"`
+		}
+	}
+	a.refused("PATCH", repoAPI, `{"keep_artifact_days":7}`)
+	a.call("writer", "PATCH", repoAPI, `{"keep_artifact_days":7}`, 403, nil)
+	a.call("owner", "PATCH", repoAPI, `{"keep_artifact_days":181}`, 400, nil)
+	a.call("owner", "PATCH", repoAPI, `{"keep_artifact_days":7}`, 200, nil)
+	a.call("owner", "PATCH", repoAPI, `{"keep_log_days":30}`, 200, nil)
+	a.call("reader", "GET", repoAPI, "", 200, &repo)
+	if repo.KeepLogDays != 30 || repo.KeepArtifactDays != 7 || repo.Artifacts == nil || repo.Artifacts.Count != 1 || repo.Artifacts.Bytes != 7 || repo.Artifacts.Limit != 10<<30 {
+		t.Errorf("repository: %+v, %+v", repo, repo.Artifacts)
+	}
 	a.call("stranger", "POST", "/api/v1/repos", `{"name":"mine"}`, 201, nil)
 	a.call("stranger", "GET", "/api/v1/repos/stranger/mine"+one, "", 404, nil)
 	a.call("stranger", "GET", "/api/v1/repos/stranger/mine"+log, "", 404, nil)

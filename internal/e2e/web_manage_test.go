@@ -80,6 +80,13 @@ func TestWebRepoSettings(t *testing.T) {
 	if r := repo(); r.Description != "two  lines" || r.DefaultBranch != "next" || r.Private || r.LFS {
 		t.Errorf("saved: %+v", r)
 	}
+	b.ok("days", 200, at)(b.post(at, "do", "save", "branch", "next", "keep_logs", " 30 ", "keep_artifacts", ""))
+	if r := repo(); r.KeepLogDays != 30 || r.KeepArtifactDays != 0 {
+		t.Errorf("days: %+v", r)
+	}
+	has(t, "days", b.ok("settings", 200, "")(b.get(at)), `name="keep_logs" inputmode="numeric" autocomplete="off" value="30" placeholder="180"`, "No artifacts of at most 10.0 GB")
+	has(t, "too many days", b.ok("too many", 422, "")(b.post(at, "do", "save", "branch", "next", "keep_logs", "200")), "keeps logs for 180 days")
+	b.ok("no number", 422, "")(b.post(at, "do", "save", "branch", "next", "keep_logs", "x"))
 	b.ok("unknown branch", 422, "")(b.post(at, "do", "save", "branch", "nope"))
 	b.ok("unknown action", 404, "")(b.post(at, "do", "explode"))
 	b.ok("unknown section", 404, "")(b.get(at + "/nope"))

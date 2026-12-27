@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -101,6 +102,10 @@ type Config struct {
 		MaxArtifactMB int `yaml:"max_artifact_mb"`
 		// MaxLogMB caps a single job's total log size (0 = no limit).
 		MaxLogMB int `yaml:"max_log_mb"`
+		// MaxJobArtifactsMB and MaxRepoArtifactsMB cap the total size of all
+		// artifacts of a job and of a repository (0 = no limit).
+		MaxJobArtifactsMB  int `yaml:"max_job_artifacts_mb"`
+		MaxRepoArtifactsMB int `yaml:"max_repo_artifacts_mb"`
 		// KeepLogDays and KeepArtifactDays: logs and artifacts are deleted this
 		// many days after their run finished (0 = kept as long as the repository).
 		KeepLogDays      int `yaml:"keep_log_days"`
@@ -122,6 +127,20 @@ type Config struct {
 	} `yaml:"lfs"`
 }
 
+// ByInstallation is the value of settings that aren't given and whose default
+// depends on when the server was installed. forge.New replaces it.
+const ByInstallation = math.MinInt
+
+// ByInstallation returns those settings by name.
+func (c *Config) ByInstallation() map[string]*int {
+	return map[string]*int{
+		"ci.keep_log_days":         &c.CI.KeepLogDays,
+		"ci.keep_artifact_days":    &c.CI.KeepArtifactDays,
+		"ci.max_job_artifacts_mb":  &c.CI.MaxJobArtifactsMB,
+		"ci.max_repo_artifacts_mb": &c.CI.MaxRepoArtifactsMB,
+	}
+}
+
 func Default() *Config {
 	c := &Config{Name: "frg", DataDir: "./data", AnonymousRead: true, InitialAdminName: "admin"}
 	c.SSH.Listen = ":23231"
@@ -136,6 +155,9 @@ func Default() *Config {
 	c.CI.MaxArtifactMB = 256
 	c.CI.MaxLogMB = 16
 	c.LFS.MaxObjectMB = 5120
+	for _, v := range c.ByInstallation() {
+		*v = ByInstallation
+	}
 	return c
 }
 
@@ -225,6 +247,8 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_CI_STALE_SECONDS", &c.CI.StaleSeconds)
 	envInt("FRG_CI_MAX_ARTIFACT_MB", &c.CI.MaxArtifactMB)
 	envInt("FRG_CI_MAX_LOG_MB", &c.CI.MaxLogMB)
+	envInt("FRG_CI_MAX_JOB_ARTIFACTS_MB", &c.CI.MaxJobArtifactsMB)
+	envInt("FRG_CI_MAX_REPO_ARTIFACTS_MB", &c.CI.MaxRepoArtifactsMB)
 	envInt("FRG_CI_KEEP_LOG_DAYS", &c.CI.KeepLogDays)
 	envInt("FRG_CI_KEEP_ARTIFACT_DAYS", &c.CI.KeepArtifactDays)
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
@@ -246,8 +270,10 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	c.DataDir = abs
-	if c.CI.KeepLogDays < 0 || c.CI.KeepArtifactDays < 0 {
-		return nil, fmt.Errorf("config: ci.keep_log_days and ci.keep_artifact_days can't be negative")
+	for name, v := range c.ByInstallation() {
+		if *v < 0 && *v != ByInstallation {
+			return nil, fmt.Errorf("config: %s can't be negative", name)
+		}
 	}
 	if err := (logging.Options{Format: c.Log.Format, Level: c.Log.Level}).Validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
@@ -337,8 +363,12 @@ ci:
   stale_seconds: 90
   max_artifact_mb: 256
   max_log_mb: 16         # maximum total log size per job (0 = no limit)
-  keep_log_days: 0       # delete logs this many days after the run finished (0 = never)
-  keep_artifact_days: 0  # the same for artifacts
+  # The defaults of the next four are for servers installed with this version
+  # or later; on older ones it is 0, no limit.
+  # max_job_artifacts_mb: 1024    # total size of the artifacts of one job
+  # max_repo_artifacts_mb: 10240  # and of all artifacts of a repository
+  # keep_log_days: 180            # delete logs this many days after the run finished
+  # keep_artifact_days: 180       # the same for artifacts, except the latest builds
 mirror:
   allow_loopback: false  # let mirrors use remotes on this machine (localhost)
   allow_private: false   # let mirrors use remotes on private networks (RFC 1918, ULA, CGNAT)

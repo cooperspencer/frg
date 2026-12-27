@@ -101,6 +101,17 @@ func (x *repoInfoCmd) Run(c *CLI) error {
 		}
 		fmt.Fprintf(w, "git lfs\t%s, %d object(s), %s\n", state, n, sizeStr(size))
 	}
+	use, err := c.F.ArtifactUsage(c.Ctx, r)
+	if err != nil {
+		return err
+	}
+	limit := ""
+	if use.Limit > 0 {
+		limit = " of " + sizeStr(use.Limit)
+	}
+	logs, artifacts := c.F.KeepDays(r)
+	fmt.Fprintf(w, "artifacts\t%d, %s%s\n", use.Count, sizeStr(use.Bytes), limit)
+	fmt.Fprintf(w, "kept\tlogs %s, artifacts %s\n", logs, artifacts)
 	if r.ForkOfName != "" {
 		fmt.Fprintf(w, "fork of\t%s\n", r.ForkOfName)
 	}
@@ -149,11 +160,13 @@ func (x *repoForkCmd) Run(c *CLI) error {
 }
 
 type repoEditCmd struct {
-	Description *string `short:"d" help:"Description."`
-	Private     string  `enum:"true,false," default:"" placeholder:"true|false" help:"Make the repository private or public."`
-	LFS         string  `name:"lfs" enum:"true,false," default:"" placeholder:"true|false" help:"Accept Git LFS uploads."`
-	Branch      string  `help:"Default branch."`
-	Repo        string  `arg:"" help:"owner/name"`
+	Description   *string `short:"d" help:"Description."`
+	Private       string  `enum:"true,false," default:"" placeholder:"true|false" help:"Make the repository private or public."`
+	LFS           string  `name:"lfs" enum:"true,false," default:"" placeholder:"true|false" help:"Accept Git LFS uploads."`
+	Branch        string  `help:"Default branch."`
+	KeepLogs      *int    `placeholder:"DAYS" help:"Delete logs this many days after their run (0: as long as the server keeps them)."`
+	KeepArtifacts *int    `placeholder:"DAYS" help:"The same for artifacts, except the latest builds."`
+	Repo          string  `arg:"" help:"owner/name"`
 }
 
 func (x *repoEditCmd) Run(c *CLI) error {
@@ -172,6 +185,12 @@ func (x *repoEditCmd) Run(c *CLI) error {
 	}
 	if x.Branch != "" {
 		r.DefaultBranch = x.Branch
+	}
+	if x.KeepLogs != nil {
+		r.KeepLogDays = *x.KeepLogs
+	}
+	if x.KeepArtifacts != nil {
+		r.KeepArtifactDays = *x.KeepArtifacts
 	}
 	if err := c.F.UpdateRepo(c.Ctx, c.User, r); err != nil {
 		return err
