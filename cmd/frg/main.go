@@ -65,30 +65,35 @@ func (serveCmd) Help() string {
 }
 
 type runnerCmd struct {
-	Server       string   `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
-	Token        string   `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…)."`
-	Labels       string   `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
-	Concurrency  int      `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
-	Workdir      string   `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
-	Executor     string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
-	Docker       string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
-	Registry     string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
-	Network      string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
-	Memory       string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
-	CPUs         string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
-	PidsLimit    int      `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
-	Pull         string   `env:"FRG_RUNNER_PULL" default:"always" enum:"always,missing" help:"always: ask the registry for a newer image before each job; missing: only for images that aren't here."`
-	CapDrop      []string `env:"FRG_RUNNER_CAP_DROP" placeholder:"CAP" help:"Linux capabilities to drop from job containers (e.g. ALL to disable package installs)."`
-	CapAdd       []string `env:"FRG_RUNNER_CAP_ADD" placeholder:"CAP" help:"Linux capabilities to add to job containers (e.g. CHOWN,SETUID,SETGID)."`
-	Debug        bool     `help:"Debug logging (same as --log-level debug)."`
-	LogFormat    string   `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
-	LogLevel     string   `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
+	Server           string   `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
+	Token            string   `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…)."`
+	Labels           string   `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
+	Concurrency      int      `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
+	Workdir          string   `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
+	Executor         string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
+	Docker           string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
+	Registry         string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
+	DockerSocket     string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
+	Network          string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
+	Memory           string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
+	CPUs             string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
+	PidsLimit        int      `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
+	Pull             string   `env:"FRG_RUNNER_PULL" default:"always" enum:"always,missing" help:"always: ask the registry for a newer image before each job; missing: only for images that aren't here."`
+	CapDrop          []string `env:"FRG_RUNNER_CAP_DROP" placeholder:"CAP" help:"Linux capabilities to drop from job containers (e.g. ALL to disable package installs)."`
+	CapAdd           []string `env:"FRG_RUNNER_CAP_ADD" placeholder:"CAP" help:"Linux capabilities to add to job containers (e.g. CHOWN,SETUID,SETGID)."`
+	MaxDownloadMB    int      `env:"FRG_RUNNER_MAX_DOWNLOAD_MB" default:"10240" help:"Most megabytes that the artifacts a job downloads may unpack to."`
+	MaxDownloadFiles int      `env:"FRG_RUNNER_MAX_DOWNLOAD_FILES" default:"100000" help:"Most files and directories that the artifacts a job downloads may unpack to."`
+	Debug            bool     `help:"Debug logging (same as --log-level debug)."`
+	LogFormat        string   `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
+	LogLevel         string   `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
 }
 
 func (r *runnerCmd) Validate() error {
 	if r.Concurrency < 1 {
 		return fmt.Errorf("--concurrency must be 1 or more")
+	}
+	if r.MaxDownloadMB < 1 || r.MaxDownloadFiles < 1 {
+		return fmt.Errorf("--max-download-mb and --max-download-files must be 1 or more")
 	}
 	return nil
 }
@@ -320,7 +325,8 @@ func (cmd *runnerCmd) Run() error {
 	}
 	r, err := runner.New(runner.Config{Server: cmd.Server, Token: cmd.Token, Labels: ls, Concurrency: cmd.Concurrency, WorkDir: cmd.Workdir,
 		Executor: cmd.Executor, Docker: cmd.Docker, Registry: cmd.Registry, Network: cmd.Network, DockerSocket: cmd.DockerSocket,
-		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version},
+		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version,
+		MaxDownloadMB: cmd.MaxDownloadMB, MaxDownloadFiles: cmd.MaxDownloadFiles},
 		newLogger(cmd.LogFormat, cmd.LogLevel, cmd.Debug))
 	if err != nil {
 		return err

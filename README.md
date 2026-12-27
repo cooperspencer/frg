@@ -373,6 +373,17 @@ jobs:
         files: [dist/*]
         replace: true
 
+  deploy:
+    image: alpine
+    needs: [build, test]
+    download:                    # artifacts of needed jobs, put in place before the first step
+      - build                    # all artifacts of all matrix cells of build
+      - job: test
+        artifacts: [report.xml]  # by name; a directory is <name>.tar.gz and is unpacked
+        matrix: {go: "1.23"}     # one matrix cell (${{ matrix.* }} of this job works too)
+        path: reports            # directory in the workspace, default its root
+    steps: ["./dist/app deploy"]
+
   notify:
     image: alpine
     needs: build
@@ -387,6 +398,19 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 `FRG_JOB`, `FRG_JOB_ID`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
 values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
+
+#### Artifacts between jobs
+
+`download` brings artifacts of the jobs in `needs` of the same run into the workspace after the
+checkout, also when the jobs ran on different runners: `ci lint` refuses other jobs, matrix values the
+job doesn't have and paths outside the workspace. Files keep their names and directories are unpacked
+as they were uploaded (`artifacts: [dist]` gives `dist/…`). Nothing is replaced: two artifacts with the
+same file, or a file that the checkout has, fail the job, so select one matrix cell or give a `path`.
+If an artifact is missing, because the job didn't upload it or it has expired, the job fails before
+its first step and its log says which one. Only files and directories are unpacked, never links or
+names that lead outside the workspace, and the artifacts of one job unpack to at most 10 GB in
+100,000 files (`--max-download-mb`, `--max-download-files` of the runner). The server streams them
+from disk. Runners older than this version can't take such jobs: the job fails and says so.
 
 #### How long logs and artifacts are kept
 
@@ -860,7 +884,7 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
 - **Orchestration vs. execution**: the server decides what runs and when (trigger matching,
   matrix expansion, dependency graph, cancellation, stale-runner reaping). Runners are stateless
   pull-based agents: they claim a job, clone with a short-lived job-scoped token, run the steps,
-  stream logs, heartbeat (which is also how cancellation reaches them), upload artifacts, report.
+  stream logs, heartbeat (which is also how cancellation reaches them), upload and download artifacts, report.
 - **Git** is handled by the real `git` binary (`upload-pack`, `receive-pack`, `http-backend`,
   `merge-tree`), so repositories are byte-for-byte standard. A post-receive
   hook that frg sets up itself (in `data/hooks`) reports which refs a push changed, to record
@@ -909,8 +933,8 @@ The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER
 `FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
 `FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
 `FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host),
-`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP` and
-`FRG_RUNNER_CAP_ADD`.
+`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP`,
+`FRG_RUNNER_CAP_ADD`, `FRG_RUNNER_MAX_DOWNLOAD_MB` and `FRG_RUNNER_MAX_DOWNLOAD_FILES`.
 
 **Logging** goes to stderr, either human-readable or as JSON lines (for journald, Docker, Loki, …):
 

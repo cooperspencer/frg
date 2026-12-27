@@ -899,17 +899,20 @@ func (s *Store) ActiveRunIDs(ctx context.Context) ([]int64, error) {
 // ------------------------------------------------------------------ artifacts
 
 type Artifact struct {
-	ID        int64
-	JobID     int64
-	Name      string
-	Size      int64
-	Path      string
+	ID    int64
+	JobID int64
+	Name  string
+	Size  int64
+	Path  string
+	// Archive: a directory that the runner packed as .tar.gz, which jobs
+	// downloading it unpack.
+	Archive   bool
 	CreatedAt time.Time
 }
 
 func (s *Store) AddArtifact(ctx context.Context, a *Artifact) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,repo_id,name,size,path,created_at)
-		VALUES (?1,(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?1),?2,?3,?4,?5)`, a.JobID, a.Name, a.Size, a.Path, now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,repo_id,name,size,path,created_at,archive)
+		VALUES (?1,(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?1),?2,?3,?4,?5,?6)`, a.JobID, a.Name, a.Size, a.Path, now(), b2i(a.Archive))
 	if err != nil {
 		return err
 	}
@@ -955,7 +958,7 @@ func (s *Store) DeleteJobArtifacts(ctx context.Context, jobID int64) error {
 }
 
 func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, a.name, a.size, a.path, a.created_at FROM artifacts a JOIN jobs j ON j.id=a.job_id
+	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id
 		WHERE j.run_id=? ORDER BY a.id`, runID)
 	if err != nil {
 		return nil, err
@@ -965,7 +968,7 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 	for rows.Next() {
 		var a Artifact
 		var ts int64
-		if err := rows.Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts); err != nil {
+		if err := rows.Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts, &a.Archive); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = time.Unix(ts, 0)
@@ -977,8 +980,8 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 func (s *Store) ArtifactByID(ctx context.Context, id int64) (*Artifact, error) {
 	var a Artifact
 	var ts int64
-	err := s.read.QueryRowContext(ctx, `SELECT id, job_id, name, size, path, created_at FROM artifacts WHERE id=?`, id).
-		Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts)
+	err := s.read.QueryRowContext(ctx, `SELECT id, job_id, name, size, path, created_at, archive FROM artifacts WHERE id=?`, id).
+		Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &ts, &a.Archive)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,8 @@ const (
 	MaxPipelineFiles = 32  // maximum pipeline files loaded per commit
 	MaxJobSteps      = 100 // maximum steps per job
 	MaxJobPackages   = 32  // maximum package publish entries per job
+	MaxJobDownloads  = 32  // maximum download entries per job
+	MaxDownloadNames = 100 // maximum artifact names per download entry
 	MaxJobTimeout    = 24 * time.Hour
 )
 
@@ -140,6 +143,7 @@ type Job struct {
 	Matrix       map[string][]string `yaml:"matrix"`
 	Steps        []Step              `yaml:"steps"`
 	Artifacts    []string            `yaml:"artifacts"`
+	Download     []Download          `yaml:"download"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
@@ -193,6 +197,125 @@ func NormalizePackageType(t string) (string, error) {
 	}
 }
 
+// Download takes artifacts of a job that this one needs into the workspace
+// before the first step. A bare string ("- build") is shorthand for
+// {job: build}: every artifact of every matrix cell of build.
+type Download struct {
+	Job string `yaml:"job" json:"job"`
+	// Artifacts are names as they are listed for the run (a directory is
+	// "<name>.tar.gz"); none means all.
+	Artifacts StringList `yaml:"artifacts" json:"artifacts,omitempty"`
+	// Matrix selects cells of the job; values may use ${{ matrix.x }} of this
+	// job. None means all cells.
+	Matrix map[string]string `yaml:"matrix" json:"matrix,omitempty"`
+	// Path is the directory in the workspace to put them in; default its root.
+	Path string `yaml:"path" json:"path,omitempty"`
+}
+
+func (d *Download) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		d.Job = n.Value
+		return nil
+	}
+	type raw Download
+	return n.Decode((*raw)(d))
+}
+
+// Selects reports whether d asks for artifacts of a job with this key and
+// matrix cell.
+func (d *Download) Selects(key string, cell map[string]string) bool {
+	if d.Job != key {
+		return false
+	}
+	for k, v := range d.Matrix {
+		if cv, ok := cell[k]; !ok || cv != v {
+			return false
+		}
+	}
+	return true
+}
+
+// Wants reports whether d asks for the artifact with this name.
+func (d *Download) Wants(name string) bool {
+	return len(d.Artifacts) == 0 || slices.Contains(d.Artifacts, name)
+}
+
+// ValidArtifactName is what an artifact can be called: a file name.
+func ValidArtifactName(name string) bool {
+	return name != "" && name != "." && name != ".." && len(name) <= 255 && !strings.ContainsAny(name, "/\\\x00")
+}
+
+// ValidWorkspacePath reports whether p is a relative path that stays inside
+// the workspace.
+func ValidWorkspacePath(p string) bool {
+	if p == "" {
+		return true
+	}
+	if len(p) > 1024 || strings.ContainsAny(p, "\\\x00") || strings.HasPrefix(p, "/") {
+		return false
+	}
+	c := path.Clean(p)
+	return c != ".." && !strings.HasPrefix(c, "../")
+}
+
+func (p *Pipeline) checkDownloads(k string, j *Job) error {
+	if len(j.Download) > MaxJobDownloads {
+		return fmt.Errorf("too many download entries (%d, max %d)", len(j.Download), MaxJobDownloads)
+	}
+	own := j.cells()
+	for i := range j.Download {
+		d := &j.Download[i]
+		where := fmt.Sprintf("download[%d]", i)
+		if !slices.Contains(j.Needs, d.Job) {
+			return fmt.Errorf("%s: job %q is not in needs: artifacts can only come from jobs this one needs", where, d.Job)
+		}
+		if len(d.Artifacts) > MaxDownloadNames {
+			return fmt.Errorf("%s: too many artifact names (%d, max %d)", where, len(d.Artifacts), MaxDownloadNames)
+		}
+		for _, name := range d.Artifacts {
+			if !ValidArtifactName(name) {
+				return fmt.Errorf("%s: invalid artifact name %q", where, name)
+			}
+		}
+		if !ValidWorkspacePath(d.Path) {
+			return fmt.Errorf("%s: path %q must be a relative path inside the workspace", where, d.Path)
+		}
+		src := p.Jobs[d.Job].cells()
+		for mk := range d.Matrix {
+			if !slices.ContainsFunc(src, func(c map[string]string) bool { _, ok := c[mk]; return ok }) {
+				return fmt.Errorf("%s: job %q has no matrix key %q", where, d.Job, mk)
+			}
+		}
+		for _, cell := range own {
+			sel := d.expand(cell)
+			for mk, mv := range sel.Matrix {
+				if exprRe.MatchString(mv) {
+					return fmt.Errorf("%s: matrix %q: %s is not a matrix value of job %q", where, mk, mv, k)
+				}
+			}
+			if !slices.ContainsFunc(src, func(c map[string]string) bool { return sel.Selects(d.Job, c) }) {
+				return fmt.Errorf("%s: no matrix cell of job %q matches %s", where, d.Job, cellLabel(sel.Matrix))
+			}
+		}
+	}
+	return nil
+}
+
+// expand replaces ${{ matrix.x }} in the selection with this job's cell.
+func (d Download) expand(cell map[string]string) Download {
+	if len(d.Matrix) > 0 {
+		m := make(map[string]string, len(d.Matrix))
+		for k, v := range d.Matrix {
+			m[k] = interpolate(v, cell)
+		}
+		d.Matrix = m
+	}
+	if len(d.Path) > 0 {
+		d.Path = interpolate(d.Path, cell)
+	}
+	return d
+}
+
 type Step struct {
 	If      string `yaml:"if" json:"if,omitempty"`
 	Timeout string `yaml:"timeout" json:"timeout,omitempty"`
@@ -239,6 +362,7 @@ type JobSpec struct {
 	Env              map[string]string `json:"env"`
 	Secrets          []string          `json:"secrets"`
 	Artifacts        []string          `json:"artifacts"`
+	Downloads        []Download        `json:"downloads,omitempty"`
 	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
 	Packages         []PackagePublish  `json:"packages,omitempty"`
 	Timeout          time.Duration     `json:"timeout"`
@@ -391,14 +515,17 @@ func (p *Pipeline) validate() error {
 		if err := j.checkControls(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
 		}
-		totalJobs += len(j.cells())
-		if totalJobs > MaxPipelineJobs {
-			return fmt.Errorf("pipeline expands to more than %d jobs", MaxPipelineJobs)
-		}
 		for _, n := range j.Needs {
 			if _, ok := p.Jobs[n]; !ok {
 				return fmt.Errorf("job %q needs unknown job %q", k, n)
 			}
+		}
+		if err := p.checkDownloads(k, j); err != nil {
+			return fmt.Errorf("job %q: %w", k, err)
+		}
+		totalJobs += len(j.cells())
+		if totalJobs > MaxPipelineJobs {
+			return fmt.Errorf("pipeline expands to more than %d jobs", MaxPipelineJobs)
 		}
 		for i, name := range j.Secrets {
 			n, err := NormalizeSecretName(name)
@@ -692,13 +819,17 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 					}
 				}
 			}
+			var downloads []Download
+			for _, d := range j.Download {
+				downloads = append(downloads, d.expand(cell))
+			}
 			timeout := time.Hour
 			if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
 			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Timeout: timeout,
+				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
 			})
 		}
@@ -769,7 +900,24 @@ type JobPayload struct {
 	Spec       JobSpec           `json:"spec"`
 	Secrets    map[string]string `json:"secrets"`
 	Env        map[string]string `json:"env"`
+	// Downloads are the artifacts that Spec.Downloads selects, in order.
+	Downloads []ArtifactDownload `json:"downloads,omitempty"`
 }
+
+// ArtifactDownload is one artifact a runner fetches for a job before its
+// steps: GET /api/v1/runner/jobs/{job}/artifacts/{ID}.
+type ArtifactDownload struct {
+	ID      int64  `json:"id"`
+	Name    string `json:"name"`
+	Job     string `json:"job"` // name of the job that uploaded it
+	Size    int64  `json:"size"`
+	Archive bool   `json:"archive,omitempty"` // a .tar.gz to unpack
+	Path    string `json:"path,omitempty"`    // directory in the workspace
+}
+
+// RunnerFeatureDownload is announced by runners that fetch
+// JobPayload.Downloads; others can't take jobs that have some.
+const RunnerFeatureDownload = "download"
 
 // ValidImage rejects image references that a container CLI could parse as an
 // option (leading "-") or that contain whitespace or control characters.

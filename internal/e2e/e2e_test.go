@@ -41,6 +41,7 @@ func setup(t *testing.T) *env {
 	cfg.CI.RunnerRepos = map[string][]string{
 		"test-shell":  {"admin/app", "admin/proj", "admin/slow", "admin/demo", "admin/nightly"},
 		"test-tier-a": {"admin/nib"}, "test-tier-b": {"admin/nib"}, "flaky": {"admin/app"},
+		"test-art-a": {"admin/art"}, "test-art-b": {"admin/art"},
 	}
 	log := zerolog.Nop()
 	if testing.Verbose() {
