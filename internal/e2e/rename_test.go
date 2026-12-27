@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/store"
 )
 
 // TestUserRename: renaming moves repositories, packages and inherited secrets
@@ -33,7 +34,7 @@ func TestUserRename(t *testing.T) {
 	git(t, work, "add", ".")
 	git(t, work, "commit", "-q", "-m", "init")
 	e.pushAs(t, work, "admin", e.token, "admin/app", "main")
-	if err := f.SetOwnerSecret(ctx, e.admin, e.admin, "DEPLOY", "s3cret"); err != nil {
+	if err := f.SetOwnerSecret(ctx, e.admin, e.admin, "DEPLOY", "s3cret", nil); err != nil {
 		t.Fatal(err)
 	}
 	pkg := &reg{t: t, base: e.srv.URL, user: "admin", pass: e.token}
@@ -70,9 +71,9 @@ func TestUserRename(t *testing.T) {
 	}
 
 	// Inherited secrets (bound to the owner ID) still decrypt.
-	vals, _, err := f.JobSecrets(ctx, repo, []string{"DEPLOY"})
-	if err != nil || vals["DEPLOY"] != "s3cret" {
-		t.Errorf("secret after rename: %v %v", vals, err)
+	got, err := f.JobSecrets(ctx, repo, &store.Run{}, []string{"DEPLOY"})
+	if err != nil || got.Values["DEPLOY"] != "s3cret" {
+		t.Errorf("secret after rename: %+v %v", got, err)
 	}
 
 	// Packages follow the owner.

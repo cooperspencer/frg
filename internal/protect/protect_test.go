@@ -200,3 +200,35 @@ func TestKeyringQueryError(t *testing.T) {
 		t.Fatal("accepted database without key tables")
 	}
 }
+
+// TestReviewed: what a writer can change alone isn't reviewed, whatever else
+// the rules forbid; several rules count together.
+func TestReviewed(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		rules []Rule
+		want  bool
+	}{
+		{"no rule", nil, false},
+		{"only no force push", []Rule{{Pattern: "main", Push: PushWrite}}, false},
+		{"approvals, but writers push", []Rule{{Pattern: "main", Push: PushWrite, Approvals: 2}}, false},
+		{"pull requests that writers merge alone", []Rule{{Pattern: "main", Push: PushNone, Checks: []string{"*"}}}, false},
+		{"pull requests with an approval", []Rule{{Pattern: "main", Push: PushNone, Approvals: 1}}, true},
+		{"admins push", []Rule{{Pattern: "main", Push: PushAdmin}}, true},
+		{"two rules together", []Rule{{Pattern: "main", Push: PushNone}, {Pattern: "m*", Push: PushWrite, Approvals: 1}}, true},
+		{"another branch", []Rule{{Pattern: "release/*", Push: PushAdmin}}, false},
+		{"a rule for tags", []Rule{{Pattern: TagPattern("main"), Push: PushAdmin}}, false},
+	} {
+		if r, _ := Effective(c.rules, "main"); r.Reviewed() != c.want {
+			t.Errorf("%s: %v", c.name, !c.want)
+		}
+	}
+	for push, want := range map[string]bool{PushWrite: false, PushAdmin: true, PushNone: true} {
+		if r, _ := EffectiveTag([]Rule{{Pattern: TagPattern("v*"), Push: push}}, "v1"); r.Reviewed() != want {
+			t.Errorf("tags, %s: %v", push, !want)
+		}
+	}
+	if r, _ := EffectiveTag(DefaultRules(), "v1"); r.Reviewed() {
+		t.Error("the default rule lets every writer create v tags")
+	}
+}

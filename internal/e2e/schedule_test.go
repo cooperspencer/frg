@@ -31,7 +31,7 @@ func TestScheduledPipelines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.SetRepoSecret(ctx, e.admin, r, "TOKEN", "tok-value")
+	f.SetRepoSecret(ctx, e.admin, r, "TOKEN", "tok-value", nil)
 	work := t.TempDir()
 	git(t, work, "init", "-q", "-b", "main")
 	write := func(name, body string) {

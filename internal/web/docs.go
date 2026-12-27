@@ -157,16 +157,19 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    .../runs/{n}/artifacts
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running
-    GET    .../secrets                          names only, incl. inherited (repo admin)
-    PUT    .../secrets/{name}                   {value} (repo admin)
+    GET    .../secrets                          names and protected, incl. inherited (repo admin)
+    PUT    .../secrets/{name}                   {value?, protected?} (repo admin)
     DELETE .../secrets/{name}                   (repo admin)
     GET    /api/v1/users/{owner}/secrets        user/org secrets inherited by all its repos
-    PUT    /api/v1/users/{owner}/secrets/{name} {value}  (that user, org owners, site admin)
+    PUT    /api/v1/users/{owner}/secrets/{name} {value?, protected?} (that user, org owners, site admin)
     DELETE /api/v1/users/{owner}/secrets/{name}
 
     Secret names are upper-cased; letters, digits and _ (not leading digit);
     CI, FRG_* and MATRIX_* are reserved. Values are encrypted at rest and
     never returned. A repository secret overrides an owner secret of the same name.
+    A protected secret goes only to runs on branches and tags that nobody with
+    just write access can change alone; never to pull requests. Without
+    protected, an existing secret keeps it; without value, only it changes.
     GET    /api/v1/runners                      (site admin)
     POST   /api/v1/runners                      {name, labels} -> {token} (site admin)
     PATCH  /api/v1/runners/{name}               {labels?, enabled?} (site admin) labels replace the

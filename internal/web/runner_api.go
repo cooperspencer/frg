@@ -130,13 +130,17 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 	if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
 		return nil, err
 	}
-	secrets, missing, err := s.F.JobSecrets(ctx, repo, spec.Secrets)
+	secrets, err := s.F.JobSecrets(ctx, repo, run, spec.Secrets)
 	if err != nil {
 		return nil, err
 	}
-	if len(missing) > 0 {
+	if len(secrets.Missing) > 0 {
 		s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[33m[frg] warning: secrets not defined for %s or %s: %s\x1b[0m\n",
-			repo.FullName(), repo.Owner, strings.Join(missing, ", "))))
+			repo.FullName(), repo.Owner, strings.Join(secrets.Missing, ", "))))
+	}
+	if len(secrets.Withheld) > 0 {
+		s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[33m[frg] warning: this job runs without the protected secrets it lists: %s\x1b[0m\n\x1b[33m[frg] why: %s\x1b[0m\n",
+			strings.Join(secrets.Withheld, ", "), secrets.Reason)))
 	}
 	branch := ""
 	if strings.HasPrefix(run.Ref, "refs/heads/") {
@@ -177,7 +181,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job) (*ci.JobPayload, err
 	return &ci.JobPayload{
 		Attempt: j.Attempt, JobID: j.ID, RunID: run.ID, RunNumber: run.Number, Repo: repo.FullName(),
 		CloneURL: s.F.Cfg.HTTPCloneURL(repo.FullName()), CloneUser: "frg-job", CloneToken: s.F.JobToken(j.ID, j.Attempt), LFS: repo.LFS,
-		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets, Env: env,
+		Ref: run.Ref, SHA: run.SHA, Spec: spec, Secrets: secrets.Values, Env: env,
 	}, nil
 }
 

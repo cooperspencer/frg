@@ -157,14 +157,16 @@
 
 {{/* CI secrets: List, To, Hint */}}
 {{define "secrets"}}
-{{$to := .To}}<p class="meta">{{.Hint}} Values are stored encrypted and can't be read again. Only jobs that list a secret under <code>secrets:</code> receive it.</p>
-{{if .List}}<ul class="list">{{range $n, $s := .List}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">set {{template "time" .UpdatedAt}}</span></span>
+{{$to := .To}}<p class="meta">{{.Hint}} Values are stored encrypted and can't be read again. Only jobs that list a secret under <code>secrets:</code> receive it. Anyone who can push can write such a job, so protect what not everybody may see: a protected secret goes only to runs on branches and tags that need an admin or an approval to change, never to pull requests.</p>
+{{if .List}}<ul class="list">{{range $n, $s := .List}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">{{if .Protected}}protected · {{end}}set {{template "time" .UpdatedAt}}</span></span>
+  <form method="post" action="{{$to}}"><input type="hidden" name="id" value="{{.Name}}">{{if .Protected}}<button class="btn" name="do" value="unprotect" aria-label="Stop protecting {{.Name}}">Unprotect</button>{{else}}<button class="btn" name="do" value="protect" aria-label="Protect {{.Name}}">Protect</button>{{end}}</form>
   {{template "confirm" dict "Key" (printf "sec%d" $n) "To" $to "Do" "remove" "ID" .Name "Label" "Remove" "Ask" (printf "Remove the secret %s? Jobs that need it will fail." .Name)}}</li>{{end}}</ul>
 {{else}}<p class="empty">No secrets yet.</p>{{end}}
 <form method="post" action="{{$to}}" class="form card pad"><h3>Set a secret</h3><input type="hidden" name="do" value="set">
   <label>Name<input name="name" required maxlength="100" placeholder="DEPLOY_TOKEN" autocomplete="off" spellcheck="false"></label>
   <label>Value<textarea name="value" rows="3" required autocomplete="off" spellcheck="false"></textarea></label>
-  <p class="meta">A secret that exists already gets the new value.</p>
+  <label class="check"><input type="checkbox" name="protected" value="1"> Protected: only for protected branches and tags</label>
+  <p class="meta">A secret that exists already gets the new value, and stays protected if it is.</p>
   <div class="acts"><button class="btn primary">Save secret</button></div></form>
 {{end}}
 

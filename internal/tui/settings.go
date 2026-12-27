@@ -61,10 +61,10 @@ func (s *repoState) settingsTab() *Tab {
 		ss, _ := f.RepoSecrets(c, s.ctx.User, s.repo)
 		for _, sc := range ss {
 			if sc.Owner == "" {
-				rows = append(rows, Row{Cols: []string{st.Label.Render("secret"), sc.Name, st.Faint.Render("•••••• (set " + ago(sc.UpdatedAt) + ")")}, Data: settingItem{"secret", sc.Name, 0}})
+				rows = append(rows, Row{Cols: []string{st.Label.Render("secret"), sc.Name, st.Faint.Render("•••••• (" + protectedNote(sc) + "set " + ago(sc.UpdatedAt) + ")")}, Data: settingItem{"secret", sc.Name, 0}})
 				continue
 			}
-			note := "inherited from " + sc.Owner
+			note := protectedNote(sc) + "inherited from " + sc.Owner
 			if sc.Overridden {
 				note += " · overridden"
 			}
@@ -73,7 +73,7 @@ func (s *repoState) settingsTab() *Tab {
 		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"enter", "edit rule"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "edit rule"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -110,13 +110,20 @@ func (s *repoState) settingsTab() *Tab {
 					return tea.Sequence(pop, toast("collaborator saved")), nil
 				})), true
 		case "s":
-			return push(NewForm(s.ctx, "Set CI secret", []*Field{{Label: "Name", Placeholder: "DEPLOY_TOKEN"}, {Label: "Value", Secret: true, Hint: "encrypted; only jobs that list it under secrets: receive it"}},
-				func(v map[string]string) (tea.Cmd, error) {
-					if err := f.SetRepoSecret(c, s.ctx.User, r, v["Name"], v["Value"]); err != nil {
-						return nil, err
-					}
-					return tea.Sequence(pop, toast("secret saved")), nil
-				})), true
+			where := forge.NoSecretRefs
+			if refs, _ := f.SecretRefs(c, s.ctx.User, r); len(refs) > 0 {
+				where = "here: " + strings.Join(refs, ", ")
+			}
+			return push(secretForm(s.ctx, "Set CI secret", where, func(name, value string, protected *bool) error {
+				return f.SetRepoSecret(c, s.ctx.User, r, name, value, protected)
+			})), true
+		case "P":
+			if row == nil || row.Data.(settingItem).kind != "secret" {
+				return toastErr(fmt.Errorf("select a secret of this repository first")), true
+			}
+			name := row.Data.(settingItem).name
+			return toggleSecret(func() ([]forge.SecretInfo, error) { return f.RepoSecrets(c, s.ctx.User, r) }, name,
+				func(on bool) error { return f.ProtectRepoSecret(c, s.ctx.User, r, name, on) }), true
 		case "M":
 			return push(mirrorForm(s.ctx, r, nil)), true
 		case "y", "K":

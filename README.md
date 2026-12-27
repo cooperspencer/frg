@@ -127,8 +127,8 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 
 Screens and their main actions:
 
-- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos, `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets, `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `e` enable/disable) and Users (`R` rename).
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -215,6 +215,7 @@ ssh -p 23231 host ci approve acme/api 18                 # run a held PR from a 
 ssh -p 23231 host ci trigger -p deploy acme/api v1.2.0
 echo -n "$TOKEN" | ssh -p 23231 host secret set acme/api DEPLOY_TOKEN
 echo -n "$KEY"   | ssh -p 23231 host secret set acme REGISTRY_KEY   # org-wide: every acme/* repo
+ssh -p 23231 host secret protect acme/api DEPLOY_TOKEN   # only for protected branches and tags
 ssh -p 23231 host ci artifact acme/api 9 > build.tar.gz
 ssh -p 23231 host user rename andy                       # rename yourself (or: user rename acme acme-corp)
 ssh -p 23231 host key add --read-only ssh-ed25519 AAAA… deploy  # git-read: pull/clone only, no TUI/CLI/push (or --access git)
@@ -384,12 +385,24 @@ anchors there.
 - **Scopes**: repository secrets (repo admins), and user/organization secrets that every
   repository of that owner inherits (the user, or the org's owners). A repository secret overrides
   an inherited one with the same name. Manage them in the TUI (repo Settings, Orgs › Secrets,
-  Account), with `ssh host secret set|list|rm owner/name|owner …`, or the API.
+  Account), with `ssh host secret set|list|protect|unprotect|rm owner/name|owner …`, or the API.
 - **Names** are upper-cased: letters, digits and `_`, not starting with a digit. `CI`, `FRG_*` and
   `MATRIX_*` are reserved.
 - **Least exposure**: a job receives only the secrets it lists under `secrets:`, as environment
   variables, masked as `***` in logs. Values can be written and deleted, never read back.
   A listed secret that isn't defined anywhere produces a warning in the job log.
+- **Protected secrets**: everyone with write access can push a branch whose pipeline prints a
+  secret. Mark a secret as protected (`secret set … --protected`, `secret protect|unprotect
+  owner/name|owner NAME`, or in the TUI, web UI and API) and only runs on protected branches and
+  tags get it. A [protection rule](#branch-protection) counts if a writer can't change the
+  branch or tag alone: only admins push, or changes go through pull requests with at least one
+  required approval; for tags, only admins or nobody may create them. The default rule for `v*`
+  doesn't count, because every writer may create such tags. Pull requests, manual runs on a bare
+  commit and pull mirrors never get protected secrets, and a rerun only does if the run started on
+  the protected branch or tag and its commit is still there. Other jobs run without the secret, and
+  their log says why. Existing secrets stay unprotected until you change them. Before you protect a
+  branch or tag pattern, look at what already matches it: those branches and tags count from then on.
+  Repository admins decide the rules, so they can also reach the owner's protected secrets.
 - **Fork PRs** run the pipeline **without secrets**, and their job token can't push packages.
 - **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
   See [Security notes](#security-notes) for where the key lives.

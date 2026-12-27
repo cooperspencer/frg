@@ -140,9 +140,11 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 // secrets for all their repositories, and keys that sign their packages.
 func (u *UI) ownerSecret(r *http.Request, owner *store.User) error {
 	ctx, me := r.Context(), viewer(r)
-	switch r.PostFormValue("do") {
+	switch do := r.PostFormValue("do"); do {
 	case "set":
-		return u.F.SetOwnerSecret(ctx, me, owner, line(r, "name"), text(r, "value"))
+		return u.F.SetOwnerSecret(ctx, me, owner, line(r, "name"), text(r, "value"), keepOr(ticked(r, "protected")))
+	case "protect", "unprotect":
+		return u.F.ProtectOwnerSecret(ctx, me, owner, r.PostFormValue("id"), do == "protect")
 	case "remove":
 		return u.F.DeleteOwnerSecret(ctx, me, owner, r.PostFormValue("id"))
 	case "rotate":

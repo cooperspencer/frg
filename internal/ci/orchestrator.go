@@ -47,6 +47,7 @@ type Trigger struct {
 	ActorID      int64
 	ChangedFiles []string
 	Only         string // manual: restrict to a single pipeline name (optional)
+	Protected    bool   // SHA is on a protected branch or tag: jobs may get protected secrets
 }
 
 // LoadPipelines reads all pipeline definitions at sha.
@@ -152,7 +153,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			}
 		}
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings}, t.ActorID, jobs)
+			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
 		}

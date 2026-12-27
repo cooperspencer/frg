@@ -51,7 +51,7 @@ func TestSecretEncryption(t *testing.T) {
 	}
 	// Simulate a secret stored by a version without encryption.
 	const legacy = "legacy-plaintext-value-1234"
-	f.Store.SetSecret(ctx, store.SecretScope{RepoID: r.ID}, "LEGACY", legacy, false)
+	f.Store.SetSecret(ctx, store.SecretScope{RepoID: r.ID}, "LEGACY", legacy, false, nil)
 	f.Close()
 	if !dbContains(t, cfg, legacy) {
 		t.Fatal("test setup: legacy plaintext not found in database files")
@@ -62,15 +62,15 @@ func TestSecretEncryption(t *testing.T) {
 		t.Error("plaintext still present in database files after migration")
 	}
 	const fresh = "fresh-secret-value-5678"
-	if err := f.SetRepoSecret(ctx, u, r, "fresh", fresh); err != nil {
+	if err := f.SetRepoSecret(ctx, u, r, "fresh", fresh, nil); err != nil {
 		t.Fatal(err)
 	}
 	if dbContains(t, cfg, fresh) {
 		t.Error("new secret written in plaintext")
 	}
-	vals, missing, err := f.JobSecrets(ctx, r, []string{"LEGACY", "FRESH", "NOPE"})
-	if err != nil || vals["LEGACY"] != legacy || vals["FRESH"] != fresh || len(missing) != 1 || missing[0] != "NOPE" {
-		t.Fatalf("JobSecrets = %v %v %v", vals, missing, err)
+	got, err := f.JobSecrets(ctx, r, &store.Run{}, []string{"LEGACY", "FRESH", "NOPE"})
+	if err != nil || got.Values["LEGACY"] != legacy || got.Values["FRESH"] != fresh || len(got.Missing) != 1 || got.Missing[0] != "NOPE" {
+		t.Fatalf("JobSecrets = %+v %v", got, err)
 	}
 	f.Close()
 
@@ -80,15 +80,15 @@ func TestSecretEncryption(t *testing.T) {
 	cfg.SecretKeyFile = keyFile
 	f = openForge(t, cfg)
 	defer func() { f.Close() }()
-	if _, _, err := f.JobSecrets(ctx, r, []string{"FRESH"}); !errors.Is(err, secretbox.ErrWrongKey) {
+	if _, err := f.JobSecrets(ctx, r, &store.Run{}, []string{"FRESH"}); !errors.Is(err, secretbox.ErrWrongKey) {
 		t.Fatalf("expected wrong-key error, got %v", err)
 	}
 	old, _ := os.ReadFile(cfg.Path("secret.key"))
 	if n, err := f.Rekey(ctx, old); err != nil || n != 2 {
 		t.Fatalf("rekey = %d, %v", n, err)
 	}
-	if vals, _, err := f.JobSecrets(ctx, r, []string{"LEGACY", "FRESH"}); err != nil || vals["FRESH"] != fresh || vals["LEGACY"] != legacy {
-		t.Fatalf("after rekey: %v %v", vals, err)
+	if got, err := f.JobSecrets(ctx, r, &store.Run{}, []string{"LEGACY", "FRESH"}); err != nil || got.Values["FRESH"] != fresh || got.Values["LEGACY"] != legacy {
+		t.Fatalf("after rekey: %+v %v", got, err)
 	}
 
 	// A missing configured key file is a startup error, not a silent new key.
@@ -115,36 +115,36 @@ func TestOwnerSecretPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := f.SetOwnerSecret(ctx, owner, org, "DEPLOY", "x-value"); err != nil {
+	if err := f.SetOwnerSecret(ctx, owner, org, "DEPLOY", "x-value", nil); err != nil {
 		t.Fatalf("org owner: %v", err)
 	}
-	if err := f.SetOwnerSecret(ctx, member, org, "DEPLOY", "y"); !errors.Is(err, forge.ErrForbidden) {
+	if err := f.SetOwnerSecret(ctx, member, org, "DEPLOY", "y", nil); !errors.Is(err, forge.ErrForbidden) {
 		t.Errorf("org member set org secret: %v", err)
 	}
 	if _, err := f.OwnerSecrets(ctx, member, org); !errors.Is(err, forge.ErrForbidden) {
 		t.Errorf("org member listed org secrets: %v", err)
 	}
 	// Members have write (not admin) on org repos: they can't manage repo secrets either.
-	if err := f.SetRepoSecret(ctx, member, repo, "X", "y"); !errors.Is(err, forge.ErrForbidden) {
+	if err := f.SetRepoSecret(ctx, member, repo, "X", "y", nil); !errors.Is(err, forge.ErrForbidden) {
 		t.Errorf("org member set repo secret: %v", err)
 	}
-	if err := f.SetOwnerSecret(ctx, member, owner, "X", "y"); !errors.Is(err, forge.ErrForbidden) {
+	if err := f.SetOwnerSecret(ctx, member, owner, "X", "y", nil); !errors.Is(err, forge.ErrForbidden) {
 		t.Errorf("user set another user's secret: %v", err)
 	}
-	if err := f.SetOwnerSecret(ctx, member, member, "MINE", "y"); err != nil {
+	if err := f.SetOwnerSecret(ctx, member, member, "MINE", "y", nil); err != nil {
 		t.Errorf("user set own secret: %v", err)
 	}
 	for _, bad := range []string{"1ABC", "A-B", "CI", "forge_token", "MATRIX_GO", ""} {
-		if err := f.SetOwnerSecret(ctx, owner, org, bad, "v"); err == nil {
+		if err := f.SetOwnerSecret(ctx, owner, org, bad, "v", nil); err == nil {
 			t.Errorf("accepted secret name %q", bad)
 		}
 	}
-	if err := f.SetOwnerSecret(ctx, owner, org, "EMPTY", ""); err == nil {
+	if err := f.SetOwnerSecret(ctx, owner, org, "EMPTY", "", nil); err == nil {
 		t.Error("accepted empty value")
 	}
-	vals, _, err := f.JobSecrets(ctx, repo, []string{"DEPLOY"})
-	if err != nil || vals["DEPLOY"] != "x-value" {
-		t.Errorf("org secret not inherited: %v %v", vals, err)
+	got, err := f.JobSecrets(ctx, repo, &store.Run{}, []string{"DEPLOY"})
+	if err != nil || got.Values["DEPLOY"] != "x-value" {
+		t.Errorf("org secret not inherited: %+v %v", got, err)
 	}
 	// HTTP: member gets 403 on the org's secrets.
 	tok, _ := f.Store.CreateAccessToken(ctx, member.ID, "t")
