@@ -71,10 +71,8 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	}
 	labels = store.MergeLabels(labels, rn.Extra) // plus the ones an admin gave it
 	s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
-	if !rn.Enabled {
-		w.WriteHeader(http.StatusNoContent)
-		return nil
-	}
+	// A disabled runner waits like an idle one: the store gives it no jobs, and
+	// answering at once would make it ask again without a pause.
 	var deadline <-chan time.Time
 	if req.Wait {
 		t := time.NewTimer(25 * time.Second)
