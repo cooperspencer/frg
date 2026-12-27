@@ -126,6 +126,14 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	return &Runner{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}, log: log}, nil
 }
 
+// A claim waits about 25 seconds for work. A server that answers "no work"
+// right away (older ones do for a disabled runner) is asked again only after
+// claimPause.
+const (
+	quickClaim = time.Second
+	claimPause = 15 * time.Second
+)
+
 // Run claims and executes jobs until ctx is cancelled.
 func (r *Runner) Run(ctx context.Context) error {
 	r.log.Info().Str("server", r.cfg.Server).Str("labels", strings.Join(r.cfg.Labels, ",")).Str("executor", r.cfg.Executor).Int("concurrency", r.cfg.Concurrency).Msg("runner started")
@@ -134,6 +142,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	backoff := time.Second
 	for ctx.Err() == nil {
 		sem <- struct{}{}
+		asked := time.Now()
 		job, err := r.claim(ctx)
 		if err != nil {
 			<-sem
@@ -153,6 +162,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		backoff = time.Second
 		if job == nil {
 			<-sem
+			if time.Since(asked) < quickClaim {
+				select {
+				case <-time.After(claimPause):
+				case <-ctx.Done():
+				}
+			}
 			continue
 		}
 		wg.Add(1)

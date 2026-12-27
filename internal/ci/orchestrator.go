@@ -152,7 +152,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			}
 		}
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status}, t.ActorID, jobs)
+			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
 		}

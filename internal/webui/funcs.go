@@ -12,12 +12,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
 var funcs = template.FuncMap{
 	"dict":     dict,
+	"pipewarn": func() string { return ci.WarningNote },
 	"digest":   func(d string) string { return shortSHA(strings.TrimPrefix(d, "sha256:")) },
 	"expiry":   forge.ExpiryText,
 	"wikigit":  func(u string) string { return strings.TrimSuffix(u, ".git") + ".wiki.git" },

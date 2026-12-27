@@ -614,4 +614,7 @@ CREATE TABLE recovery_codes (
 ALTER TABLE web_sessions ADD COLUMN passkey_id INTEGER REFERENCES passkeys(id) ON DELETE CASCADE;
 ALTER TABLE web_sessions ADD COLUMN verified_at INTEGER NOT NULL DEFAULT 0; -- when the second factor was last asked for
 `,
+
+	// 22: parts of a pipeline file that have no effect, one per line
+	`ALTER TABLE pipeline_runs ADD COLUMN warnings TEXT NOT NULL DEFAULT '';`,
 }

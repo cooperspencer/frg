@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -70,6 +71,7 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	if run.Error != "" {
 		fmt.Fprintf(c.Out, "error: %s\n", run.Error)
 	}
+	c.printWarnings(run.Warnings)
 	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
 	if err != nil {
 		return err
@@ -80,6 +82,16 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Status, j.Runner, j.Duration())
 	}
 	return w.Flush()
+}
+
+func (c *CLI) printWarnings(ws []string) {
+	if len(ws) == 0 {
+		return
+	}
+	fmt.Fprintln(c.Out, "warning:", ci.WarningNote)
+	for _, w := range ws {
+		fmt.Fprintln(c.Out, "  "+w)
+	}
 }
 
 type ciLogsCmd struct {
@@ -260,6 +272,7 @@ func (x *ciLintCmd) Run(c *CLI) error {
 	for f, p := range pipes {
 		jobs := p.Expand("")
 		fmt.Fprintf(c.Out, "ok    %s (%d job(s) after matrix expansion)\n", f, len(jobs))
+		c.printWarnings(p.Warnings)
 	}
 	for f, e := range errs {
 		fmt.Fprintf(c.Out, "error %s: %v\n", f, e)

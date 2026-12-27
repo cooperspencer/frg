@@ -373,6 +373,12 @@ machine — only enable it on runners for code you trust. Jobs from fork pull re
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
 A broken pipeline file shows up as an errored run with the parse error.
 
+Parts of a pipeline file that have no effect give a warning, in `ci lint` and on the run: unknown keys (often a typo),
+an `if:` other than `always`, a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
+doesn't exist, and `${{ … }}` in `artifacts`. The pipeline still runs, but **the next release will refuse such files**.
+A matrix key without values is an error already. Top-level keys starting with `x-` are ignored, so you can keep YAML
+anchors there.
+
 ### Secrets
 
 - **Scopes**: repository secrets (repo admins), and user/organization secrets that every
@@ -455,6 +461,8 @@ frg verifies commit signatures in pure Go (no `gpg` binary needed on the server)
   PR Commits tabs, full signer and key details on the commit page, `repo log` / `repo show`, and
   the `verification` object on commit API responses. Enable **Signed commits** (`--require-signed`)
   in branch protection to reject unsigned or unverified commits on push and pull request merge.
+  A new branch under such a rule may start with commits that are already on the default branch or on
+  another branch that requires signatures; all others are checked, even if they are on some branch or tag.
 
 ### Pull requests from forks need approval
 
@@ -839,6 +847,15 @@ docker compose -f deploy/docker-compose.yml --profile runner up -d
 
 Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile). Back up by copying the data
 directory (stop the server, or use `sqlite3 data/frg.db .backup` for a hot copy of the DB).
+
+### Upgrading
+
+Replace the binary or image and restart. If the new version changes the database, frg first saves a copy next to
+it, such as `frg.db.schema-21.bak`. Without enough room for the copy it doesn't start, and changes nothing. Delete old
+copies once you are happy with the upgrade; they hold everything the database does.
+
+An older frg refuses a database that a newer one has upgraded. To go back, stop the server, delete `frg.db-wal` and
+`frg.db-shm`, replace `frg.db` with the copy and start the old version. What happened since the upgrade is lost.
 
 ### Upgrading from forge
 

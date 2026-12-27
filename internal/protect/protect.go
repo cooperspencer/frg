@@ -273,7 +273,7 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 			problems = append(problems, err.Error())
 			continue
 		}
-		if err := checkPushSigned(rules, access, u, loadKeyring); err != nil {
+		if err := CheckSigned(rules, access, u, hookGit, loadKeyring); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}

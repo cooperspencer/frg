@@ -186,8 +186,12 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 			}
 			name = fmt.Sprintf("%s%s-%d", ch.prefix, c.Short(), n)
 		}
-		if err := protect.CheckPush(rules, access, protect.Update{Old: protect.ZeroSHA, New: sha, Ref: "refs/heads/" + name}, nil); err != nil {
+		u := protect.Update{Old: protect.ZeroSHA, New: sha, Ref: "refs/heads/" + name}
+		if err := protect.CheckPush(rules, access, u, nil); err != nil {
 			return nil, err
+		}
+		if err := f.checkSigned(ctx, r, rules, access, u); err != nil {
+			return nil, fmt.Errorf("%w; revert or cherry-pick locally and push", err)
 		}
 		if err := g.UpdateRef(ctx, "refs/heads/"+name, sha, gitx.ZeroSHA); err != nil {
 			return nil, err

@@ -1,6 +1,6 @@
 {{define "content"}}
 <div class="bar"><h1>Pipeline files</h1><span class="grow"></span>{{if .Branches}}<form class="bar"><label>On <select name="ref" data-submit>{{range .Branches}}<option{{if eq . $.Ref}} selected{{end}}>{{.}}</option>{{end}}</select></label><button class="btn">Check</button></form>{{end}}</div>
-{{range .Files}}<section class="card"><header class="fh"><a href="{{path (printf "%s/blob/%s/%s" $.Repo.Path $.Ref .File)}}"><code>{{.File}}</code></a>{{with .Name}}<span class="meta">{{.}}</span>{{end}}<span class="grow"></span>{{if .Err}}<span class="pill bad">error</span>{{else}}<span class="pill ok">valid</span>{{end}}</header>
-<div class="pad">{{if .Err}}<pre class="wrapp">{{.Err}}</pre>{{else}}<p class="meta">{{plural (len .Jobs) "job"}}: {{join .Jobs ", "}}</p>{{end}}</div></section>
+{{range .Files}}<section class="card"><header class="fh"><a href="{{path (printf "%s/blob/%s/%s" $.Repo.Path $.Ref .File)}}"><code>{{.File}}</code></a>{{with .Name}}<span class="meta">{{.}}</span>{{end}}<span class="grow"></span>{{if .Err}}<span class="pill bad">error</span>{{else}}<span class="pill{{if not .Warnings}} ok{{end}}">{{if .Warnings}}warnings{{else}}valid{{end}}</span>{{end}}</header>
+<div class="pad">{{if .Err}}<pre class="wrapp">{{.Err}}</pre>{{else}}<p class="meta">{{plural (len .Jobs) "job"}}: {{join .Jobs ", "}}</p>{{template "pipewarn" .Warnings}}{{end}}</div></section>
 {{else}}<p class="empty">No pipeline files here. Add a <code>.frg.yml</code>, or files in <code>.frg/pipelines/</code>.</p>{{end}}
 {{end}}

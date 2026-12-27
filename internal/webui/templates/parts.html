@@ -244,3 +244,4 @@
     <label><span class="meta">JPEG, PNG, GIF or WebP, up to 10 MB. The middle is cut out as a square, and details like the place of a photo are removed.</span>
     <input type="file" name="picture" accept="image/jpeg,image/png,image/gif,image/webp" aria-label="Picture" required></label>
     <div class="acts">{{if picture .Name}}<button class="btn" name="do" value="remove" formnovalidate>Remove</button>{{end}}<button class="btn primary" name="do" value="set">Save picture</button></div></form></div></section>{{end}}
+{{define "pipewarn"}}{{if .}}<div class="alert">{{pipewarn}}<ul>{{range .}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{end}}

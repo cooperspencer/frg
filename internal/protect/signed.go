@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,22 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-func checkPushSigned(rules []Rule, access string, u Update, loadKeyring func() (*sigverify.Keyring, error)) error {
+// Git runs a git command in the repository being changed, with stdin as input.
+type Git func(stdin []byte, args ...string) ([]byte, error)
+
+func hookGit(stdin []byte, args ...string) ([]byte, error) {
+	c := exec.Command("git", args...)
+	c.Stdin = bytes.NewReader(stdin)
+	return c.Output()
+}
+
+// signedBatch bounds how many commits are held in memory at once.
+const signedBatch = 1000
+
+// CheckSigned refuses a change that brings commits without a verified
+// signature to a branch that requires them. The pre-receive hook checks
+// pushes with it, and the server the branches it creates itself.
+func CheckSigned(rules []Rule, access string, u Update, git Git, loadKeyring func() (*sigverify.Keyring, error)) error {
 	branch, ok := strings.CutPrefix(u.Ref, "refs/heads/")
 	if !ok || u.New == ZeroSHA {
 		return nil
@@ -24,7 +40,7 @@ func checkPushSigned(rules []Rule, access string, u Update, loadKeyring func() (
 	if !ok || !r.RequireSigned || (access == PushAdmin && r.AdminBypass) {
 		return nil
 	}
-	shas, err := listNewCommits(u.Old, u.New)
+	shas, err := listNewCommits(git, rules, u.Old, u.New)
 	if err != nil {
 		return fmt.Errorf("%s is protected: could not inspect pushed commits: %v", branch, err)
 	}
@@ -35,7 +51,16 @@ func checkPushSigned(rules []Rule, access string, u Update, loadKeyring func() (
 	if err != nil {
 		return fmt.Errorf("%s is protected: could not load signing keys: %v", branch, err)
 	}
-	raws, err := readRawCommits(shas)
+	for batch := range slices.Chunk(shas, signedBatch) {
+		if err := checkCommits(git, branch, batch, kr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkCommits(git Git, branch string, shas []string, kr *sigverify.Keyring) error {
+	raws, err := readRawCommits(git, shas)
 	if err != nil {
 		return fmt.Errorf("%s is protected: could not read pushed commits: %v", branch, err)
 	}
@@ -62,14 +87,29 @@ func shortSHA(sha string) string {
 	return sha
 }
 
-func listNewCommits(oldSHA, newSHA string) ([]string, error) {
-	var args []string
+// listNewCommits lists the commits a change brings to a branch that requires
+// signatures. For a new branch those are the ones that are neither on the
+// default branch nor on another branch that requires signatures: being on any
+// other branch or tag says nothing about a commit, anyone may push those.
+func listNewCommits(git Git, rules []Rule, oldSHA, newSHA string) ([]string, error) {
+	revs := newSHA + "\n"
 	if oldSHA != ZeroSHA && oldSHA != "" {
-		args = []string{"rev-list", oldSHA + ".." + newSHA}
+		revs += "^" + oldSHA + "\n"
 	} else {
-		args = []string{"rev-list", newSHA, "--not", "--branches", "--tags"}
+		// %(HEAD) marks the default branch, which HEAD of a bare repository names
+		out, err := git(nil, "for-each-ref", "--format=%(HEAD)%(refname)", "refs/heads")
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range strings.Fields(string(out)) {
+			ref, isDefault := strings.CutPrefix(l, "*")
+			r, ok := Effective(rules, strings.TrimPrefix(ref, "refs/heads/"))
+			if isDefault || ok && r.RequireSigned {
+				revs += "^" + ref + "\n"
+			}
+		}
 	}
-	out, err := exec.Command("git", args...).Output()
+	out, err := git([]byte(revs), "rev-list", "--stdin")
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +122,12 @@ func listNewCommits(oldSHA, newSHA string) ([]string, error) {
 	return shas, nil
 }
 
-func readRawCommits(shas []string) (map[string][]byte, error) {
+func readRawCommits(git Git, shas []string) (map[string][]byte, error) {
 	var in bytes.Buffer
 	for _, s := range shas {
 		in.WriteString(s + "\n")
 	}
-	cmd := exec.Command("git", "cat-file", "--batch")
-	cmd.Stdin = &in
-	out, err := cmd.Output()
+	out, err := git(in.Bytes(), "cat-file", "--batch")
 	if err != nil {
 		return nil, err
 	}
