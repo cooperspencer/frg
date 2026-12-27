@@ -2,7 +2,9 @@ package web
 
 import (
 	"cmp"
+	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -1481,29 +1483,37 @@ func (s *Server) getJobLog(w http.ResponseWriter, r *http.Request, u *store.User
 		w.Write(b)
 		return nil
 	}
-	snap, ch, cancel := s.F.Logs.Subscribe(j.ID)
-	defer cancel()
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Write(snap)
-	fl, _ := w.(http.Flusher)
-	if fl != nil {
-		fl.Flush()
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
 	}
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	st, err := s.F.FollowLog(r.Context(), rp, j, forge.LogOptions{User: func(context.Context) (*store.User, error) {
+		pr, err := s.authenticate(r)
+		if err != nil || pr.user == nil {
+			return nil, err
+		}
+		return pr.user, pr.user.Grant.Require("ci", store.AccessRead)
+	}})
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	fl, _ := w.(http.Flusher)
+	buf := make([]byte, 32<<10)
 	for {
-		select {
-		case b := <-ch:
-			w.Write(b)
-			if fl != nil {
-				fl.Flush()
-			}
-		case <-tick.C:
-			cur, err := s.F.Store.JobByID(r.Context(), j.ID)
-			if err != nil || (store.IsTerminal(cur.Status) && len(ch) == 0) {
-				return nil
-			}
-		case <-r.Context().Done():
+		if fl != nil {
+			fl.Flush() // the first time only the headers
+		}
+		n, err := st.Read(buf)
+		if err == io.EOF || r.Context().Err() != nil {
+			return nil
+		}
+		if err != nil {
+			// Break the connection: a proper end would look like all of the log.
+			panic(http.ErrAbortHandler)
+		}
+		if _, err := w.Write(buf[:n]); err != nil {
 			return nil
 		}
 	}

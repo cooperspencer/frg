@@ -242,7 +242,11 @@ func TestAdvanceDeepDAG(t *testing.T) {
 		t.Fatal(err)
 	}
 	created, _ := st.Jobs(ctx, run.ID)
-	o := &Orchestrator{Store: st, Broker: NewBroker()}
+	logs, err := NewLogStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := &Orchestrator{Store: st, Logs: logs, Broker: NewBroker()}
 	if err := st.SetJobStatus(ctx, created[0].ID, store.StatusFailure); err != nil {
 		t.Fatal(err)
 	}

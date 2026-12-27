@@ -1,6 +1,7 @@
 package sshd
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -135,34 +136,41 @@ func (x *ciLogsCmd) Run(c *CLI) error {
 		if len(sel) > 1 {
 			fmt.Fprintf(c.Out, "\n===== %s =====\n", j.Name)
 		}
-		snap, ch, cancel := c.F.Logs.Subscribe(j.ID)
-		c.Out.Write(snap)
-		if note := c.F.LogNote(r, run); note != "" && len(snap) == 0 && j.StartedAt.Unix() > 0 {
+		n, err := c.writeLog(r, j, x.Follow)
+		if err != nil {
+			return err
+		}
+		if note := c.F.LogNote(r, run); note != "" && n == 0 && j.StartedAt.Unix() > 0 {
 			fmt.Fprintln(c.Err, note)
 		}
-		if !x.Follow {
-			cancel()
-			continue
-		}
-		tick := time.NewTicker(time.Second)
-	loop:
-		for {
-			select {
-			case b := <-ch:
-				c.Out.Write(b)
-			case <-tick.C:
-				cur, err := c.F.Store.JobByID(c.Ctx, j.ID)
-				if err != nil || (store.IsTerminal(cur.Status) && len(ch) == 0) {
-					break loop
-				}
-			case <-c.Ctx.Done():
-				break loop
-			}
-		}
-		tick.Stop()
-		cancel()
 	}
 	return nil
+}
+
+func (c *CLI) writeLog(r *store.Repo, j *store.Job, follow bool) (int64, error) {
+	if !follow {
+		b, err := c.F.Logs.Read(j.ID)
+		if err != nil {
+			return 0, err
+		}
+		n, err := c.Out.Write(b)
+		return int64(n), err
+	}
+	opt := forge.LogOptions{User: func(ctx context.Context) (*store.User, error) {
+		if c.User == nil || c.Local {
+			return c.User, nil
+		}
+		return c.F.SessionUser(ctx, c.User.ID, c.PubKey, (*store.SSHKey).AllowsCLI)
+	}}
+	if c.Local {
+		opt.Poll = time.Second
+	}
+	st, err := c.F.FollowLog(c.Ctx, r, j, opt)
+	if err != nil {
+		return 0, err
+	}
+	defer st.Close()
+	return io.Copy(c.Out, st)
 }
 
 type ciTriggerCmd struct {
