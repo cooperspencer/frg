@@ -116,6 +116,7 @@ func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, c
 		return err
 	}
 	e.Msg("runner changed")
+	f.CI.Runners.Changed(id) // it may take other jobs now, or none
 	return nil
 }
 

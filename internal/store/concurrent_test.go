@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -313,4 +314,45 @@ func BenchmarkReads(b *testing.B) {
 			})
 		}
 	}
+}
+
+func TestIdleRunnerWrites(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, _ := tempStore(t)
+		ctx := t.Context()
+		tok, err := s.CreateRunner(ctx, "worker", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var first time.Time
+		before, err := s.Changes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 51 {
+			r, err := s.RunnerByToken(ctx, tok)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.RunnerSeen(ctx, r.ID, "1", []string{"arm"})
+			r, err = s.RunnerByToken(ctx, tok)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				first = r.LastSeen
+			}
+			if !r.Online() || r.LastSeen.Sub(first) != time.Duration(i/30)*30*time.Second {
+				t.Fatalf("after %d seconds last seen at %v (online=%v)", i, r.LastSeen, r.Online())
+			}
+			time.Sleep(time.Second)
+		}
+		after, err := s.Changes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := after - before; n != 2 {
+			t.Fatalf("51 seconds of idle RunnerSeen changed %d rows, want 2", n)
+		}
+	})
 }

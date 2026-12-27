@@ -68,7 +68,11 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	if req.Protocol != ci.RunnerProtocol {
 		return errors.New("incompatible runner protocol; upgrade server and runner together")
 	}
-	s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
+	// An idle runner polls every 25s: write last_seen at most every
+	// store.RunnerSeenEvery unless its reported version or labels changed.
+	if time.Since(rn.LastSeen) >= store.RunnerSeenEvery || rn.Version != req.Version || (req.Labels != nil && !slices.Equal(rn.Reported, req.Labels)) {
+		s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
+	}
 	// A disabled runner waits like an idle one: the store gives it no jobs, and
 	// answering at once would make it ask again without a pause.
 	var deadline <-chan time.Time
@@ -77,13 +81,20 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 		defer t.Stop()
 		deadline = t.C
 	}
-	sub, unsub := s.F.Broker.Subscribe()
-	defer unsub()
-	poll := time.NewTicker(3 * time.Second)
-	defer poll.Stop()
 	for {
+		var wake <-chan struct{}
+		stop := func() {}
+		if deadline != nil {
+			// Register before checking the queue so a job queued in between wakes it.
+			var err error
+			wake, stop, err = s.F.WaitForJob(r.Context(), rn.ID, req.Labels)
+			if err != nil {
+				return err
+			}
+		}
 		j, err := s.F.ClaimJob(r.Context(), rn.ID, req.Labels)
 		if err == nil {
+			stop()
 			p, err := s.payload(r.Context(), j, req.Features)
 			if err == nil {
 				if missing := p.Spec.Missing(req.Features); len(missing) > 0 {
@@ -112,23 +123,26 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			return nil
 		}
 		if !errors.Is(err, store.ErrNotFound) {
+			stop()
 			return err
 		}
 		if deadline == nil {
+			stop()
 			s.countEmptyClaim()
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
 		select {
 		case <-deadline:
+			stop()
 			s.countEmptyClaim()
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		case <-r.Context().Done():
+			stop()
 			return nil
-		case <-sub: // something changed (new run, job finished) — try again
-		case <-poll.C:
-			s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, nil)
+		case <-wake: // a job it may take was queued, or its settings changed
+			stop()
 		}
 	}
 }

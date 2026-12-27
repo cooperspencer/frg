@@ -216,3 +216,42 @@ func TestProtectedRunner(t *testing.T) {
 		t.Error("a runner is left behind")
 	}
 }
+
+// TestWaitForJobFiltering verifies that waiting runners are only woken for
+// queued jobs matching their labels, repository scope, and protected scope.
+func TestWaitForJobFiltering(t *testing.T) {
+	e := newRunnerEnv(t)
+	rn := e.runner("worker", RunnerAccess{Repos: []string{e.app.FullName()}, Protected: true}, "arm")
+	wake, stop, err := e.f.WaitForJob(e.ctx, rn.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	for _, c := range []struct {
+		name      string
+		repo      *store.Repo
+		run       store.Run
+		label     string
+		wantWoken bool
+	}{
+		{"unprotected", e.app, store.Run{Protected: false}, "arm", false},
+		{"pr on protected", e.app, store.Run{Protected: true, PRNumber: 1, Ref: "refs/pull/1/head"}, "arm", false},
+		{"wrong repo", e.other, store.Run{Protected: true}, "arm", false},
+		{"wrong label", e.app, store.Run{Protected: true}, "amd", false},
+		{"matching", e.app, store.Run{Protected: true}, "arm", true},
+	} {
+		run := e.queue(c.repo, c.run, c.label)
+		e.must(e.f.CI.Advance(e.ctx, run.ID))
+		select {
+		case <-wake:
+			if !c.wantWoken {
+				t.Errorf("%s: runner woken unexpectedly", c.name)
+			}
+		default:
+			if c.wantWoken {
+				t.Errorf("%s: matching runner stayed asleep", c.name)
+			}
+		}
+	}
+}
