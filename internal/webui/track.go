@@ -279,12 +279,14 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	reps, _ := u.F.RunReports(ctx, p.Me, p.Repo.Repo, run)
 	p.Title = fmt.Sprintf("%s #%d · %s", run.Pipeline, run.Number, p.Title)
 	data := struct {
 		page
 		Run       *store.Run
 		Jobs      []*store.Job
 		Job       *store.Job
+		JobReport *forge.JobReport
 		Log       template.HTML
 		LogNote   string
 		Cut       bool
@@ -292,6 +294,14 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		ArtNote   string
 		Live      bool
 	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
+	if data.Job != nil {
+		for _, rep := range reps {
+			if rep.JobID == data.Job.ID {
+				data.JobReport = rep
+				break
+			}
+		}
+	}
 	if len(arts) == 0 {
 		data.ArtNote = u.F.ArtifactNote(p.Repo.Repo, run, jobs)
 	}

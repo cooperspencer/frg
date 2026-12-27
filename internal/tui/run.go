@@ -27,6 +27,7 @@ type RunPage struct {
 	all  []*store.Job // for the stage graph
 	// waiting: what queued jobs wait for, by ID
 	waiting map[int64]string
+	reports map[int64]*forge.JobReport
 	log     viewport.Model
 
 	jobID    int64
@@ -96,6 +97,12 @@ func (p *RunPage) loadJobs() {
 	}
 	jobs, _ := f.Store.JobHistory(c, p.run.ID)
 	p.all, p.waiting = nil, f.WaitingFor(c, p.repo, p.run, jobs)
+	p.reports = map[int64]*forge.JobReport{}
+	if reps, err := f.RunReports(c, p.ctx.User, p.repo, p.run); err == nil {
+		for _, rep := range reps {
+			p.reports[rep.JobID] = rep
+		}
+	}
 	var rows []Row
 	for _, j := range jobs {
 		if !j.Archived {
@@ -248,6 +255,26 @@ func (p *RunPage) renderLog() {
 	}
 	if p.logCut {
 		raw = p.ctx.St.Faint.Render("Only the end of this log is shown. `ci logs` prints all of it.") + "\n\n" + raw
+	}
+	if j := p.selectedJob(); j != nil {
+		if rep := p.reports[j.ID]; rep != nil {
+			var rb strings.Builder
+			rb.WriteString(p.ctx.St.Bold.Render("Report: ") + SanitizeLine(rep.Summary()) + "\n")
+			for _, f := range rep.Failures {
+				line := "  ✗ " + f.Title()
+				if f.Message != "" {
+					line += ": " + f.Message
+				}
+				rb.WriteString(p.ctx.St.StatusFail.Render(SanitizeLine(line)) + "\n")
+			}
+			if more := rep.Failed - len(rep.Failures); more > 0 {
+				rb.WriteString(p.ctx.St.Faint.Render(fmt.Sprintf("  … and %d more failed test(s)", more)) + "\n")
+			}
+			for _, prob := range rep.Problems {
+				rb.WriteString(p.ctx.St.Faint.Render("  note: "+SanitizeLine(prob)) + "\n")
+			}
+			raw = rb.String() + "\n" + raw
+		}
 	}
 	raw = p.warnings + raw
 	p.log.SetContent(renderTerminal(raw, p.log.Width(), p.ctx.St))
