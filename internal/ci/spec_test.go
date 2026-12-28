@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -385,6 +386,10 @@ func TestAutoRetry(t *testing.T) {
 	if pkg.AutoRetry(store.StatusError, true, 0) {
 		t.Error("package job must never auto-requeue")
 	}
+	man := JobSpec{When: "manual"}
+	if man.AutoRetry(store.StatusError, true, 0) || man.AutoRetry(store.StatusFailure, false, 0) {
+		t.Error("manual job must never auto-retry or auto-requeue")
+	}
 	two := JobSpec{Retry: &Retry{Max: 2}}
 	if !two.AutoRetry(store.StatusFailure, false, 0) || !two.AutoRetry(store.StatusError, true, 1) || two.AutoRetry(store.StatusFailure, false, 2) {
 		t.Error("retry: 2 budget mismatch")
@@ -395,5 +400,52 @@ func TestAutoRetry(t *testing.T) {
 	onlyLost := JobSpec{Retry: &Retry{Max: 2, When: StringList{RetryRunnerLost}}}
 	if onlyLost.AutoRetry(store.StatusFailure, false, 0) || !onlyLost.AutoRetry(store.StatusError, true, 1) {
 		t.Error("when: runner_lost mismatch")
+	}
+}
+
+func TestManualDelayValidation(t *testing.T) {
+	for _, bad := range []string{
+		"when: someday",
+		"when: manual, retry: 1",
+		"when: manual, retry: {max: 1, when: runner_lost}",
+		"when: manual, delay: 5s",
+		"delay: 0",
+		"delay: 0s",
+		"delay: -5s",
+		"delay: 500ms",
+		"delay: 168h1s",
+		"delay: 169h",
+		"delay: soon",
+	} {
+		if _, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], " + bad + "}}")); err == nil {
+			t.Errorf("accepted invalid %q", bad)
+		}
+	}
+	for _, good := range []string{
+		"when: manual",
+		"when: manual, retry: 0",
+		"when: manual, if: ref == 'refs/heads/main'",
+		"delay: 1s",
+		"delay: 5m",
+		"delay: 168h",
+		"delay: 10s, retry: 1",
+		"delay: 10s, if: always",
+	} {
+		p, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], " + good + "}}"))
+		if err != nil {
+			t.Errorf("rejected valid %q: %v", good, err)
+			continue
+		}
+		if len(p.Warnings) != 0 {
+			t.Errorf("unexpected warnings for %q: %v", good, p.Warnings)
+		}
+	}
+	p, err := Parse([]byte("jobs:\n  m: {image: a, steps: [ok], when: manual}\n  d: {image: a, steps: [ok], delay: 5m, needs: [m]}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := p.Expand("ci")
+	if len(specs) != 2 || specs[0].When != "manual" || specs[0].Delay != 0 || specs[1].When != "" || specs[1].Delay != 5*time.Minute {
+		t.Fatalf("expanded specs: %+v", specs)
 	}
 }

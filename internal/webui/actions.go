@@ -463,6 +463,16 @@ func (u *UI) runAction(w http.ResponseWriter, r *http.Request) error {
 		err = u.F.ApproveRun(ctx, me, p.Repo.Repo, run)
 	case "rerun":
 		err = u.F.RerunRun(ctx, me, p.Repo.Repo, run, false)
+	case "start":
+		id, e := strconv.ParseInt(r.PostFormValue("job"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		j, e := u.F.StartJob(ctx, me, p.Repo.Repo, run, id)
+		if e != nil {
+			return e
+		}
+		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, j.ID))
 	case "retry":
 		id, e := strconv.ParseInt(r.PostFormValue("job"), 10, 64)
 		if e != nil {

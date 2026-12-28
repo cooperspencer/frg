@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
@@ -244,6 +245,14 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 	var runners []*store.Runner
 	why, checked := "", false
 	for _, j := range jobs {
+		if j.Status == store.StatusManual {
+			out[j.ID] = "Waiting for a writer to start this job."
+			continue
+		}
+		if j.Status == store.StatusDelayed {
+			out[j.ID] = "Waiting until " + j.DueAt.UTC().Format(time.RFC3339) + "."
+			continue
+		}
 		if j.Status != store.StatusQueued {
 			continue
 		}

@@ -68,6 +68,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | WebhookDeliveries | GET .../hooks/{id}/deliveries | admin | yes | yes | yes |
 | WebhookDelivery | GET .../hooks/{id}/deliveries/{delivery} | admin | yes | yes | yes |
 | RedeliverWebhook | POST .../hooks/{id}/deliveries/{delivery}/redeliver | admin | yes | yes | yes |
+| StartJob | POST .../runs/{n}/jobs/{id}/start | ci:write | yes | yes | yes |
 | RetryJob | POST .../runs/{n}/jobs/{id}/retry | ci:write | yes | yes | yes |
 
 ## Code search
@@ -217,6 +218,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)
     POST   .../runs/{n}/cancel
     POST   .../runs/{n}/rerun?failed=true
+    POST   .../runs/{n}/jobs/{id}/start         start one waiting manual (or delayed) job
     POST   .../runs/{n}/jobs/{id}/retry         retry one current finished job (and its skipped dependents)
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
     GET    .../runs/{n}/reports                 bounded test and coverage report summaries for the run
@@ -245,7 +247,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 repos: ["owner/name"], ["*"] for all, [] for no list;
                                                 config_repos (ci.runner_repos) applies as well.
                                                 protected: only jobs on protected branches and tags
-    A queued job of GET .../runs/{n} has "waiting": what it waits for, for example that no runner has its labels.
+    A queued, manual or delayed job of GET .../runs/{n} has "waiting": what it waits for (for example that no runner has its labels, a writer to start it, or its due_at time).
 
 ## Packages
 Container images are served by the OCI distribution API at /v2/ (docker

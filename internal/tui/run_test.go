@@ -152,3 +152,54 @@ func BenchmarkRunPageLog(b *testing.B) {
 		p.renderLog()
 	}
 }
+
+func TestRunPageStartManualJob(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	ctx := context.Background()
+	owner, _ := f.Store.CreateUser(ctx, "owner", false, false)
+	u, _ := f.Store.CreateUser(ctx, "writer", false, false)
+	r, err := f.CreateRepo(ctx, owner, "owner", "app", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetCollaborator(ctx, r.ID, u.ID, "write"); err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "ci"}, 0, []store.NewJob{
+		{Key: "deploy", Name: "deploy", Spec: `{"when":"manual"}`, Blocked: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CI.Advance(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	st := stylesFor(colorprofile.TrueColor)
+	t.Cleanup(st.Close)
+	p := NewRunPage(&Ctx{F: f, User: u, St: st, Ctx: ctx}, r, run)
+	t.Cleanup(p.Close)
+	p.SetSize(140, 20)
+	p.Init()
+	if v := ansi.Strip(p.View()); !strings.Contains(v, "manual") || !strings.Contains(v, "Waiting for a writer") {
+		t.Fatalf("manual view:\n%s", v)
+	}
+	_, cmd := p.Update(tea.KeyPressMsg{Code: 'm', Text: "m"})
+	if cmd == nil {
+		t.Fatal("m key returned nil cmd")
+	}
+	cmd()
+	jobs, err := f.Store.Jobs(ctx, run.ID)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != store.StatusQueued || jobs[0].ManualBy != "writer" {
+		t.Fatalf("after pressing m: %+v %v", jobs, err)
+	}
+	p.reload()
+	if v := ansi.Strip(p.View()); !strings.Contains(v, "started by writer") {
+		t.Fatalf("started view missing starter:\n%s", v)
+	}
+}

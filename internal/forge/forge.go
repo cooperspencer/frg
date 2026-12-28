@@ -1396,6 +1396,27 @@ func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, 
 	return nj, nil
 }
 
+// StartJob releases a waiting manual or delayed job of run, recording actor as
+// the starter. Only repository writers may start jobs, and runs waiting for
+// fork approval cannot be bypassed.
+func (f *Forge) StartJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
+	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return nil, ErrForbidden
+	}
+	if run.RepoID != r.ID {
+		return nil, store.ErrNotFound
+	}
+	if run.Status == store.StatusApproval {
+		return nil, fmt.Errorf("run #%d is waiting for approval", run.Number)
+	}
+	j, err := f.CI.StartManual(ctx, run.ID, id, actor.Name)
+	if err != nil {
+		return nil, err
+	}
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s started job %s (#%d) of pipeline %s #%d", actor.Name, j.Name, j.ID, run.Pipeline, run.Number))
+	return j, nil
+}
+
 // JobToken returns a credential bound to a specific job execution attempt
 // that lets a runner clone the job's repository over HTTP while that attempt
 // is running.

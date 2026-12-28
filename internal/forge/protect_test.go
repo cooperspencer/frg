@@ -312,3 +312,109 @@ func TestMergeResultStaleBaseBlocksMerge(t *testing.T) {
 		t.Fatalf("merge should be blocked by outdated merge-result check, got: %v", err)
 	}
 }
+
+func TestManualDelayRequiredChecks(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	ctx := context.Background()
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	admin, _ := f.Store.CreateUser(ctx, "admin", true, false)
+	writer, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	r, err := f.CreateRepo(ctx, admin, "admin", "checks", "", false)
+	must(err)
+	must(f.Store.SetCollaborator(ctx, r.ID, writer.ID, "write"))
+	_, err = f.Store.CreateRunner(ctx, "box", nil)
+	must(err)
+	rn, err := f.Store.RunnerByName(ctx, "box")
+	must(err)
+
+	g := f.Git(r)
+	sig := gitx.Signature{Name: "admin", Email: "admin@forge"}
+	baseSHA, err := g.WriteFiles(ctx, "main", map[string][]byte{"a.txt": []byte("v1\n")}, "init", sig, "")
+	must(err)
+	must(g.UpdateRef(ctx, "refs/heads/feat", baseSHA, gitx.ZeroSHA))
+	headSHA, err := g.WriteFiles(ctx, "feat", map[string][]byte{"a.txt": []byte("v2\n")}, "change", sig, baseSHA)
+	must(err)
+
+	pr, err := f.OpenPR(ctx, writer, r, "main", r, "feat", "feature", "")
+	must(err)
+
+	// Require all checks ("*") first, then also test a named check ("ci").
+	must(f.SetProtection(ctx, admin, r, protect.Rule{
+		Pattern: "main",
+		Push:    protect.PushNone,
+		Checks:  []string{"*"},
+	}))
+
+	run, err := f.Store.CreateRun(ctx, &store.Run{
+		RepoID: r.ID, Pipeline: "ci", Trigger: "pull_request",
+		Ref: "refs/pull/1/head", SHA: headSHA, PRNumber: pr.Number,
+	}, writer.ID, []store.NewJob{
+		{Key: "gate", Name: "gate", Spec: `{"when":"manual"}`, Blocked: true},
+		{Key: "wait", Name: "wait", Needs: []string{"gate"}, Spec: `{"delay":5000000000}`, Blocked: true},
+	})
+	must(err)
+	must(f.CI.Advance(ctx, run.ID))
+
+	checkBlockers := func(wantSubstr string) {
+		t.Helper()
+		st, err := f.PRStatus(ctx, r, pr)
+		must(err)
+		bs := f.MergeBlockers(ctx, writer, r, pr, st)
+		if wantSubstr == "" {
+			if len(bs) != 0 || !st.ChecksDone || !st.ChecksOK {
+				t.Fatalf("expected checks to pass cleanly: blockers=%v done=%v ok=%v", bs, st.ChecksDone, st.ChecksOK)
+			}
+			return
+		}
+		if st.ChecksDone || st.ChecksOK {
+			t.Fatalf("expected checks still waiting: done=%v ok=%v", st.ChecksDone, st.ChecksOK)
+		}
+		if len(bs) == 0 || !strings.Contains(strings.Join(bs, "; "), wantSubstr) {
+			t.Fatalf("blockers = %v, want substring %q", bs, wantSubstr)
+		}
+	}
+
+	// While manual job is waiting: run is pending, required checks ("*") block merge.
+	checkBlockers("required checks are still running")
+
+	// Also verify named required check blocks while waiting.
+	must(f.SetProtection(ctx, admin, r, protect.Rule{
+		Pattern: "main",
+		Push:    protect.PushNone,
+		Checks:  []string{"ci"},
+	}))
+	checkBlockers(`required check "ci" is pending`)
+
+	// Start and complete manual job -> delayed job now waits -> run is running -> still blocks merge!
+	jobs, err := f.Store.Jobs(ctx, run.ID)
+	must(err)
+	_, err = f.StartJob(ctx, writer, r, run, jobs[0].ID)
+	must(err)
+	j0, err := f.CI.Assign(ctx, rn.ID, jobs[0].ID)
+	must(err)
+	must(f.CI.JobFinished(ctx, j0, store.StatusSuccess, 0))
+	checkBlockers(`required check "ci" is running`)
+
+	// Start delayed job early and finish it -> run succeeds -> merge blockers clear!
+	_, err = f.StartJob(ctx, writer, r, run, jobs[1].ID)
+	must(err)
+	j1, err := f.CI.Assign(ctx, rn.ID, jobs[1].ID)
+	must(err)
+	must(f.CI.JobFinished(ctx, j1, store.StatusSuccess, 0))
+	checkBlockers("")
+}

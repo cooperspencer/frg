@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
@@ -558,5 +559,229 @@ jobs:
 		if _, err := os.Stat(restored.ArtifactPath(&a)); err != nil {
 			t.Errorf("restored artifact %d (job %d) missing: %v", a.ID, a.JobID, err)
 		}
+	}
+}
+
+func TestManualAndDelayedJobsE2E(t *testing.T) {
+	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}} })
+	ctx := t.Context()
+	defer e.startRunner(t, "shell")()
+
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	loopDone := make(chan struct{})
+	go func() { e.f.CI.Loop(loopCtx); close(loopDone) }()
+	t.Cleanup(func() { stopLoop(); <-loopDone })
+
+	r, work, url := pushRepo(t, e)
+	reader, _ := e.f.Store.CreateUser(ctx, "reader", false, false)
+	readerTok, _ := e.f.Store.CreateAccessToken(ctx, reader.ID, "r")
+	if err := e.f.Store.SetCollaborator(ctx, r.ID, reader.ID, "read"); err != nil {
+		t.Fatal(err)
+	}
+	readerAPI := &env{t: t, f: e.f, srv: e.srv, token: readerTok}
+
+	pushFiles(t, work, url, "x", map[string]string{".frg.yml": `name: deploy-flow
+on:
+  push:
+    branches: [x]
+jobs:
+  build:
+    image: alpine:3
+    steps: ["echo built"]
+  deploy:
+    image: alpine:3
+    needs: [build]
+    when: manual
+    steps: ["echo deployed"]
+  cooldown:
+    image: alpine:3
+    needs: [deploy]
+    delay: 1s
+    steps: ["echo cooled"]
+  verify:
+    image: alpine:3
+    needs: [cooldown]
+    steps: ["echo verified"]
+`})
+
+	run := lastRun(t, e, r, "refs/heads/x")
+	// Wait until build finishes and deploy enters manual state.
+	var jobs []*store.Job
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		var err error
+		jobs, err = e.f.Store.Jobs(ctx, run.ID)
+		if err == nil && len(jobs) == 4 && jobs[0].Status == store.StatusSuccess && jobs[1].Status == store.StatusManual {
+			break
+		}
+	}
+	if len(jobs) != 4 || jobs[0].Status != store.StatusSuccess || jobs[1].Status != store.StatusManual || jobs[2].Status != store.StatusBlocked || jobs[3].Status != store.StatusBlocked {
+		t.Fatalf("unexpected jobs while waiting: %+v", jobs)
+	}
+	curRun, _ := e.f.Store.RunByID(ctx, run.ID)
+	if curRun.Status != store.StatusRunning {
+		t.Fatalf("run status while manual job waits = %q, want running", curRun.Status)
+	}
+
+	// API GET run reports manual status and waiting message.
+	var apiRun struct {
+		Status string `json:"status"`
+		Jobs   []struct {
+			ID       int64      `json:"id"`
+			Key      string     `json:"key"`
+			Status   string     `json:"status"`
+			ManualBy string     `json:"manual_by"`
+			DueAt    *time.Time `json:"due_at"`
+			Waiting  string     `json:"waiting"`
+		} `json:"jobs"`
+	}
+	if c := e.api("GET", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d", run.Number), nil, &apiRun); c != 200 {
+		t.Fatalf("GET run: %d", c)
+	}
+	if apiRun.Status != store.StatusRunning || len(apiRun.Jobs) != 4 || apiRun.Jobs[1].Status != store.StatusManual || !strings.Contains(apiRun.Jobs[1].Waiting, "Waiting for a writer") {
+		t.Fatalf("api run while manual waits: %+v", apiRun)
+	}
+
+	// Read-only user cannot start manual job via API, Web UI, or SSH CLI.
+	startPath := fmt.Sprintf("/api/v1/repos/admin/app/runs/%d/jobs/%d/start", run.Number, jobs[1].ID)
+	if c := readerAPI.api("POST", startPath, nil, nil); c != 403 {
+		t.Errorf("reader API start: %d, want 403", c)
+	}
+	webReader := e.signIn(t, reader)
+	if c, _, _ := webReader.post(fmt.Sprintf("/admin/app/runs/%d/start", run.Number), "job", fmt.Sprint(jobs[1].ID)); c != 403 {
+		t.Errorf("reader web start: %d, want 403", c)
+	}
+	cliRun := func(u *store.User, args ...string) (string, int) {
+		var out bytes.Buffer
+		c := &sshd.CLI{F: e.f, User: u, In: strings.NewReader(""), Out: &out, Err: &out, Ctx: ctx}
+		code := c.Run(args)
+		return out.String(), code
+	}
+	if out, code := cliRun(reader, "ci", "start", "admin/app", fmt.Sprint(run.Number), "deploy"); code == 0 {
+		t.Errorf("reader SSH CLI start succeeded: %s", out)
+	}
+
+	// Web UI shows manual status and Start job button for writer, not for reader.
+	webAdmin := e.signIn(t, e.admin)
+	code, adminBody, _ := webAdmin.get(fmt.Sprintf("/admin/app/runs/%d?job=%d", run.Number, jobs[1].ID))
+	if code != 200 {
+		t.Fatalf("web run page: %d", code)
+	}
+	has(t, "web manual run page (writer)", adminBody, "manual", "Waiting for a writer to start this job.", "Start job")
+	_, readerBody, _ := webReader.get(fmt.Sprintf("/admin/app/runs/%d?job=%d", run.Number, jobs[1].ID))
+	if strings.Contains(readerBody, "Start job") {
+		t.Error("read-only user saw Start job button")
+	}
+
+	// SSH CLI ci view shows manual waiting reason.
+	viewOut, viewCode := cliRun(e.admin, "ci", "view", "admin/app", fmt.Sprint(run.Number))
+	if viewCode != 0 {
+		t.Fatalf("ci view exit %d: %s", viewCode, viewOut)
+	}
+	has(t, "ci view waiting", viewOut, "manual", "Waiting for a writer to start this job.")
+
+	// TUI displays manual waiting status.
+	tc := &tui.Ctx{F: e.f, User: e.admin, St: tui.NewStyles(colorprofile.Ascii, true), Ctx: ctx}
+	app := tui.New(tc, tui.NewRunPage(tc, r, curRun))
+	t.Cleanup(app.Close)
+	app.Update(tea.WindowSizeMsg{Width: 200, Height: 35})
+	app.Init()
+	has(t, "TUI manual job", app.View().Content, "manual", "start job")
+
+	// Start manual job via REST API; verify 202 + manual_by recorded, then delayed job fires via timer and unblocks verify.
+	var startedDTO struct {
+		Status   string `json:"status"`
+		ManualBy string `json:"manual_by"`
+	}
+	if c := e.api("POST", startPath, nil, &startedDTO); c != 202 {
+		t.Fatalf("API start: %d", c)
+	}
+	if startedDTO.ManualBy != "admin" {
+		t.Fatalf("started DTO: %+v", startedDTO)
+	}
+
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+
+	// Verify API, Web UI, SSH CLI, and audit events all record who started the job and due_at on delayed job.
+	if c := e.api("GET", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d", run.Number), nil, &apiRun); c != 200 {
+		t.Fatalf("GET finished run: %d", c)
+	}
+	if apiRun.Jobs[1].ManualBy != "admin" || apiRun.Jobs[2].DueAt == nil || apiRun.Jobs[3].Status != store.StatusSuccess {
+		t.Fatalf("finished API jobs: %+v", apiRun.Jobs)
+	}
+	_, doneBody, _ := webAdmin.get(fmt.Sprintf("/admin/app/runs/%d?job=%d", run.Number, jobs[1].ID))
+	has(t, "web started by", doneBody, "started by admin")
+	viewDone, viewDoneCode := cliRun(e.admin, "ci", "view", "admin/app", fmt.Sprint(run.Number))
+	if viewDoneCode != 0 {
+		t.Fatalf("ci view finished exit %d: %s", viewDoneCode, viewDone)
+	}
+	has(t, "ci view started by", viewDone, "started by admin")
+
+	// Rerun: start manual job via SSH CLI `ci start` by key name, then let delayed job run to completion.
+	if err := e.f.RerunRun(ctx, e.admin, r, curRun, false); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		js, _ := e.f.Store.Jobs(ctx, run.ID)
+		if len(js) == 4 && js[1].Status == store.StatusManual {
+			break
+		}
+	}
+	startOut, startCode := cliRun(e.admin, "ci", "start", "admin/app", fmt.Sprint(run.Number), "deploy")
+	if startCode != 0 {
+		t.Fatalf("ci start exit %d: %s", startCode, startOut)
+	}
+	has(t, "ci start output", startOut, "deploy", "queued")
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+
+	// Rerun again: start manual job via Web UI form.
+	if err := e.f.RerunRun(ctx, e.admin, r, curRun, false); err != nil {
+		t.Fatal(err)
+	}
+	var jsWeb []*store.Job
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		jsWeb, _ = e.f.Store.Jobs(ctx, run.ID)
+		if len(jsWeb) == 4 && jsWeb[1].Status == store.StatusManual {
+			break
+		}
+	}
+	if c, _, at := webAdmin.post(fmt.Sprintf("/admin/app/runs/%d/start", run.Number), "job", fmt.Sprint(jsWeb[1].ID)); c != 200 || !strings.Contains(at, "?job=") {
+		t.Fatalf("web start: %d at %s", c, at)
+	}
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+
+	// Fork PR with manual job cannot bypass approval.
+	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)
+	bobTok, _ := e.f.Store.CreateAccessToken(ctx, bob.ID, "b")
+	fork, err := e.f.Fork(ctx, bob, r, "bob")
+	if err != nil {
+		t.Fatal(err)
+	}
+	git(t, work, "checkout", "-q", "-b", "fork-pr")
+	os.WriteFile(filepath.Join(work, ".frg.yml"), []byte("name: pr-gate\non: {pull_request: {}}\njobs: {gate: {image: alpine:3, when: manual, steps: ['echo ok']}}\n"), 0o644)
+	git(t, work, "add", ".")
+	git(t, work, "commit", "-q", "-m", "fork pr")
+	e.pushAs(t, work, "bob", bobTok, "bob/app", "fork-pr")
+	if _, err := e.f.OpenPR(ctx, bob, r, "x", fork, "fork-pr", "fork pr", ""); err != nil {
+		t.Fatal(err)
+	}
+	held := e.waitRun("admin/app", run.Number+1, store.StatusApproval)
+	// Cannot start manual job before approving the fork PR run.
+	if c := e.api("POST", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d/jobs/%d/start", run.Number+1, held.Jobs[0].ID), nil, nil); c < 400 {
+		t.Fatalf("started manual job on unapproved fork PR: %d", c)
+	}
+	// Approve PR run -> enters manual -> start -> completes without secrets (fork: true).
+	if c := e.api("POST", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d/approve", run.Number+1), nil, nil); c != 202 {
+		t.Fatalf("approve fork PR: %d", c)
+	}
+	if j, err := e.f.Store.JobByID(ctx, held.Jobs[0].ID); err != nil || j.Status != store.StatusManual {
+		t.Fatalf("after approve: %+v %v", j, err)
+	}
+	if c := e.api("POST", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d/jobs/%d/start", run.Number+1, held.Jobs[0].ID), nil, nil); c != 202 {
+		t.Fatalf("start approved fork manual job: %d", c)
+	}
+	e.waitRun("admin/app", run.Number+1, store.StatusSuccess)
+	jFork, _ := e.f.Store.JobByID(ctx, held.Jobs[0].ID)
+	if !strings.Contains(jFork.Spec, `"fork":true`) || jFork.ManualBy != "admin" {
+		t.Fatalf("fork manual job lost fork flag or starter: %+v", jFork)
 	}
 }
