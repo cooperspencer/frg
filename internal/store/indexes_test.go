@@ -152,6 +152,14 @@ func TestNoTableScans(t *testing.T) {
 		"signing in by key":   func() { s.UserAndKeyByFingerprint(ctx, "x") },
 		"tokens":              func() { s.AccessTokens(ctx, 1) },
 		"signing in by token": func() { s.UserByToken(ctx, "x") },
+		"oci referrers":       func() { s.Referrers(ctx, 1, "sha256:0", "") },
+		"oci referrers type":  func() { s.Referrers(ctx, 1, "sha256:0", "application/vnd.example") },
+		"pkg referrers":       func() { s.PackageReferrers(ctx, 1) },
+		"owner pkg settings":  func() { s.OwnerPackageSettings(ctx, 1) },
+		"total pkg bytes":     func() { s.TotalPackageBytes(ctx) },
+		"owner pkg bytes":     func() { s.OwnerPackageBytes(ctx, 1) },
+		"owner has blob":      func() { s.OwnerHasBlob(ctx, 1, "sha256:0") },
+		"owner blob refcount": func() { s.OwnerBlobRefCount(ctx, 1, "sha256:0") },
 	}
 	// a repository to have an event in, or that stops half way
 	if _, err := s.db.Exec(`INSERT INTO users(id,name,created_at) VALUES (1,'u',0); INSERT INTO repos(id,owner_id,name,created_at,updated_at) VALUES (1,1,'r',0,0)`); err != nil {

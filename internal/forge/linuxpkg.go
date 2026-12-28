@@ -214,11 +214,24 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-
-	unlock := f.LockPackages()
-	defer unlock()
-	digest, size, err := f.StoreBlob(ctx, tmp, "")
+	digest, size, err := f.HashFile(tmp, "")
 	if err != nil {
+		os.Remove(tmp)
+		return nil, nil, err
+	}
+
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	var replacedDigest string
+	var replacedSize int64
+	if old, err := f.Store.LinuxFileDeb(ctx, owner.ID, dist, comp, meta.Package, meta.Filename()); err == nil {
+		if !replace {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: %s/%s %s (%s/%s/%s); delete it first", store.ErrExists, owner.Name, meta.Package, meta.Version, dist, comp, meta.Architecture)
+		}
+		replacedDigest, replacedSize = old.Digest, old.Size
+	}
+	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
 	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgDebian, meta.Package)
@@ -277,11 +290,24 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-
-	unlock := f.LockPackages()
-	defer unlock()
-	digest, size, err := f.StoreBlob(ctx, tmp, "")
+	digest, size, err := f.HashFile(tmp, "")
 	if err != nil {
+		os.Remove(tmp)
+		return nil, nil, err
+	}
+
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	var replacedDigest string
+	var replacedSize int64
+	if old, err := f.Store.LinuxFileRPM(ctx, owner.ID, group, meta.Arch, meta.Filename()); err == nil {
+		if !replace {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: %s/%s %s (%s); delete it first", store.ErrExists, owner.Name, meta.Name, meta.FullVersion(), meta.Arch)
+		}
+		replacedDigest, replacedSize = old.Digest, old.Size
+	}
+	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
 	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgRPM, meta.Name)
@@ -343,11 +369,24 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-
-	unlock := f.LockPackages()
-	defer unlock()
-	digest, size, err := f.StoreBlob(ctx, tmp, "")
+	digest, size, err := f.HashFile(tmp, "")
 	if err != nil {
+		os.Remove(tmp)
+		return nil, nil, err
+	}
+
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	var replacedDigest string
+	var replacedSize int64
+	if old, err := f.Store.LinuxFileAlpine(ctx, owner.ID, branch, repo, meta.Arch, meta.Filename()); err == nil {
+		if !replace {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: %s/%s %s (%s/%s/%s); delete it first", store.ErrExists, owner.Name, meta.Name, meta.Version, branch, repo, meta.Arch)
+		}
+		replacedDigest, replacedSize = old.Digest, old.Size
+	}
+	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
 	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgAlpine, meta.Name)

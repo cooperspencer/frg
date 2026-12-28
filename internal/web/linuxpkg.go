@@ -62,7 +62,7 @@ func writeUploadErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrExists):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
-	case errors.Is(err, forge.ErrPackageTooLarge):
+	case errors.Is(err, forge.ErrPackageTooLarge), errors.Is(err, forge.ErrPackageQuotaExceeded):
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
 	default:
 		writeErr(w, err)

@@ -90,6 +90,15 @@ type Config struct {
 		Enabled bool `yaml:"enabled"`
 		// MaxBlobMB caps a single package blob or generic file upload (0 = no limit).
 		MaxBlobMB int `yaml:"max_blob_mb"`
+		// MaxOwnerBytes caps total package storage per user or organization (0 = no limit).
+		MaxOwnerBytes int64 `yaml:"max_owner_bytes"`
+		// MaxTotalBytes caps total package storage across the whole server (0 = no limit).
+		MaxTotalBytes int64 `yaml:"max_total_bytes"`
+		// KeepDays deletes package versions older than this many days (0 = keep forever).
+		KeepDays int `yaml:"keep_days"`
+		// KeepVersions preserves at least this many newest versions per package
+		// when KeepDays expires older ones (0 = no minimum).
+		KeepVersions int `yaml:"keep_versions"`
 	} `yaml:"packages"`
 
 	CI struct {
@@ -227,6 +236,16 @@ func Load(path string) (*Config, error) {
 			*dst = n
 		}
 	}
+	envInt64 := func(k string, dst *int64) {
+		if v := os.Getenv(k); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				bad = append(bad, fmt.Sprintf("%s=%q: want a non-negative number", k, v))
+				return
+			}
+			*dst = n
+		}
+	}
 	envBool("FRG_ALLOW_REGISTRATION", &c.AllowRegistration)
 	envBool("FRG_ALLOW_FIRST_ADMIN", &c.AllowFirstAdmin)
 	envBool("FRG_ANONYMOUS_READ", &c.AnonymousRead)
@@ -234,6 +253,10 @@ func Load(path string) (*Config, error) {
 	envBool("FRG_WEB_ENABLED", &c.Web.Enabled)
 	envBool("FRG_PACKAGES_ENABLED", &c.Packages.Enabled)
 	envInt("FRG_PACKAGES_MAX_BLOB_MB", &c.Packages.MaxBlobMB)
+	envInt64("FRG_PACKAGES_MAX_OWNER_BYTES", &c.Packages.MaxOwnerBytes)
+	envInt64("FRG_PACKAGES_MAX_TOTAL_BYTES", &c.Packages.MaxTotalBytes)
+	envInt("FRG_PACKAGES_KEEP_DAYS", &c.Packages.KeepDays)
+	envInt("FRG_PACKAGES_KEEP_VERSIONS", &c.Packages.KeepVersions)
 	envInt("FRG_SSH_IDLE_TIMEOUT", &c.SSH.IdleTimeout)
 	if v := os.Getenv("FRG_CI_RUNNER_REPOS"); v != "" {
 		var repos map[string][]string
@@ -287,6 +310,9 @@ func Load(path string) (*Config, error) {
 		if *v < 0 && *v != ByInstallation {
 			return nil, fmt.Errorf("config: %s can't be negative", name)
 		}
+	}
+	if c.Packages.MaxBlobMB < 0 || c.Packages.MaxOwnerBytes < 0 || c.Packages.MaxTotalBytes < 0 || c.Packages.KeepDays < 0 || c.Packages.KeepVersions < 0 {
+		return nil, errors.New("config: packages limits and retention values can't be negative")
 	}
 	if err := c.loadMetricsToken(); err != nil {
 		return nil, err
@@ -388,6 +414,10 @@ initial_admin_name: admin   # rename later with: ssh host user rename NEW
 packages:
   enabled: true          # container registry at /v2/, generic files at /api/packages/
   max_blob_mb: 2048      # largest package blob or generic file accepted (0 = no limit)
+  max_owner_bytes: 0     # per-owner package storage quota in bytes (0 = no limit)
+  max_total_bytes: 0     # server-wide package storage quota in bytes (0 = no limit)
+  keep_days: 0           # delete package versions older than this many days (0 = keep forever)
+  keep_versions: 0       # preserve at least this many newest versions per package (0 = no minimum)
 log:
   format: pretty         # pretty (human-readable) or json (one object per line)
   level: info            # debug, info, warn or error

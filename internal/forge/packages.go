@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -197,10 +198,9 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// StoreBlob moves the finished file at tmp into the blob store, verifying its
-// digest if expect is set. tmp is consumed either way.
-func (f *Forge) StoreBlob(ctx context.Context, tmp, expect string) (digest string, size int64, err error) {
-	defer os.Remove(tmp)
+// HashFile computes the sha256 digest and byte size of tmp, verifying expect
+// if set. Unlike StoreBlob, it does not remove tmp.
+func (f *Forge) HashFile(tmp, expect string) (digest string, size int64, err error) {
 	fh, err := os.Open(tmp)
 	if err != nil {
 		return "", 0, err
@@ -215,22 +215,369 @@ func (f *Forge) StoreBlob(ctx context.Context, tmp, expect string) (digest strin
 	if expect != "" && expect != digest {
 		return "", 0, fmt.Errorf("%w: content is %s, expected %s", ErrDigestMismatch, digest, expect)
 	}
+	return digest, size, nil
+}
+
+// StoreBlob moves the finished file at tmp into the blob store, verifying its
+// digest if expect is set. tmp is consumed either way.
+func (f *Forge) StoreBlob(ctx context.Context, tmp, expect string) (digest string, size int64, err error) {
+	defer os.Remove(tmp)
+	digest, size, err = f.HashFile(tmp, expect)
+	if err != nil {
+		return "", 0, err
+	}
+	return digest, size, f.moveBlob(ctx, tmp, digest, size)
+}
+
+func (f *Forge) moveBlob(ctx context.Context, tmp, digest string, size int64) error {
 	dst := f.BlobPath(digest)
 	if _, err := os.Stat(dst); err != nil {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return "", 0, err
+			return err
 		}
 		if err := os.Rename(tmp, dst); err != nil {
-			return "", 0, err
+			return err
 		}
 	}
-	return digest, size, f.Store.PutBlob(ctx, digest, size)
+	return f.Store.PutBlob(ctx, digest, size)
 }
 
 var (
-	ErrDigestMismatch  = errors.New("digest mismatch")
-	ErrPackageTooLarge = errors.New("package blob exceeds server size limit")
+	ErrDigestMismatch       = errors.New("digest mismatch")
+	ErrPackageTooLarge      = errors.New("package blob exceeds server size limit")
+	ErrPackageQuotaExceeded = errors.New("package storage quota exceeded")
 )
+
+// LockPackageCommit acquires the shared GC lock and the commit mutex so quota
+// checks, blob placement, and metadata writes are atomic with respect to
+// concurrent uploads and garbage collection.
+func (f *Forge) LockPackageCommit() func() {
+	f.pkgMu.RLock()
+	f.pkgCommitMu.Lock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			f.pkgCommitMu.Unlock()
+			f.pkgMu.RUnlock()
+		})
+	}
+}
+
+// PackageUsage reports an owner's package storage usage, effective quota and
+// retention policy, and per-owner overrides.
+type PackageUsage struct {
+	Owner                string `json:"owner"`
+	UsedBytes            int64  `json:"used_bytes"`
+	LimitBytes           int64  `json:"limit_bytes"`
+	KeepDays             int    `json:"keep_days"`
+	KeepVersions         int    `json:"keep_versions"`
+	OverrideMaxBytes     int64  `json:"override_max_bytes"`
+	OverrideKeepDays     int    `json:"override_keep_days"`
+	OverrideKeepVersions int    `json:"override_keep_versions"`
+	ServerUsedBytes      int64  `json:"server_used_bytes,omitempty"`
+	ServerLimitBytes     int64  `json:"server_limit_bytes,omitempty"`
+}
+
+// CanViewOwnerPackages reports whether actor may view owner's package storage
+// usage and retention settings.
+func (f *Forge) CanViewOwnerPackages(ctx context.Context, actor, owner *store.User) bool {
+	if actor == nil || owner == nil || !actor.Grant.CoversOwner(owner.Name) {
+		return false
+	}
+	if actor.SiteAdmin() || actor.ID == owner.ID {
+		return true
+	}
+	return owner.IsOrg && f.CanViewOrg(ctx, actor, owner)
+}
+
+func (f *Forge) resolveOwnerPackagePolicy(raw store.OwnerPackageSettings) (maxBytes int64, keepDays, keepVersions int) {
+	maxBytes = f.Cfg.Packages.MaxOwnerBytes
+	if raw.MaxBytes >= 0 {
+		maxBytes = raw.MaxBytes
+	}
+	keepDays = f.Cfg.Packages.KeepDays
+	if raw.KeepDays >= 0 {
+		keepDays = raw.KeepDays
+	}
+	keepVersions = f.Cfg.Packages.KeepVersions
+	if raw.KeepVersions >= 0 {
+		keepVersions = raw.KeepVersions
+	}
+	return maxBytes, keepDays, keepVersions
+}
+
+func (f *Forge) effectiveOwnerPackagePolicy(ctx context.Context, ownerID int64) (maxBytes int64, keepDays, keepVersions int, raw store.OwnerPackageSettings, err error) {
+	raw, err = f.Store.OwnerPackageSettings(ctx, ownerID)
+	if err != nil {
+		return 0, 0, 0, store.DefaultOwnerPackageSettings(), err
+	}
+	maxBytes, keepDays, keepVersions = f.resolveOwnerPackagePolicy(raw)
+	return maxBytes, keepDays, keepVersions, raw, nil
+}
+
+// PackageUsage returns package storage consumption, effective quota/retention
+// settings, and overrides for owner.
+func (f *Forge) PackageUsage(ctx context.Context, actor, owner *store.User) (*PackageUsage, error) {
+	if !f.CanViewOwnerPackages(ctx, actor, owner) {
+		return nil, ErrForbidden
+	}
+	used, err := f.Store.OwnerPackageBytes(ctx, owner.ID)
+	if err != nil {
+		return nil, err
+	}
+	limit, keepDays, keepVersions, raw, err := f.effectiveOwnerPackagePolicy(ctx, owner.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := &PackageUsage{
+		Owner:                owner.Name,
+		UsedBytes:            used,
+		LimitBytes:           limit,
+		KeepDays:             keepDays,
+		KeepVersions:         keepVersions,
+		OverrideMaxBytes:     raw.MaxBytes,
+		OverrideKeepDays:     raw.KeepDays,
+		OverrideKeepVersions: raw.KeepVersions,
+	}
+	if actor.SiteAdmin() {
+		if srvUsed, err := f.Store.TotalPackageBytes(ctx); err == nil {
+			out.ServerUsedBytes = srvUsed
+		}
+		out.ServerLimitBytes = f.Cfg.Packages.MaxTotalBytes
+	}
+	return out, nil
+}
+
+// ServerPackageUsage returns server-wide package storage consumption and limit
+// (site admin only).
+func (f *Forge) ServerPackageUsage(ctx context.Context, actor *store.User) (used, limit int64, err error) {
+	if err := requireAdmin(actor); err != nil {
+		return 0, 0, err
+	}
+	if actor.Grant != nil && len(actor.Grant.Repos) > 0 {
+		return 0, 0, ErrForbidden
+	}
+	used, err = f.Store.TotalPackageBytes(ctx)
+	return used, f.Cfg.Packages.MaxTotalBytes, err
+}
+
+// SetOwnerPackageSettings configures per-owner package quota and retention
+// overrides (site admin only). Values of -1 inherit the server default;
+// 0 means unlimited / keep forever.
+func (f *Forge) SetOwnerPackageSettings(ctx context.Context, actor, owner *store.User, st store.OwnerPackageSettings) error {
+	if err := requireAdmin(actor); err != nil {
+		return err
+	}
+	if actor.Grant != nil && len(actor.Grant.Repos) > 0 {
+		return ErrForbidden
+	}
+	if st.MaxBytes < -1 || st.KeepDays < -1 || st.KeepVersions < -1 {
+		return fmt.Errorf("quota and retention values must be -1 (server default), 0 (unlimited), or positive")
+	}
+	if err := f.Store.SetOwnerPackageSettings(ctx, owner.ID, st); err != nil {
+		return err
+	}
+	f.audit(actor).Str("owner", owner.Name).Int64("max_bytes", st.MaxBytes).Int("keep_days", st.KeepDays).Int("keep_versions", st.KeepVersions).Msg("owner package settings updated")
+	return nil
+}
+
+func formatByteLimit(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// checkPackageQuotaLocked enforces server-wide and per-owner storage quotas.
+// Caller must hold LockPackageCommit.
+func (f *Forge) checkPackageQuotaLocked(ctx context.Context, ownerID int64, digest string, size int64, replacedDigest string, replacedSize int64) error {
+	ownerLimit, _, _, _, err := f.effectiveOwnerPackagePolicy(ctx, ownerID)
+	if err != nil {
+		return err
+	}
+	totalLimit := f.Cfg.Packages.MaxTotalBytes
+	if ownerLimit <= 0 && totalLimit <= 0 {
+		return nil
+	}
+	if totalLimit > 0 {
+		if _, err := f.Store.BlobSize(ctx, digest); errors.Is(err, store.ErrNotFound) {
+			totalUsed, err := f.Store.TotalPackageBytes(ctx)
+			if err != nil {
+				return err
+			}
+			if totalUsed+size > totalLimit {
+				return fmt.Errorf("%w: server package storage limit (%s) exceeded", ErrPackageQuotaExceeded, formatByteLimit(totalLimit))
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	if ownerLimit > 0 {
+		owned, err := f.Store.OwnerHasBlob(ctx, ownerID, digest)
+		if err != nil {
+			return err
+		}
+		if !owned {
+			ownerUsed, err := f.Store.OwnerPackageBytes(ctx, ownerID)
+			if err != nil {
+				return err
+			}
+			if replacedDigest != "" && replacedDigest != digest && replacedSize > 0 {
+				if refs, err := f.Store.OwnerBlobRefCount(ctx, ownerID, replacedDigest); err == nil && refs <= 1 {
+					ownerUsed = max(0, ownerUsed-replacedSize)
+				}
+			}
+			if ownerUsed+size > ownerLimit {
+				return fmt.Errorf("%w: owner package storage limit (%s) exceeded", ErrPackageQuotaExceeded, formatByteLimit(ownerLimit))
+			}
+		}
+	}
+	return nil
+}
+
+// CommitBlobLocked enforces quotas and moves tmp into the blob store.
+// Caller must hold LockPackageCommit. tmp is consumed either way.
+func (f *Forge) CommitBlobLocked(ctx context.Context, ownerID int64, tmp, digest string, size int64, replacedDigest string, replacedSize int64) error {
+	defer os.Remove(tmp)
+	if err := f.checkPackageQuotaLocked(ctx, ownerID, digest, size, replacedDigest, replacedSize); err != nil {
+		return err
+	}
+	return f.moveBlob(ctx, tmp, digest, size)
+}
+
+// CommitOCIBlob hashes tmp, enforces quotas, stores the blob, and links it to pkgID.
+// tmp is consumed either way.
+func (f *Forge) CommitOCIBlob(ctx context.Context, ownerID, pkgID int64, tmp, expect string) (digest string, size int64, err error) {
+	digest, size, err = f.HashFile(tmp, expect)
+	if err != nil {
+		os.Remove(tmp)
+		return "", 0, err
+	}
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	if err := f.CommitBlobLocked(ctx, ownerID, tmp, digest, size, "", 0); err != nil {
+		return "", 0, err
+	}
+	if err := f.Store.LinkBlob(ctx, pkgID, digest); err != nil {
+		return "", 0, err
+	}
+	return digest, size, nil
+}
+
+// MountOCIBlob links an existing blob into pkgID after checking owner quota.
+func (f *Forge) MountOCIBlob(ctx context.Context, ownerID, pkgID int64, digest string) error {
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	size, ok := f.BlobAvailable(ctx, digest)
+	if !ok {
+		return ErrNotFound
+	}
+	if err := f.checkPackageQuotaLocked(ctx, ownerID, digest, size, "", 0); err != nil {
+		return err
+	}
+	return f.Store.LinkBlob(ctx, pkgID, digest)
+}
+
+// CommitOCIManifestLocked stores a validated OCI manifest blob and records its
+// manifest metadata and blob link. Caller must hold LockPackageCommit.
+func (f *Forge) CommitOCIManifestLocked(ctx context.Context, ownerID int64, body []byte, m *store.Manifest) error {
+	if err := f.checkPackageQuotaLocked(ctx, ownerID, m.Digest, m.Size, "", 0); err != nil {
+		return err
+	}
+	dst := f.BlobPath(m.Digest)
+	if _, err := os.Stat(dst); err != nil {
+		tmp := f.UploadPath("manifest-" + newID())
+		if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(tmp, body, 0o644); err != nil {
+			return err
+		}
+		if err := f.moveBlob(ctx, tmp, m.Digest, m.Size); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	} else if err := f.Store.PutBlob(ctx, m.Digest, m.Size); err != nil {
+		return err
+	}
+	if err := f.Store.PutManifest(ctx, m); err != nil {
+		return err
+	}
+	return f.Store.LinkBlob(ctx, m.PackageID, m.Digest)
+}
+
+// UploadGeneric ingests a generic package file with quota enforcement.
+func (f *Forge) UploadGeneric(ctx context.Context, actor PkgActor, owner *store.User, name, ver, filename string, body io.Reader, replace bool) (*store.PkgFile, *store.Package, error) {
+	if f.PackageAccess(ctx, actor, owner, name) < store.AccessWrite {
+		return nil, nil, ErrForbidden
+	}
+	if !replace {
+		if existingPkg, err := f.Store.PackageByName(ctx, owner.ID, store.PkgGeneric, name); err == nil {
+			if _, err := f.Store.File(ctx, existingPkg.ID, ver, filename); err == nil {
+				return nil, nil, fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, existingPkg.FullName(), ver, filename)
+			}
+		}
+	}
+	tmp, _, err := f.StageBlob(body)
+	if err != nil {
+		return nil, nil, err
+	}
+	digest, size, err := f.HashFile(tmp, "")
+	if err != nil {
+		os.Remove(tmp)
+		return nil, nil, err
+	}
+
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgGeneric, name)
+	if err != nil {
+		os.Remove(tmp)
+		return nil, nil, err
+	}
+	var replacedDigest string
+	var replacedSize int64
+	if old, err := f.Store.File(ctx, p.ID, ver, filename); err == nil {
+		if !replace {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), ver, filename)
+		}
+		replacedDigest, replacedSize = old.Digest, old.Size
+	}
+	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
+		return nil, nil, err
+	}
+	pf := &store.PkgFile{PackageID: p.ID, Version: ver, Filename: filename, Digest: digest, Size: size, Creator: actor.Name()}
+	addFn := f.Store.AddFile
+	if replace {
+		addFn = f.Store.UpsertFile
+	}
+	if err := addFn(ctx, pf); err != nil {
+		if errors.Is(err, store.ErrExists) {
+			return nil, nil, fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), ver, filename)
+		}
+		return nil, nil, err
+	}
+	f.PackageEvent(ctx, p, actor, fmt.Sprintf("published %s %s/%s", p.FullName(), ver, filename))
+	return pf, p, nil
+}
+
+// Referrers lists OCI referrer manifests attached to subjectDigest in pkgID,
+// optionally filtered by artifactType.
+func (f *Forge) Referrers(ctx context.Context, pkgID int64, subjectDigest, artifactType string) ([]*store.Manifest, error) {
+	return f.Store.Referrers(ctx, pkgID, subjectDigest, artifactType)
+}
+
+// PackageReferrers lists all OCI referrer manifests in pkgID.
+func (f *Forge) PackageReferrers(ctx context.Context, pkgID int64) ([]*store.Manifest, error) {
+	return f.Store.PackageReferrers(ctx, pkgID)
+}
 
 // PackageMaxBytes returns the configured per-blob upload limit (0 = unlimited).
 func (f *Forge) PackageMaxBytes() int64 {
@@ -381,16 +728,23 @@ func (f *Forge) AppendUpload(ctx context.Context, u *store.Upload, r io.Reader) 
 	return u.Size, err
 }
 
-// FinishUpload verifies and stores the upload, and links it to its package.
-func (f *Forge) FinishUpload(ctx context.Context, u *store.Upload, digest string) error {
-	f.pkgMu.RLock()
-	defer f.pkgMu.RUnlock()
-	_, _, err := f.StoreBlob(ctx, f.UploadPath(u.ID), digest)
+// FinishUpload verifies, checks quotas, stores the upload, and links it to its package.
+func (f *Forge) FinishUpload(ctx context.Context, ownerID int64, u *store.Upload, digest string) error {
+	path := f.UploadPath(u.ID)
+	got, size, err := f.HashFile(path, digest)
+	if err != nil {
+		os.Remove(path)
+		f.Store.DeleteUpload(ctx, u.ID)
+		return err
+	}
+	unlock := f.LockPackageCommit()
+	defer unlock()
+	err = f.CommitBlobLocked(ctx, ownerID, path, got, size, "", 0)
 	f.Store.DeleteUpload(ctx, u.ID)
 	if err != nil {
 		return err
 	}
-	return f.Store.LinkBlob(ctx, u.PackageID, digest)
+	return f.Store.LinkBlob(ctx, u.PackageID, got)
 }
 
 func (f *Forge) CancelUpload(ctx context.Context, u *store.Upload) {
@@ -455,21 +809,39 @@ func (f *Forge) DeletePackageVersion(ctx context.Context, a PkgActor, owner *sto
 // ------------------------------------------------------------------ GC
 
 type GCStats struct {
-	Blobs, Bytes, Links, Uploads, Packages int64
+	Blobs, Bytes, Links, Uploads, Packages, Referrers int64
 }
 
 // PackageGCGrace protects content that is still being pushed: blobs and links
 // younger than this are never collected.
 var PackageGCGrace = time.Hour
 
-// GCPackages deletes blobs no package references, abandoned uploads and
-// empty packages. Untagged manifests are kept (pullable by digest) until
-// deleted explicitly.
+// AdminGCPackages runs package garbage collection (site admin only).
+func (f *Forge) AdminGCPackages(ctx context.Context, actor *store.User) (GCStats, error) {
+	if err := requireAdmin(actor); err != nil {
+		return GCStats{}, err
+	}
+	if actor.Grant != nil && len(actor.Grant.Repos) > 0 {
+		return GCStats{}, ErrForbidden
+	}
+	return f.GCPackages(ctx)
+}
+
+// GCPackages deletes orphaned referrers, blobs no package references,
+// abandoned uploads and empty packages. Untagged non-referrer manifests are
+// kept (pullable by digest) until deleted explicitly or expired by retention.
 func (f *Forge) GCPackages(ctx context.Context) (GCStats, error) {
 	f.pkgMu.Lock()
 	defer f.pkgMu.Unlock()
 	var st GCStats
 	cutoff := time.Now().Add(-PackageGCGrace)
+
+	// orphaned OCI referrers whose subject manifest is gone
+	orphans, err := f.Store.DeleteOrphanReferrers(ctx, cutoff)
+	if err != nil {
+		return st, err
+	}
+	st.Referrers = orphans
 
 	// abandoned upload sessions
 	stale, err := f.Store.StaleUploads(ctx, time.Now().Add(-24*time.Hour))
@@ -539,6 +911,232 @@ func (f *Forge) GCPackages(ctx context.Context) (GCStats, error) {
 	})
 	st.Packages, _ = f.Store.DeleteEmptyPackages(ctx, cutoff)
 	return st, nil
+}
+
+// AdminExpirePackages runs package retention immediately (site admin only).
+func (f *Forge) AdminExpirePackages(ctx context.Context, actor *store.User) (int64, error) {
+	if err := requireAdmin(actor); err != nil {
+		return 0, err
+	}
+	if actor.Grant != nil && len(actor.Grant.Repos) > 0 {
+		return 0, ErrForbidden
+	}
+	return f.ExpirePackages(ctx)
+}
+
+// ExpirePackages deletes package versions older than the effective KeepDays
+// policy while preserving at least KeepVersions newest versions per package.
+// Live OCI tags, child manifests of live indexes, and referrers of live
+// manifests are never deleted. Unreferenced blobs are reclaimed by GCPackages.
+func (f *Forge) ExpirePackages(ctx context.Context) (int64, error) {
+	f.pkgMu.Lock()
+	defer f.pkgMu.Unlock()
+
+	overrides, err := f.Store.AllOwnerPackageSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	pkgs, err := f.Store.Packages(ctx, 0)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, p := range pkgs {
+		if ctx.Err() != nil {
+			return total, ctx.Err()
+		}
+		raw, ok := overrides[p.OwnerID]
+		if !ok {
+			raw = store.DefaultOwnerPackageSettings()
+		}
+		_, keepDays, keepVersions := f.resolveOwnerPackagePolicy(raw)
+		if keepDays <= 0 {
+			continue
+		}
+		cutoff := time.Now().AddDate(0, 0, -keepDays)
+		var n int64
+		switch p.Type {
+		case store.PkgContainer:
+			n, err = f.expireContainerPackage(ctx, p.ID, cutoff, keepVersions)
+		case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
+			n, err = f.expireLinuxPackage(ctx, p.ID, cutoff, keepVersions)
+		default:
+			n, err = f.expireGenericPackage(ctx, p.ID, cutoff, keepVersions)
+		}
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+type versionStamp struct {
+	version string
+	newest  time.Time
+}
+
+func sortVersionStamps(byVer map[string]time.Time) []versionStamp {
+	list := make([]versionStamp, 0, len(byVer))
+	for v, t := range byVer {
+		list = append(list, versionStamp{version: v, newest: t})
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if !list[i].newest.Equal(list[j].newest) {
+			return list[i].newest.After(list[j].newest)
+		}
+		return list[i].version > list[j].version
+	})
+	return list
+}
+
+func (f *Forge) expireGenericPackage(ctx context.Context, pkgID int64, cutoff time.Time, keepVersions int) (int64, error) {
+	files, err := f.Store.Files(ctx, pkgID)
+	if err != nil {
+		return 0, err
+	}
+	byVer := map[string]time.Time{}
+	for _, fl := range files {
+		if fl.CreatedAt.After(byVer[fl.Version]) {
+			byVer[fl.Version] = fl.CreatedAt
+		}
+	}
+	versions := sortVersionStamps(byVer)
+	var deleted int64
+	for i, vs := range versions {
+		if i < keepVersions || !vs.newest.Before(cutoff) {
+			continue
+		}
+		if err := f.Store.DeleteFiles(ctx, pkgID, vs.version, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+func (f *Forge) expireLinuxPackage(ctx context.Context, pkgID int64, cutoff time.Time, keepVersions int) (int64, error) {
+	files, err := f.Store.LinuxFiles(ctx, pkgID)
+	if err != nil {
+		return 0, err
+	}
+	byVer := map[string]time.Time{}
+	for _, fl := range files {
+		if fl.CreatedAt.After(byVer[fl.Version]) {
+			byVer[fl.Version] = fl.CreatedAt
+		}
+	}
+	versions := sortVersionStamps(byVer)
+	var deleted int64
+	for i, vs := range versions {
+		if i < keepVersions || !vs.newest.Before(cutoff) {
+			continue
+		}
+		if err := f.Store.DeleteLinuxFiles(ctx, pkgID, vs.version, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return deleted, err
+		}
+		deleted++
+	}
+	return deleted, nil
+}
+
+func (f *Forge) expireContainerPackage(ctx context.Context, pkgID int64, cutoff time.Time, keepVersions int) (int64, error) {
+	tags, err := f.Store.Tags(ctx, pkgID)
+	if err != nil {
+		return 0, err
+	}
+	manifests, err := f.Store.Manifests(ctx, pkgID)
+	if err != nil {
+		return 0, err
+	}
+	byDigest := make(map[string]*store.Manifest, len(manifests))
+	for _, m := range manifests {
+		byDigest[m.Digest] = m
+	}
+
+	var deleted int64
+	live := map[string]bool{}
+	liveTagCount := 0
+	for i, t := range tags {
+		if i >= keepVersions && t.UpdatedAt.Before(cutoff) {
+			if err := f.Store.DeleteTag(ctx, pkgID, t.Name); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return deleted, err
+			}
+			deleted++
+			continue
+		}
+		live[t.Digest] = true
+		liveTagCount++
+	}
+
+	// Preserve newest untagged root (non-referrer, non-child) manifests up to
+	// remaining KeepVersions budget or if younger than cutoff.
+	childOf := map[string]bool{}
+	for _, m := range manifests {
+		for _, r := range m.Refs {
+			if byDigest[r] != nil {
+				childOf[r] = true
+			}
+		}
+	}
+	remKeep := max(0, keepVersions-liveTagCount)
+	untaggedRoots := 0
+	for _, m := range manifests {
+		if m.SubjectDigest != "" || live[m.Digest] || childOf[m.Digest] {
+			continue
+		}
+		if untaggedRoots < remKeep || !m.CreatedAt.Before(cutoff) {
+			live[m.Digest] = true
+		}
+		untaggedRoots++
+	}
+
+	// Transitively protect children of live manifests/indexes and referrers
+	// attached to any live manifest.
+	for changed := true; changed; {
+		changed = false
+		for d := range live {
+			if m := byDigest[d]; m != nil {
+				for _, r := range m.Refs {
+					if byDigest[r] != nil && !live[r] {
+						live[r] = true
+						changed = true
+					}
+				}
+			}
+		}
+		for _, m := range manifests {
+			if m.SubjectDigest != "" && live[m.SubjectDigest] && !live[m.Digest] {
+				live[m.Digest] = true
+				changed = true
+			}
+		}
+	}
+
+	// Delete expired manifests that are no longer live.
+	for _, m := range manifests {
+		if live[m.Digest] {
+			continue
+		}
+		if m.SubjectDigest != "" {
+			// Delete referrer if it is older than cutoff OR its subject is
+			// being expired in this pass.
+			subjectExpiredHere := byDigest[m.SubjectDigest] != nil && !live[m.SubjectDigest]
+			if !m.CreatedAt.Before(cutoff) && !subjectExpiredHere {
+				continue
+			}
+		} else if !m.CreatedAt.Before(cutoff) {
+			continue
+		}
+		if err := f.Store.DeleteManifest(ctx, pkgID, m.Digest); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return deleted, err
+		}
+		// Count untagged non-child root manifests (tagged ones were counted when the tag expired).
+		if m.SubjectDigest == "" && !childOf[m.Digest] {
+			deleted++
+		}
+	}
+	return deleted, nil
 }
 
 // PackageGCLoop collects garbage hourly until ctx is done.

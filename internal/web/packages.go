@@ -39,6 +39,9 @@ func (s *Server) packageRoutes(mux *http.ServeMux) {
 	h := func(pattern, scopes string, fn apiFunc) { mux.HandleFunc(pattern, s.api(scopes, fn)) }
 	h("GET /api/v1/packages", "packages:read", s.listPackages)
 	h("GET /api/v1/packages/{owner}", "packages:read", s.listPackages)
+	h("GET /api/v1/packages/{owner}/usage", "packages:read", s.packageUsage)
+	h("PUT /api/v1/packages/{owner}/quota", "site-admin", s.setPackageQuota)
+	h("POST /api/v1/packages/gc", "site-admin", s.packageGC)
 	h("GET /api/v1/packages/{owner}/{type}/{name...}", "packages:read", s.getPackage)
 }
 
@@ -90,7 +93,7 @@ func (s *Server) genericHandler(fn genericFunc) http.HandlerFunc {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 				return
 			}
-			if errors.Is(err, forge.ErrPackageTooLarge) {
+			if errors.Is(err, forge.ErrPackageTooLarge) || errors.Is(err, forge.ErrPackageQuotaExceeded) {
 				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
 				return
 			}
@@ -108,43 +111,13 @@ func queryBool(r *http.Request, key string) bool {
 }
 
 func (s *Server) genericPut(w http.ResponseWriter, r *http.Request, q *genericReq) error {
-	ctx := r.Context()
-	replace := queryBool(r, "replace")
-	p, err := s.F.Store.EnsurePackage(ctx, q.owner.ID, store.PkgGeneric, q.name)
+	pf, p, err := s.F.UploadGeneric(r.Context(), q.actor, q.owner, q.name, q.ver, q.file, r.Body, queryBool(r, "replace"))
 	if err != nil {
 		return err
 	}
-	if !replace {
-		if _, err := s.F.Store.File(ctx, p.ID, q.ver, q.file); err == nil {
-			return fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), q.ver, q.file)
-		}
-	}
-	// Stage the upload body before acquiring pkgMu so slow clients cannot
-	// block garbage collection or other package operations.
-	tmp, _, err := s.F.StageBlob(r.Body)
-	if err != nil {
-		return err
-	}
-	unlock := s.F.LockPackages()
-	defer unlock()
-	digest, size, err := s.F.StoreBlob(ctx, tmp, "")
-	if err != nil {
-		return err
-	}
-	addFn := s.F.Store.AddFile
-	if replace {
-		addFn = s.F.Store.UpsertFile
-	}
-	if err := addFn(ctx, &store.PkgFile{PackageID: p.ID, Version: q.ver, Filename: q.file, Digest: digest, Size: size, Creator: q.actor.Name()}); err != nil {
-		if errors.Is(err, store.ErrExists) {
-			return fmt.Errorf("%w: %s %s/%s; delete it first", store.ErrExists, p.FullName(), q.ver, q.file)
-		}
-		return err
-	}
-	s.F.PackageEvent(ctx, p, q.actor, fmt.Sprintf("published %s %s/%s", p.FullName(), q.ver, q.file))
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"package": p.FullName(), "version": q.ver, "file": q.file, "size": size,
-		"sha256": strings.TrimPrefix(digest, "sha256:"),
+		"package": p.FullName(), "version": q.ver, "file": q.file, "size": pf.Size,
+		"sha256": strings.TrimPrefix(pf.Digest, "sha256:"),
 		"url":    s.F.Cfg.HTTP.PublicURL + r.URL.Path,
 	})
 	return nil
@@ -239,8 +212,26 @@ func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.Use
 		tags, _ := s.F.Store.Tags(ctx, p.ID)
 		ts := []map[string]any{}
 		for _, t := range tags {
-			ts = append(ts, map[string]any{"tag": t.Name, "digest": t.Digest, "updated_at": t.UpdatedAt,
-				"size": s.F.ImageSize(ctx, p, t.Digest)})
+			item := map[string]any{"tag": t.Name, "digest": t.Digest, "updated_at": t.UpdatedAt,
+				"size": s.F.ImageSize(ctx, p, t.Digest)}
+			if refs, err := s.F.Referrers(ctx, p.ID, t.Digest, ""); err == nil && len(refs) > 0 {
+				rs := make([]map[string]any, 0, len(refs))
+				for _, ref := range refs {
+					rItem := map[string]any{
+						"digest":        ref.Digest,
+						"media_type":    ref.MediaType,
+						"artifact_type": ref.ArtifactType,
+						"size":          ref.Size,
+						"created_at":    ref.CreatedAt,
+					}
+					if len(ref.Annotations) > 0 {
+						rItem["annotations"] = ref.Annotations
+					}
+					rs = append(rs, rItem)
+				}
+				item["referrers"] = rs
+			}
+			ts = append(ts, item)
 		}
 		out["tags"] = ts
 		out["pull"] = "docker pull " + s.F.ImageRef(p) + ":<tag>"
@@ -290,5 +281,86 @@ func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.Use
 		out["files"] = fs
 	}
 	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) packageUsage(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
+	owner, err := s.F.Store.UserByName(r.Context(), r.PathValue("owner"))
+	if err != nil {
+		return err
+	}
+	usage, err := s.F.PackageUsage(r.Context(), u, owner)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, usage)
+	return nil
+}
+
+func (s *Server) setPackageQuota(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
+	ctx := r.Context()
+	owner, err := s.F.Store.UserByName(ctx, r.PathValue("owner"))
+	if err != nil {
+		return err
+	}
+	cur, err := s.F.Store.OwnerPackageSettings(ctx, owner.ID)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		MaxBytes     *int64 `json:"max_bytes"`
+		KeepDays     *int   `json:"keep_days"`
+		KeepVersions *int   `json:"keep_versions"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.MaxBytes != nil {
+		cur.MaxBytes = *req.MaxBytes
+	}
+	if req.KeepDays != nil {
+		cur.KeepDays = *req.KeepDays
+	}
+	if req.KeepVersions != nil {
+		cur.KeepVersions = *req.KeepVersions
+	}
+	if err := s.F.SetOwnerPackageSettings(ctx, u, owner, cur); err != nil {
+		return err
+	}
+	usage, err := s.F.PackageUsage(ctx, u, owner)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, usage)
+	return nil
+}
+
+func (s *Server) packageGC(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
+	expired, err := s.F.AdminExpirePackages(r.Context(), u)
+	if err != nil {
+		return err
+	}
+	st, err := s.F.AdminGCPackages(r.Context(), u)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{
+		"expired":   expired,
+		"blobs":     st.Blobs,
+		"bytes":     st.Bytes,
+		"links":     st.Links,
+		"uploads":   st.Uploads,
+		"packages":  st.Packages,
+		"referrers": st.Referrers,
+	})
 	return nil
 }

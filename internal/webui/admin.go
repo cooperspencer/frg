@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
@@ -57,10 +59,16 @@ func (u *UI) user(w http.ResponseWriter, r *http.Request) error {
 	}
 	d := struct {
 		page
-		User *store.User
-		Keys []store.SSHKey
-		GPG  []store.GPGKey
-		MFA  forge.MFA
+		User        *store.User
+		Keys        []store.SSHKey
+		GPG         []store.GPGKey
+		MFA         forge.MFA
+		PkgUsage    *forge.PackageUsage
+		PkgDefaults struct {
+			MaxOwnerBytes int64
+			KeepDays      int
+			KeepVersions  int
+		}
 	}{page: u.page(r, x.Name), User: x}
 	if d.Keys, err = u.F.Store.SSHKeys(ctx, x.ID); err != nil {
 		return err
@@ -71,7 +79,39 @@ func (u *UI) user(w http.ResponseWriter, r *http.Request) error {
 	if d.MFA, err = u.F.MFA(ctx, x.ID); err != nil {
 		return err
 	}
+	if u.F.Cfg.Packages.Enabled {
+		if pu, err := u.F.PackageUsage(ctx, viewer(r), x); err == nil {
+			d.PkgUsage = pu
+		}
+		d.PkgDefaults.MaxOwnerBytes = u.F.Cfg.Packages.MaxOwnerBytes
+		d.PkgDefaults.KeepDays = u.F.Cfg.Packages.KeepDays
+		d.PkgDefaults.KeepVersions = u.F.Cfg.Packages.KeepVersions
+	}
 	return u.render(w, 200, "user", d)
+}
+
+func parseOptInt64(s string) (int64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return -1, nil
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%q must be a non-negative number (or empty for server default)", s)
+	}
+	return n, nil
+}
+
+func parseOptInt(s string) (int, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return -1, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return 0, fmt.Errorf("%q must be a non-negative number (or empty for server default)", s)
+	}
+	return n, nil
 }
 
 func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
@@ -81,7 +121,7 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	do := r.PostFormValue("do")
-	if x.IsOrg && do != "rename" && do != "delete" {
+	if x.IsOrg && do != "rename" && do != "delete" && do != "pkg-quota" {
 		return errors.New("an organization has no keys and can't be an admin")
 	}
 	if do == "key" || do == "admin" || do == "mfa" { // ways into an account
@@ -100,6 +140,15 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 		err = u.F.RenameUser(ctx, me, x, line(r, "name"))
 	case "admin":
 		err = u.F.SetAdmin(ctx, me, x, r.PostFormValue("id") == "yes")
+	case "pkg-quota":
+		var st store.OwnerPackageSettings
+		if st.MaxBytes, err = parseOptInt64(line(r, "max_bytes")); err == nil {
+			if st.KeepDays, err = parseOptInt(line(r, "keep_days")); err == nil {
+				if st.KeepVersions, err = parseOptInt(line(r, "keep_versions")); err == nil {
+					err = u.F.SetOwnerPackageSettings(ctx, me, x, st)
+				}
+			}
+		}
 	case "delete":
 		if err = confirmed(r, x.Name); err == nil {
 			err = u.F.DeleteUser(ctx, me, x)
@@ -188,23 +237,36 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 func (u *UI) server(w http.ResponseWriter, r *http.Request) error {
 	d := struct {
 		page
-		Version string
-		Users   int
-		GC      *forge.GCStats
+		Version  string
+		Users    int
+		PkgUsed  int64
+		PkgLimit int64
+		Expired  *int64
+		GC       *forge.GCStats
 	}{page: u.page(r, "Server"), Version: Version}
 	if r.Method == http.MethodPost {
-		if r.PostFormValue("do") != "gc" {
+		switch r.PostFormValue("do") {
+		case "gc":
+			exp, err := u.F.AdminExpirePackages(r.Context(), viewer(r))
+			if err != nil {
+				return err
+			}
+			st, err := u.F.AdminGCPackages(r.Context(), viewer(r))
+			if err != nil {
+				return err
+			}
+			d.Expired = &exp
+			d.GC = &st
+		default:
 			return store.ErrNotFound
 		}
-		st, err := u.F.GCPackages(r.Context())
-		if err != nil {
-			return err
-		}
-		d.GC = &st
 	}
 	var err error
 	if d.Users, err = u.F.Store.CountUsers(r.Context()); err != nil {
 		return err
+	}
+	if u.F.Cfg.Packages.Enabled {
+		d.PkgUsed, d.PkgLimit, _ = u.F.ServerPackageUsage(r.Context(), viewer(r))
 	}
 	return u.render(w, 200, "server", d)
 }

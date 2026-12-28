@@ -459,3 +459,326 @@ func TestOCIConcurrentUploadAndManifestValidation(t *testing.T) {
 		t.Errorf("unexpected OCI-Subject header: %q", resp.Header.Get("OCI-Subject"))
 	}
 }
+
+func TestOCIReferrersAPI(t *testing.T) {
+	e := webEnv(t, nil)
+	ctx := context.Background()
+	f := e.f
+	if _, err := f.CreateRepo(ctx, e.admin, "admin", "app", "", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateRepo(ctx, e.admin, "admin", "secret", "", true); err != nil {
+		t.Fatal(err)
+	}
+	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	bobTok, _ := f.Store.CreateAccessToken(ctx, bob.ID, "t")
+
+	admin := &reg{t: t, base: e.srv.URL, user: "admin", pass: e.token}
+	anon := &reg{t: t, base: e.srv.URL}
+	asBob := &reg{t: t, base: e.srv.URL, user: "bob", pass: bobTok}
+
+	cfg, layer := []byte(`{"architecture":"amd64","os":"linux"}`), []byte("app-layer-bytes")
+	if code := admin.pushImage("admin/app", "v1", cfg, layer); code != 201 {
+		t.Fatalf("push v1: %d", code)
+	}
+	subjectDigest := digestOf(manifestFor(cfg, layer))
+
+	// Empty referrers list returns 200 with OCI Image Index and empty manifests array.
+	resp, body := anon.do("GET", "/v2/admin/app/referrers/"+subjectDigest, nil, nil)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "application/vnd.oci.image.index.v1+json" {
+		t.Fatalf("empty referrers: %d ct=%q body=%s", resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	}
+	if !strings.Contains(string(body), `"manifests":[]`) {
+		t.Fatalf("expected empty manifests array, got %s", body)
+	}
+	if resp.Header.Get("OCI-Filters-Applied") != "" {
+		t.Errorf("unexpected OCI-Filters-Applied: %q", resp.Header.Get("OCI-Filters-Applied"))
+	}
+
+	// Invalid digest returns 400.
+	if resp, _ := anon.do("GET", "/v2/admin/app/referrers/bad-digest", nil, nil); resp.StatusCode != 400 {
+		t.Errorf("invalid digest = %d, want 400", resp.StatusCode)
+	}
+
+	// Push referrer #1 by digest with explicit artifactType and annotations.
+	emptyCfg := []byte(`{}`)
+	sbomBlob := []byte(`{"spdxVersion":"SPDX-2.3"}`)
+	if code := admin.pushBlob("admin/app", emptyCfg); code != 201 {
+		t.Fatalf("push empty cfg: %d", code)
+	}
+	if code := admin.pushBlob("admin/app", sbomBlob); code != 201 {
+		t.Fatalf("push sbom blob: %d", code)
+	}
+	sbomManifest, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"artifactType":  "application/vnd.example.sbom.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.oci.empty.v1+json", "digest": digestOf(emptyCfg), "size": len(emptyCfg)},
+		"layers":        []any{map[string]any{"mediaType": "application/spdx+json", "digest": digestOf(sbomBlob), "size": len(sbomBlob)}},
+		"subject":       map[string]any{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": subjectDigest, "size": len(manifestFor(cfg, layer))},
+		"annotations":   map[string]string{"org.opencontainers.artifact.description": "SPDX SBOM"},
+	})
+	sbomDigest := digestOf(sbomManifest)
+	resp, body = admin.do("PUT", "/v2/admin/app/manifests/"+sbomDigest, sbomManifest,
+		map[string]string{"Content-Type": "application/vnd.oci.image.manifest.v1+json"})
+	if resp.StatusCode != 201 || resp.Header.Get("OCI-Subject") != subjectDigest {
+		t.Fatalf("push sbom referrer: %d OCI-Subject=%q body=%s", resp.StatusCode, resp.Header.Get("OCI-Subject"), body)
+	}
+
+	// Push referrer #2 by digest with NO top-level artifactType -> falls back to config.mediaType.
+	sigBlob := []byte(`signature-bytes`)
+	if code := admin.pushBlob("admin/app", sigBlob); code != 201 {
+		t.Fatalf("push sig blob: %d", code)
+	}
+	sigManifest, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.manifest.v1+json",
+		"config":        map[string]any{"mediaType": "application/vnd.dev.cosign.artifact.sig.v1+json", "digest": digestOf(emptyCfg), "size": len(emptyCfg)},
+		"layers":        []any{map[string]any{"mediaType": "application/octet-stream", "digest": digestOf(sigBlob), "size": len(sigBlob)}},
+		"subject":       map[string]any{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": subjectDigest, "size": len(manifestFor(cfg, layer))},
+	})
+	sigDigest := digestOf(sigManifest)
+	resp, body = admin.do("PUT", "/v2/admin/app/manifests/"+sigDigest, sigManifest,
+		map[string]string{"Content-Type": "application/vnd.oci.image.manifest.v1+json"})
+	if resp.StatusCode != 201 || resp.Header.Get("OCI-Subject") != subjectDigest {
+		t.Fatalf("push sig referrer: %d OCI-Subject=%q body=%s", resp.StatusCode, resp.Header.Get("OCI-Subject"), body)
+	}
+
+	// Tags list must NOT be polluted by digest-pushed referrers.
+	_, tagsBody := admin.do("GET", "/v2/admin/app/tags/list", nil, nil)
+	var tagsResp struct {
+		Tags []string `json:"tags"`
+	}
+	json.Unmarshal(tagsBody, &tagsResp)
+	if len(tagsResp.Tags) != 1 || tagsResp.Tags[0] != "v1" {
+		t.Errorf("tags = %v, want [v1]", tagsResp.Tags)
+	}
+
+	// List all referrers.
+	resp, body = anon.do("GET", "/v2/admin/app/referrers/"+subjectDigest, nil, nil)
+	if resp.StatusCode != 200 {
+		t.Fatalf("GET referrers: %d %s", resp.StatusCode, body)
+	}
+	var idx struct {
+		SchemaVersion int    `json:"schemaVersion"`
+		MediaType     string `json:"mediaType"`
+		Manifests     []struct {
+			MediaType    string            `json:"mediaType"`
+			Digest       string            `json:"digest"`
+			Size         int64             `json:"size"`
+			ArtifactType string            `json:"artifactType"`
+			Annotations  map[string]string `json:"annotations"`
+		} `json:"manifests"`
+	}
+	if err := json.Unmarshal(body, &idx); err != nil {
+		t.Fatal(err)
+	}
+	if idx.SchemaVersion != 2 || idx.MediaType != "application/vnd.oci.image.index.v1+json" || len(idx.Manifests) != 2 {
+		t.Fatalf("referrers index = %+v", idx)
+	}
+	byDig := map[string]struct {
+		ArtifactType string
+		Annotations  map[string]string
+	}{}
+	for _, m := range idx.Manifests {
+		byDig[m.Digest] = struct {
+			ArtifactType string
+			Annotations  map[string]string
+		}{m.ArtifactType, m.Annotations}
+	}
+	if got := byDig[sbomDigest]; got.ArtifactType != "application/vnd.example.sbom.v1+json" ||
+		got.Annotations["org.opencontainers.artifact.description"] != "SPDX SBOM" {
+		t.Errorf("sbom referrer = %+v", got)
+	}
+	if got := byDig[sigDigest]; got.ArtifactType != "application/vnd.dev.cosign.artifact.sig.v1+json" {
+		t.Errorf("sig referrer (config.mediaType fallback) = %+v", got)
+	}
+
+	// Filter by ?artifactType=...
+	resp, body = anon.do("GET", "/v2/admin/app/referrers/"+subjectDigest+"?artifactType=application/vnd.dev.cosign.artifact.sig.v1%2Bjson", nil, nil)
+	if resp.StatusCode != 200 || resp.Header.Get("OCI-Filters-Applied") != "artifactType" {
+		t.Fatalf("filtered referrers: %d hdr=%q body=%s", resp.StatusCode, resp.Header.Get("OCI-Filters-Applied"), body)
+	}
+	idx.Manifests = nil
+	json.Unmarshal(body, &idx)
+	if len(idx.Manifests) != 1 || idx.Manifests[0].Digest != sigDigest {
+		t.Fatalf("filtered manifests = %+v", idx.Manifests)
+	}
+
+	// Private repo authorization on referrers endpoint.
+	if code := admin.pushImage("admin/secret", "v1", cfg, layer); code != 201 {
+		t.Fatalf("push secret: %d", code)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/secret/referrers/"+subjectDigest, nil, nil); resp.StatusCode != 401 {
+		t.Errorf("anon private referrers = %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := asBob.do("GET", "/v2/admin/secret/referrers/"+subjectDigest, nil, nil); resp.StatusCode != 404 {
+		t.Errorf("bob private referrers = %d, want 404", resp.StatusCode)
+	}
+	if resp, _ := admin.do("GET", "/v2/admin/secret/referrers/"+subjectDigest, nil, nil); resp.StatusCode != 200 {
+		t.Errorf("admin private referrers = %d, want 200", resp.StatusCode)
+	}
+
+	// REST API detail exposes attached referrers on tags.
+	var detail struct {
+		Tags []struct {
+			Tag       string `json:"tag"`
+			Referrers []struct {
+				Digest       string `json:"digest"`
+				ArtifactType string `json:"artifact_type"`
+			} `json:"referrers"`
+		} `json:"tags"`
+	}
+	if code := e.api("GET", "/api/v1/packages/admin/container/app", nil, &detail); code != 200 || len(detail.Tags) != 1 || len(detail.Tags[0].Referrers) != 2 {
+		t.Errorf("API package detail referrers: code=%d detail=%+v", code, detail)
+	}
+
+	// SSH CLI displays attached referrers on package show.
+	code, out := e.cliAs(e.admin, "package", "show", "admin/app")
+	if code != 0 || !strings.Contains(out, "application/vnd.example.sbom.v1+json") || !strings.Contains(out, "application/vnd.dev.cosign.artifact.sig.v1+json") {
+		t.Errorf("cli package show referrers: code=%d out=%q", code, out)
+	}
+
+	// Web UI package detail page displays attached referrers.
+	wresp, wbody := anon.do("GET", "/-/packages/admin/container/app", nil, nil)
+	if wresp.StatusCode != 200 || !strings.Contains(string(wbody), "application/vnd.example.sbom.v1") || !strings.Contains(string(wbody), "application/vnd.dev.cosign.artifact.sig.v1") {
+		t.Errorf("web package page referrers: status=%d body=%s", wresp.StatusCode, wbody)
+	}
+
+	// GC preserves referrers while subject is live, and deletes orphaned referrers once subject is gone.
+	oldGrace := forge.PackageGCGrace
+	forge.PackageGCGrace = -2 * time.Second
+	defer func() { forge.PackageGCGrace = oldGrace }()
+
+	if _, err := f.GCPackages(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.BlobAvailable(ctx, digestOf(sbomBlob)); !ok {
+		t.Error("GC removed referrer blob while subject was still live")
+	}
+
+	if resp, _ := admin.do("DELETE", "/v2/admin/app/manifests/"+subjectDigest, nil, nil); resp.StatusCode != 202 {
+		t.Fatalf("delete subject: %d", resp.StatusCode)
+	}
+	st, err := f.GCPackages(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Referrers != 2 {
+		t.Errorf("GC orphaned referrers = %d, want 2", st.Referrers)
+	}
+	if _, ok := f.BlobAvailable(ctx, digestOf(sbomBlob)); ok {
+		t.Error("GC did not reclaim orphaned referrer sbomBlob")
+	}
+	if _, ok := f.BlobAvailable(ctx, digestOf(sigBlob)); ok {
+		t.Error("GC did not reclaim orphaned referrer sigBlob")
+	}
+}
+
+func TestPackageQuotasAndUsageHTTP(t *testing.T) {
+	e := webEnv(t, nil)
+	ctx := context.Background()
+	f := e.f
+	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	bobTok, _ := f.Store.CreateAccessToken(ctx, bob.ID, "t")
+
+	f.Cfg.Packages.MaxOwnerBytes = 500
+	admin := &reg{t: t, base: e.srv.URL, user: "admin", pass: e.token}
+	asBob := &reg{t: t, base: e.srv.URL, user: "bob", pass: bobTok}
+
+	// Generic upload within quota succeeds; next one exceeding quota gets 413.
+	if resp, _ := asBob.do("PUT", "/api/packages/bob/generic/pkg/1.0/a.bin", bytes.Repeat([]byte("a"), 300), nil); resp.StatusCode != 201 {
+		t.Fatalf("generic upload under quota: %d", resp.StatusCode)
+	}
+	if resp, _ := asBob.do("PUT", "/api/packages/bob/generic/pkg/1.1/b.bin", bytes.Repeat([]byte("b"), 300), nil); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("generic upload over quota = %d, want 413", resp.StatusCode)
+	}
+
+	// OCI monolithic blob upload exceeding quota gets 413 + DENIED.
+	bigOCI := bytes.Repeat([]byte("c"), 300)
+	resp, body := asBob.do("POST", "/v2/bob/img/blobs/uploads/?digest="+digestOf(bigOCI), bigOCI, nil)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || !strings.Contains(string(body), "DENIED") {
+		t.Errorf("OCI monolithic over quota = %d %s, want 413 DENIED", resp.StatusCode, body)
+	}
+
+	// OCI chunked upload exceeding quota gets 413 + DENIED on PUT.
+	if code := asBob.pushBlob("bob/img", bigOCI); code != http.StatusRequestEntityTooLarge {
+		t.Errorf("OCI chunked over quota = %d, want 413", code)
+	}
+
+	// Usage API: bob can read own usage; bob cannot read admin usage; bob cannot set own quota.
+	var usage forge.PackageUsage
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/v1/packages/bob/usage", nil)
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	json.NewDecoder(resp.Body).Decode(&usage)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || usage.UsedBytes != 300 || usage.LimitBytes != 500 {
+		t.Fatalf("bob usage API: code=%d usage=%+v", resp.StatusCode, usage)
+	}
+
+	req, _ = http.NewRequest("GET", e.srv.URL+"/api/v1/packages/admin/usage", nil)
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("bob reading admin usage = %d, want 403", resp.StatusCode)
+	}
+
+	quotaBody := []byte(`{"max_bytes":2000}`)
+	req, _ = http.NewRequest("PUT", e.srv.URL+"/api/v1/packages/bob/quota", bytes.NewReader(quotaBody))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Errorf("bob raising own quota = %d, want 403", resp.StatusCode)
+	}
+
+	// Site admin raises bob's quota via API -> bob's upload now succeeds.
+	var updated forge.PackageUsage
+	if code := e.api("PUT", "/api/v1/packages/bob/quota", map[string]any{"max_bytes": 2000, "keep_days": 14, "keep_versions": 3}, &updated); code != 200 ||
+		updated.LimitBytes != 2000 || updated.KeepDays != 14 || updated.KeepVersions != 3 {
+		t.Fatalf("admin set bob quota: code=%d updated=%+v", code, updated)
+	}
+	if resp, _ := asBob.do("PUT", "/api/packages/bob/generic/pkg/1.1/b.bin", bytes.Repeat([]byte("b"), 300), nil); resp.StatusCode != 201 {
+		t.Errorf("bob upload after quota increase = %d, want 201", resp.StatusCode)
+	}
+
+	// Admin GC endpoint.
+	var gcOut map[string]any
+	if code := e.api("POST", "/api/v1/packages/gc", nil, &gcOut); code != 200 {
+		t.Errorf("admin POST /api/v1/packages/gc = %d", code)
+	}
+
+	// SSH CLI: package usage, quota, expire, gc + admin auth enforcement.
+	if code, out := e.cliAs(bob, "package", "usage"); code != 0 || !strings.Contains(out, "bob:") {
+		t.Errorf("cli bob package usage: code=%d out=%q", code, out)
+	}
+	if code, _ := e.cliAs(bob, "package", "quota", "bob", "--max-bytes", "0"); code == 0 {
+		t.Error("non-admin bob succeeded on package quota")
+	}
+	if code, out := e.cliAs(e.admin, "package", "quota", "bob", "--max-bytes", "4096", "--keep-days", "30", "--keep-versions", "5"); code != 0 || !strings.Contains(out, "30 days") {
+		t.Errorf("cli admin package quota: code=%d out=%q", code, out)
+	}
+	if code, out := e.cliAs(e.admin, "package", "expire"); code != 0 || !strings.Contains(out, "expired") {
+		t.Errorf("cli admin package expire: code=%d out=%q", code, out)
+	}
+	if code, out := e.cliAs(e.admin, "package", "gc"); code != 0 || !strings.Contains(out, "orphaned referrer") {
+		t.Errorf("cli admin package gc: code=%d out=%q", code, out)
+	}
+
+	// Web UI: signed-in user sees storage usage on /-/packages and admin can save quota on /-/admin/users/bob.
+	b := e.signIn(t, e.admin)
+	pkgBody := b.ok("packages page", 200, "/-/packages?owner=bob")(b.get("/-/packages?owner=bob"))
+	if !strings.Contains(pkgBody, "Package storage (bob)") || !strings.Contains(pkgBody, "30 days") {
+		t.Errorf("web /-/packages missing usage/retention info")
+	}
+	b.ok("save bob pkg quota", 200, "/-/admin/users/bob")(b.post("/-/admin/users/bob", "do", "pkg-quota", "max_bytes", "8192", "keep_days", "7", "keep_versions", "2"))
+	if st, err := f.Store.OwnerPackageSettings(ctx, bob.ID); err != nil || st.MaxBytes != 8192 || st.KeepDays != 7 || st.KeepVersions != 2 {
+		t.Errorf("saved bob web settings = %+v, err=%v", st, err)
+	}
+	_ = admin
+}

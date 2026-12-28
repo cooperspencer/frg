@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -161,17 +162,62 @@ func (s *Store) DeleteUpload(ctx context.Context, id string) error {
 }
 
 type Manifest struct {
-	PackageID int64
-	Digest    string
-	MediaType string
-	Size      int64
-	Refs      []string
-	CreatedAt time.Time
+	PackageID     int64
+	Digest        string
+	MediaType     string
+	Size          int64
+	Refs          []string
+	SubjectDigest string
+	ArtifactType  string
+	Annotations   map[string]string
+	CreatedAt     time.Time
+}
+
+const manifestCols = `package_id, digest, media_type, size, refs, subject_digest, artifact_type, annotations, created_at`
+
+func scanManifest(sc interface{ Scan(...any) error }) (*Manifest, error) {
+	var m Manifest
+	var refs, annJSON string
+	var c int64
+	if err := sc.Scan(&m.PackageID, &m.Digest, &m.MediaType, &m.Size, &refs, &m.SubjectDigest, &m.ArtifactType, &annJSON, &c); err != nil {
+		return nil, notFound(err)
+	}
+	m.Refs, m.CreatedAt = strings.Fields(refs), time.Unix(c, 0)
+	if annJSON != "" {
+		_ = json.Unmarshal([]byte(annJSON), &m.Annotations)
+	}
+	return &m, nil
+}
+
+func (s *Store) queryManifests(ctx context.Context, q string, args ...any) ([]*Manifest, error) {
+	rows, err := s.read.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Manifest
+	for rows.Next() {
+		m, err := scanManifest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) PutManifest(ctx context.Context, m *Manifest) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO oci_manifests(package_id,digest,media_type,size,refs,created_at) VALUES (?,?,?,?,?,?)
-		ON CONFLICT(package_id,digest) DO NOTHING`, m.PackageID, m.Digest, m.MediaType, m.Size, strings.Join(m.Refs, " "), now())
+	var annJSON string
+	if len(m.Annotations) > 0 {
+		if b, err := json.Marshal(m.Annotations); err == nil {
+			annJSON = string(b)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO oci_manifests(package_id,digest,media_type,size,refs,subject_digest,artifact_type,annotations,created_at) VALUES (?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(package_id,digest) DO UPDATE SET
+			media_type=excluded.media_type, size=excluded.size, refs=excluded.refs,
+			subject_digest=excluded.subject_digest, artifact_type=excluded.artifact_type, annotations=excluded.annotations`,
+		m.PackageID, m.Digest, m.MediaType, m.Size, strings.Join(m.Refs, " "), m.SubjectDigest, m.ArtifactType, annJSON, now())
 	if err == nil {
 		s.TouchPackage(ctx, m.PackageID)
 	}
@@ -179,36 +225,56 @@ func (s *Store) PutManifest(ctx context.Context, m *Manifest) error {
 }
 
 func (s *Store) ManifestByDigest(ctx context.Context, pkgID int64, digest string) (*Manifest, error) {
-	var m Manifest
-	var refs string
-	var c int64
-	err := s.read.QueryRowContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? AND digest=?`,
-		pkgID, digest).Scan(&m.PackageID, &m.Digest, &m.MediaType, &m.Size, &refs, &c)
-	if err != nil {
-		return nil, notFound(err)
-	}
-	m.Refs, m.CreatedAt = strings.Fields(refs), time.Unix(c, 0)
-	return &m, nil
+	return scanManifest(s.read.QueryRowContext(ctx, `SELECT `+manifestCols+` FROM oci_manifests WHERE package_id=? AND digest=?`, pkgID, digest))
 }
 
 func (s *Store) Manifests(ctx context.Context, pkgID int64) ([]*Manifest, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT package_id, digest, media_type, size, refs, created_at FROM oci_manifests WHERE package_id=? ORDER BY created_at DESC`, pkgID)
-	if err != nil {
-		return nil, err
+	return s.queryManifests(ctx, `SELECT `+manifestCols+` FROM oci_manifests WHERE package_id=? ORDER BY created_at DESC, digest DESC`, pkgID)
+}
+
+// Referrers lists manifests in pkgID whose subject is subjectDigest,
+// optionally filtered to an exact artifactType.
+func (s *Store) Referrers(ctx context.Context, pkgID int64, subjectDigest, artifactType string) ([]*Manifest, error) {
+	if artifactType != "" {
+		return s.queryManifests(ctx, `SELECT `+manifestCols+` FROM oci_manifests WHERE package_id=? AND subject_digest=? AND artifact_type=? ORDER BY created_at ASC, digest ASC`,
+			pkgID, subjectDigest, artifactType)
 	}
-	defer rows.Close()
-	var out []*Manifest
-	for rows.Next() {
-		var m Manifest
-		var refs string
-		var c int64
-		if err := rows.Scan(&m.PackageID, &m.Digest, &m.MediaType, &m.Size, &refs, &c); err != nil {
-			return nil, err
+	return s.queryManifests(ctx, `SELECT `+manifestCols+` FROM oci_manifests WHERE package_id=? AND subject_digest=? ORDER BY created_at ASC, digest ASC`,
+		pkgID, subjectDigest)
+}
+
+// PackageReferrers lists all referrer manifests in pkgID (those with a non-empty subject_digest).
+func (s *Store) PackageReferrers(ctx context.Context, pkgID int64) ([]*Manifest, error) {
+	return s.queryManifests(ctx, `SELECT `+manifestCols+` FROM oci_manifests WHERE package_id=? AND subject_digest > '' ORDER BY created_at DESC, digest DESC`, pkgID)
+}
+
+// DeleteOrphanReferrers removes untagged referrer manifests older than cutoff
+// whose subject manifest no longer exists in the same package.
+func (s *Store) DeleteOrphanReferrers(ctx context.Context, cutoff time.Time) (int64, error) {
+	var total int64
+	// Bounded passes handle chained referrers (referrer of a referrer) without infinite loops.
+	for range 5 {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM oci_manifests
+			WHERE subject_digest <> ''
+			  AND created_at < ?
+			  AND NOT EXISTS (
+				SELECT 1 FROM oci_manifests s
+				WHERE s.package_id = oci_manifests.package_id AND s.digest = oci_manifests.subject_digest
+			  )
+			  AND NOT EXISTS (
+				SELECT 1 FROM oci_tags t
+				WHERE t.package_id = oci_manifests.package_id AND t.digest = oci_manifests.digest
+			  )`, cutoff.Unix())
+		if err != nil {
+			return total, err
 		}
-		m.Refs, m.CreatedAt = strings.Fields(refs), time.Unix(c, 0)
-		out = append(out, &m)
+		n, _ := res.RowsAffected()
+		total += n
+		if n == 0 {
+			break
+		}
 	}
-	return out, rows.Err()
+	return total, nil
 }
 
 // DeleteManifest removes a manifest and every tag pointing at it.
@@ -491,4 +557,109 @@ func (s *Store) DeleteEmptyPackages(ctx context.Context, t time.Time) (int64, er
 		return 0, err
 	}
 	return res.RowsAffected()
+}
+
+// ------------------------------------------------------------------ quotas & settings
+
+// OwnerPackageSettings holds per-owner overrides for package storage quota
+// and retention. -1 means inherit the server default; 0 means unlimited / keep forever.
+type OwnerPackageSettings struct {
+	MaxBytes     int64
+	KeepDays     int
+	KeepVersions int
+}
+
+// DefaultOwnerPackageSettings returns settings that inherit all server defaults.
+func DefaultOwnerPackageSettings() OwnerPackageSettings {
+	return OwnerPackageSettings{MaxBytes: -1, KeepDays: -1, KeepVersions: -1}
+}
+
+func (s *Store) OwnerPackageSettings(ctx context.Context, ownerID int64) (OwnerPackageSettings, error) {
+	out := DefaultOwnerPackageSettings()
+	err := s.read.QueryRowContext(ctx, `SELECT max_bytes, keep_days, keep_versions FROM owner_package_settings WHERE owner_id=?`, ownerID).
+		Scan(&out.MaxBytes, &out.KeepDays, &out.KeepVersions)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, nil
+	}
+	return out, err
+}
+
+func (s *Store) SetOwnerPackageSettings(ctx context.Context, ownerID int64, st OwnerPackageSettings) error {
+	if st.MaxBytes == -1 && st.KeepDays == -1 && st.KeepVersions == -1 {
+		_, err := s.db.ExecContext(ctx, `DELETE FROM owner_package_settings WHERE owner_id=?`, ownerID)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO owner_package_settings(owner_id,max_bytes,keep_days,keep_versions) VALUES (?,?,?,?)
+		ON CONFLICT(owner_id) DO UPDATE SET max_bytes=excluded.max_bytes, keep_days=excluded.keep_days, keep_versions=excluded.keep_versions`,
+		ownerID, st.MaxBytes, st.KeepDays, st.KeepVersions)
+	return err
+}
+
+func (s *Store) AllOwnerPackageSettings(ctx context.Context) (map[int64]OwnerPackageSettings, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT owner_id, max_bytes, keep_days, keep_versions FROM owner_package_settings`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]OwnerPackageSettings{}
+	for rows.Next() {
+		var ownerID int64
+		var st OwnerPackageSettings
+		if err := rows.Scan(&ownerID, &st.MaxBytes, &st.KeepDays, &st.KeepVersions); err != nil {
+			return nil, err
+		}
+		out[ownerID] = st
+	}
+	return out, rows.Err()
+}
+
+// TotalPackageBytes returns the total size of all blobs stored in pkg_blobs
+// using the trigger-maintained O(1) counter in settings.
+func (s *Store) TotalPackageBytes(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.read.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE name='pkg_total_bytes'), 0)`).Scan(&n)
+	return n, err
+}
+
+// OwnerPackageBytes returns the total deduplicated blob bytes referenced by
+// an owner's packages (generic, Linux, and OCI).
+func (s *Store) OwnerPackageBytes(ctx context.Context, ownerID int64) (int64, error) {
+	var n int64
+	err := s.read.QueryRowContext(ctx, `SELECT COALESCE(SUM(b.size), 0) FROM pkg_blobs b WHERE b.digest IN (
+		SELECT f.digest FROM packages p JOIN pkg_files f ON f.package_id=p.id WHERE p.owner_id=?1
+		UNION
+		SELECT lf.digest FROM packages p JOIN pkg_linux_files lf ON lf.package_id=p.id WHERE p.owner_id=?1
+		UNION
+		SELECT l.digest FROM packages p JOIN oci_blob_links l ON l.package_id=p.id WHERE p.owner_id=?1
+		UNION
+		SELECT m.digest FROM packages p JOIN oci_manifests m ON m.package_id=p.id WHERE p.owner_id=?1
+	)`, ownerID).Scan(&n)
+	return n, err
+}
+
+// OwnerHasBlob reports whether ownerID already references digest in any package.
+func (s *Store) OwnerHasBlob(ctx context.Context, ownerID int64, digest string) (bool, error) {
+	var exists bool
+	err := s.read.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM packages p JOIN pkg_files f ON f.package_id=p.id WHERE p.owner_id=?1 AND f.digest=?2
+		UNION ALL
+		SELECT 1 FROM packages p JOIN pkg_linux_files lf ON lf.package_id=p.id WHERE p.owner_id=?1 AND lf.digest=?2
+		UNION ALL
+		SELECT 1 FROM packages p JOIN oci_blob_links l ON l.package_id=p.id WHERE p.owner_id=?1 AND l.digest=?2
+		UNION ALL
+		SELECT 1 FROM packages p JOIN oci_manifests m ON m.package_id=p.id WHERE p.owner_id=?1 AND m.digest=?2
+	)`, ownerID, digest).Scan(&exists)
+	return exists, err
+}
+
+// OwnerBlobRefCount returns how many package entries under ownerID reference digest.
+func (s *Store) OwnerBlobRefCount(ctx context.Context, ownerID int64, digest string) (int, error) {
+	var n int
+	err := s.read.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM packages p JOIN pkg_files f ON f.package_id=p.id WHERE p.owner_id=?1 AND f.digest=?2) +
+		(SELECT COUNT(*) FROM packages p JOIN pkg_linux_files lf ON lf.package_id=p.id WHERE p.owner_id=?1 AND lf.digest=?2) +
+		(SELECT COUNT(*) FROM packages p JOIN oci_blob_links l ON l.package_id=p.id WHERE p.owner_id=?1 AND l.digest=?2) +
+		(SELECT COUNT(*) FROM packages p JOIN oci_manifests m ON m.package_id=p.id WHERE p.owner_id=?1 AND m.digest=?2)`,
+		ownerID, digest).Scan(&n)
+	return n, err
 }

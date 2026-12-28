@@ -163,3 +163,56 @@ func TestMetricsToken(t *testing.T) {
 		t.Error("accepted missing token file")
 	}
 }
+
+func TestPackageQuotaAndRetentionConfig(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Packages.MaxOwnerBytes != 0 || c.Packages.MaxTotalBytes != 0 || c.Packages.KeepDays != 0 || c.Packages.KeepVersions != 0 {
+		t.Fatalf("defaults should be 0 for backward compatibility: %+v", c.Packages)
+	}
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "frg.yaml")
+	yamlCfg := "packages:\n  max_owner_bytes: 1048576\n  max_total_bytes: 10485760\n  keep_days: 30\n  keep_versions: 5\n"
+	if err := os.WriteFile(p, []byte(yamlCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Packages.MaxOwnerBytes != 1048576 || c.Packages.MaxTotalBytes != 10485760 || c.Packages.KeepDays != 30 || c.Packages.KeepVersions != 5 {
+		t.Fatalf("yaml values: %+v", c.Packages)
+	}
+
+	t.Setenv("FRG_PACKAGES_MAX_OWNER_BYTES", "2097152")
+	t.Setenv("FRG_PACKAGES_MAX_TOTAL_BYTES", "20971520")
+	t.Setenv("FRG_PACKAGES_KEEP_DAYS", "14")
+	t.Setenv("FRG_PACKAGES_KEEP_VERSIONS", "3")
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Packages.MaxOwnerBytes != 2097152 || c.Packages.MaxTotalBytes != 20971520 || c.Packages.KeepDays != 14 || c.Packages.KeepVersions != 3 {
+		t.Fatalf("env overrides: %+v", c.Packages)
+	}
+
+	t.Setenv("FRG_PACKAGES_MAX_OWNER_BYTES", "-1")
+	if _, err := Load(""); err == nil {
+		t.Error("accepted negative FRG_PACKAGES_MAX_OWNER_BYTES")
+	}
+
+	t.Setenv("FRG_PACKAGES_MAX_OWNER_BYTES", "")
+	t.Setenv("FRG_PACKAGES_MAX_TOTAL_BYTES", "")
+	t.Setenv("FRG_PACKAGES_KEEP_DAYS", "")
+	t.Setenv("FRG_PACKAGES_KEEP_VERSIONS", "")
+	badYAML := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(badYAML, []byte("packages:\n  keep_days: -5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(badYAML); err == nil {
+		t.Error("accepted negative packages.keep_days in yaml")
+	}
+}

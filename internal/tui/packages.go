@@ -18,6 +18,30 @@ func packagesTab(ctx *Ctx, empty string, load func() []*store.Package) *Tab {
 	t := &Tab{Name: "Packages", List: NewList(st, Column{Title: "TYPE", Width: 10}, Column{Title: "PACKAGE", Flex: 1},
 		Column{Title: "LATEST", Flex: 1}, Column{Title: "UPDATED", Width: 10, Right: true})}
 	t.List.Empty = empty
+	if ctx.User != nil {
+		t.Header = func() string {
+			u, err := ctx.F.PackageUsage(ctx.Ctx, ctx.User, ctx.User)
+			if err != nil {
+				return ""
+			}
+			lim := "unlimited"
+			if u.LimitBytes > 0 {
+				lim = humanSize(u.LimitBytes)
+			}
+			line := fmt.Sprintf(" %s %s / %s", st.Subtle.Render("storage ("+u.Owner+")"), st.Bold.Render(humanSize(u.UsedBytes)), st.Subtle.Render(lim))
+			if u.KeepDays > 0 {
+				ret := fmt.Sprintf("%dd", u.KeepDays)
+				if u.KeepVersions > 0 {
+					ret += fmt.Sprintf(" (keep latest %d)", u.KeepVersions)
+				}
+				line += st.Subtle.Render(" · retention ") + ret
+			}
+			if ctx.User.SiteAdmin() && u.ServerLimitBytes > 0 {
+				line += st.Subtle.Render(" · server ") + humanSize(u.ServerUsedBytes) + "/" + humanSize(u.ServerLimitBytes)
+			}
+			return line
+		}
+	}
 	t.Load = func() []Row {
 		var rows []Row
 		for _, p := range load() {
@@ -94,6 +118,7 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 		return f.PackageAccess(c, ctx.pkgActor(), owner, p.Name)
 	}
 	var t *Tab
+	var tabs []*Tab
 	switch p.Type {
 	case store.PkgContainer:
 		t = &Tab{Name: "Tags", List: NewList(st, Column{Title: "TAG", Flex: 1}, Column{Title: "DIGEST", Width: 14},
@@ -103,7 +128,11 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 			tags, _ := f.Store.Tags(c, p.ID)
 			var rows []Row
 			for _, tg := range tags {
-				rows = append(rows, Row{Cols: []string{st.Bold.Render(tg.Name), st.Faint.Render(shortDigest(tg.Digest)), st.Subtle.Render(f.ImageKind(c, p, tg.Digest)),
+				kind := f.ImageKind(c, p, tg.Digest)
+				if refs, err := f.Referrers(c, p.ID, tg.Digest, ""); err == nil && len(refs) > 0 {
+					kind += fmt.Sprintf(" (+%d ref)", len(refs))
+				}
+				rows = append(rows, Row{Cols: []string{st.Bold.Render(tg.Name), st.Faint.Render(shortDigest(tg.Digest)), st.Subtle.Render(kind),
 					humanSize(f.ImageSize(c, p, tg.Digest)), st.Faint.Render(ago(tg.UpdatedAt))}, Data: pkgItem{version: tg.Name}})
 			}
 			return rows
@@ -194,7 +223,41 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 		}
 		return nil, false
 	}
-	return NewTabPage(ctx, p.FullName()+" ("+p.Type+")", []*Tab{t})
+	tabs = append(tabs, t)
+	if p.Type == store.PkgContainer {
+		rt := &Tab{Name: "Referrers", List: NewList(st, Column{Title: "ARTIFACT TYPE", Flex: 2}, Column{Title: "SUBJECT", Width: 14},
+			Column{Title: "DIGEST", Width: 14}, Column{Title: "SIZE", Width: 9, Right: true}, Column{Title: "PUSHED", Width: 10, Right: true})}
+		rt.List.Empty = "No attached referrers (SBOMs, signatures, attestations)."
+		rt.Load = func() []Row {
+			refs, _ := f.PackageReferrers(c, p.ID)
+			var rows []Row
+			for _, rf := range refs {
+				kind := rf.ArtifactType
+				if kind == "" {
+					kind = rf.MediaType
+				}
+				rows = append(rows, Row{Cols: []string{st.Bold.Render(SanitizeLine(kind)), st.Faint.Render(shortDigest(rf.SubjectDigest)),
+					st.Faint.Render(shortDigest(rf.Digest)), humanSize(rf.Size), st.Faint.Render(ago(rf.CreatedAt))},
+					Data: pkgItem{version: rf.Digest}})
+			}
+			return rows
+		}
+		rt.Keys = []Key{{"d", "delete referrer"}}
+		rt.Handle = func(k string, row *Row) (tea.Cmd, bool) {
+			if k == "d" && row != nil {
+				if access() < store.AccessWrite {
+					return toastErr(fmt.Errorf("you need write access to delete")), true
+				}
+				it := row.Data.(pkgItem)
+				return push(NewConfirm(ctx, "Delete referrer "+shortDigest(it.version)+" of "+p.FullName()+"?", func() tea.Cmd {
+					return do(func() error { return f.DeletePackageVersion(c, ctx.pkgActor(), owner, p, it.version, "") }, "deleted", refreshCmd)
+				})), true
+			}
+			return nil, false
+		}
+		tabs = append(tabs, rt)
+	}
+	return NewTabPage(ctx, p.FullName()+" ("+p.Type+")", tabs)
 }
 
 func shortDigest(d string) string {
