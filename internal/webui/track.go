@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
@@ -244,12 +245,14 @@ func (u *UI) runs(w http.ResponseWriter, r *http.Request) error {
 		}
 		branches = listRefs(refs).Branches
 	}
+	scheds, _ := u.F.RepoSchedules(r.Context(), viewer(r), p.Repo.Repo)
 	return u.render(w, 200, "runs", struct {
 		page
-		Runs     []*store.Run
-		Live     bool
-		Branches []string
-	}{p, rs, live, branches})
+		Runs      []*store.Run
+		Live      bool
+		Branches  []string
+		Schedules []ci.ScheduleInfo
+	}{p, rs, live, branches, scheds})
 }
 
 const maxLogShown = 512 << 10
@@ -290,6 +293,7 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		Job         *store.Job
 		JobReport   *forge.JobReport
 		Deployment  *store.Deployment
+		WaitingNote string
 		Log         template.HTML
 		LogNote     string
 		Cut         bool
@@ -330,14 +334,18 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		data.Log = ansiHTML(b)
+		if !store.IsTerminal(data.Job.Status) {
+			data.WaitingNote = u.F.WaitingFor(ctx, p.Repo.Repo, run, []*store.Job{data.Job})[data.Job.ID]
+		}
 		if len(b) == 0 {
 			data.LogNote = "No output."
 			if x := u.F.LogNote(p.Repo.Repo, run); x != "" {
 				data.LogNote = x
 			} else if !store.IsTerminal(data.Job.Status) {
 				data.LogNote = "Waiting for output…"
-				if s := u.F.WaitingFor(ctx, p.Repo.Repo, run, []*store.Job{data.Job})[data.Job.ID]; s != "" {
-					data.LogNote = s
+				if data.WaitingNote != "" {
+					data.LogNote = data.WaitingNote
+					data.WaitingNote = ""
 				}
 			}
 		}

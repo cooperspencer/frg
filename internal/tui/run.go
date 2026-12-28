@@ -117,8 +117,17 @@ func (p *RunPage) loadJobs() {
 			p.all = append(p.all, j)
 		}
 		name := st.JobName(j, SanitizeLine(j.Name))
+		if j.Stage != "" {
+			name = st.Faint.Render("["+SanitizeLine(j.Stage)+"] ") + name
+		}
 		if j.Environment != "" {
 			name += st.Accent.Render(" [" + SanitizeLine(j.Environment) + "]")
+		}
+		if j.CancelReq && j.Status == store.StatusRunning {
+			name += st.Subtle.Render(" [cancelling]")
+		}
+		if j.AllowFailure && j.Status == store.StatusFailure {
+			name += st.Subtle.Render(" [allowed]")
 		}
 		if links := p.children[j.ID]; len(links) > 0 {
 			ch := links[0]
@@ -129,9 +138,17 @@ func (p *RunPage) loadJobs() {
 			name += st.Accent.Render(label)
 		}
 		if j.Archived {
-			name += st.Faint.Render(fmt.Sprintf(" (previous #%d, attempt %d)", j.ID, j.Attempt))
+			extra := fmt.Sprintf(" (previous #%d, attempt %d", j.ID, j.Attempt)
+			if j.RetryReason != "" {
+				extra += ", " + SanitizeLine(j.RetryReason)
+			}
+			name += st.Faint.Render(extra + ")")
 		} else if j.Attempt > 1 {
-			name += st.Faint.Render(fmt.Sprintf(" (attempt %d)", j.Attempt))
+			extra := fmt.Sprintf(" (attempt %d", j.Attempt)
+			if j.RetryReason != "" {
+				extra += ", " + SanitizeLine(j.RetryReason)
+			}
+			name += st.Faint.Render(extra + ")")
 		}
 		durText := dur(j.Duration())
 		switch j.Status {
@@ -471,6 +488,12 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			return p, toast("follow off")
 		case "c":
 			return p, do(func() error { return f.CancelRun(c, p.ctx.User, p.repo, p.run) }, "cancellation requested", refreshCmd)
+		case "X":
+			if j := p.selectedJob(); j != nil && !j.Archived && !store.IsTerminal(j.Status) {
+				run := p.run
+				return p, do(func() error { return f.CancelJob(c, p.ctx.User, p.repo, run, j.ID) }, "cancelling "+SanitizeLine(j.Name), refreshCmd)
+			}
+			return p, nil
 		case "A":
 			if p.run.Status == store.StatusApproval {
 				return p, approveRun(p.ctx, p.repo, p.run)
@@ -586,6 +609,9 @@ func (p *RunPage) View() string {
 	if r.Actor != "" {
 		head += sep + st.Subtle.Render("by "+SanitizeLine(r.Actor))
 	}
+	if r.CancelReason != "" {
+		head += sep + st.Subtle.Render("cancelled: "+SanitizeLine(r.CancelReason))
+	}
 	if p.parent != nil {
 		plabel := fmt.Sprintf("#%d", p.parent.Number)
 		if p.parent.Repo != p.repo.FullName() {
@@ -601,6 +627,12 @@ func (p *RunPage) View() string {
 	jobTitle := "log"
 	if j := p.selectedJob(); j != nil {
 		jobTitle = st.StatusIcon(j.Status) + " " + st.JobName(j, SanitizeLine(j.Name))
+		if j.Stage != "" {
+			jobTitle += st.Faint.Render(" · stage " + SanitizeLine(j.Stage))
+		}
+		if j.ResourceGroup != "" {
+			jobTitle += st.Faint.Render(" · lock " + SanitizeLine(j.ResourceGroup))
+		}
 		if j.Environment != "" {
 			jobTitle += st.Accent.Render(" · env " + SanitizeLine(j.Environment))
 		}
@@ -609,9 +641,29 @@ func (p *RunPage) View() string {
 			jobTitle += st.Accent.Render(fmt.Sprintf(" · → %s #%d (%s)", SanitizeLine(ch.Repo), ch.Number, ch.Status))
 		}
 		if j.Archived {
-			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d (previous)", j.Attempt))
+			extra := fmt.Sprintf(" · attempt %d", j.Attempt)
+			if j.RetryReason != "" {
+				extra += " (" + SanitizeLine(j.RetryReason) + ")"
+			}
+			jobTitle += st.Faint.Render(extra + " (previous)")
 		} else if j.Attempt > 1 {
-			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d", j.Attempt))
+			extra := fmt.Sprintf(" · attempt %d", j.Attempt)
+			if j.RetryReason != "" {
+				extra += " (" + SanitizeLine(j.RetryReason) + ")"
+			}
+			jobTitle += st.Faint.Render(extra)
+		}
+		if j.CancelReq && j.Status == store.StatusRunning {
+			jobTitle += st.Subtle.Render(" · cancelling")
+		}
+		if j.AllowFailure && j.Status == store.StatusFailure {
+			jobTitle += st.Subtle.Render(" · allowed failure")
+		}
+		if j.FailureReason != "" {
+			jobTitle += st.Subtle.Render(" · " + SanitizeLine(j.FailureReason))
+		}
+		if store.IsTerminal(j.Status) && j.ExitCode != 0 {
+			jobTitle += st.Faint.Render(fmt.Sprintf(" · exit %d", j.ExitCode))
 		}
 		if j.ManualBy != "" {
 			jobTitle += st.Faint.Render(" · started by " + SanitizeLine(j.ManualBy))

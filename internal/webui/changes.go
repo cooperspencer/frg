@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
@@ -250,7 +251,8 @@ type lintFile struct {
 	Warnings   []string
 }
 
-// lint checks the pipeline files of a branch, tag or commit.
+// lint checks the pipeline files of a branch, tag or commit and optionally
+// renders a dry-run execution plan for a simulated event.
 func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	p, g, err := u.repo(r, "runs", "Pipeline files")
@@ -261,12 +263,17 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	event := strings.TrimSpace(r.URL.Query().Get("event"))
+	pathsRaw := strings.TrimSpace(r.URL.Query().Get("paths"))
 	d := struct {
 		page
 		Branches []string
 		Ref      string
+		Event    string
+		Paths    string
 		Files    []lintFile
-	}{page: p, Branches: listRefs(refs).Branches, Ref: r.URL.Query().Get("ref")}
+		Plans    []ci.PipelinePlan
+	}{page: p, Branches: listRefs(refs).Branches, Ref: r.URL.Query().Get("ref"), Event: event, Paths: pathsRaw}
 	if len(refs) > 0 {
 		at, err := splitRef(ctx, g, refs, d.Ref, p.Repo.DefaultBranch)
 		if err != nil || at.Path != "" {
@@ -291,6 +298,21 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 		}
 		for _, f := range slices.Sorted(maps.Keys(errs)) {
 			d.Files = append(d.Files, lintFile{File: f, Err: errs[f].Error()})
+		}
+		if event != "" {
+			var changed []string
+			for _, part := range strings.Split(pathsRaw, ",") {
+				if part = strings.TrimSpace(part); part != "" {
+					changed = append(changed, part)
+				}
+			}
+			if plans, perr := u.F.PlanPipelines(ctx, viewer(r), p.Repo.Repo, at.Rev, ci.PlanRequest{
+				Event:        event,
+				Ref:          at.Rev,
+				ChangedFiles: changed,
+			}); perr == nil {
+				d.Plans = plans
+			}
 		}
 	}
 	return u.render(w, 200, "lint", d)

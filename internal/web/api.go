@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -150,29 +151,36 @@ func toIssue(i *store.Issue) issueDTO {
 }
 
 type runDTO struct {
-	Number          int64          `json:"number"`
-	Pipeline        string         `json:"pipeline"`
-	File            string         `json:"file"`
-	Trigger         string         `json:"trigger"`
-	Ref             string         `json:"ref"`
-	SHA             string         `json:"sha"`
-	HeadSHA         string         `json:"head_sha,omitempty"`
-	BaseSHA         string         `json:"base_sha,omitempty"`
-	MergeResult     bool           `json:"merge_result,omitempty"`
-	PR              int64          `json:"pr_number,omitempty"`
-	Actor           string         `json:"actor,omitempty"`
-	Status          string         `json:"status"`
-	Error           string         `json:"error,omitempty"`
-	Warnings        []string       `json:"warnings,omitempty"`
-	ParentRunID     int64          `json:"parent_run_id,omitempty"`
-	ParentRepo      string         `json:"parent_repo,omitempty"`
-	ParentRunNumber int64          `json:"parent_run_number,omitempty"`
-	Created         time.Time      `json:"created_at"`
-	Started         *time.Time     `json:"started_at,omitempty"`
-	Finished        *time.Time     `json:"finished_at,omitempty"`
-	History         []jobDTO       `json:"previous_attempts,omitempty"`
-	Jobs            []jobDTO       `json:"jobs,omitempty"`
-	Reports         []jobReportDTO `json:"reports,omitempty"`
+	Number           int64             `json:"number"`
+	Pipeline         string            `json:"pipeline"`
+	File             string            `json:"file"`
+	Trigger          string            `json:"trigger"`
+	Ref              string            `json:"ref"`
+	SHA              string            `json:"sha"`
+	HeadSHA          string            `json:"head_sha,omitempty"`
+	BaseSHA          string            `json:"base_sha,omitempty"`
+	MergeResult      bool              `json:"merge_result,omitempty"`
+	PR               int64             `json:"pr_number,omitempty"`
+	Actor            string            `json:"actor,omitempty"`
+	Status           string            `json:"status"`
+	Error            string            `json:"error,omitempty"`
+	Warnings         []string          `json:"warnings,omitempty"`
+	ConcurrencyGroup string            `json:"concurrency_group,omitempty"`
+	Supersede        bool              `json:"supersede,omitempty"`
+	CancelReason     string            `json:"cancel_reason,omitempty"`
+	CancelledBy      string            `json:"cancelled_by,omitempty"`
+	TimeoutAt        *time.Time        `json:"timeout_at,omitempty"`
+	Depth            int               `json:"depth,omitempty"`
+	Inputs           map[string]string `json:"inputs,omitempty"`
+	ParentRunID      int64             `json:"parent_run_id,omitempty"`
+	ParentRepo       string            `json:"parent_repo,omitempty"`
+	ParentRunNumber  int64             `json:"parent_run_number,omitempty"`
+	Created          time.Time         `json:"created_at"`
+	Started          *time.Time        `json:"started_at,omitempty"`
+	Finished         *time.Time        `json:"finished_at,omitempty"`
+	History          []jobDTO          `json:"previous_attempts,omitempty"`
+	Jobs             []jobDTO          `json:"jobs,omitempty"`
+	Reports          []jobReportDTO    `json:"reports,omitempty"`
 }
 
 type jobReportDTO struct {
@@ -234,29 +242,48 @@ func toJobReports(in []*forge.JobReport) []jobReportDTO {
 	return out
 }
 
+type childRunDTO struct {
+	RunID    int64  `json:"run_id"`
+	Repo     string `json:"repo"`
+	Number   int64  `json:"number"`
+	Pipeline string `json:"pipeline"`
+	Status   string `json:"status"`
+}
+
 type jobDTO struct {
-	ID             int64      `json:"id"`
-	Key            string     `json:"key"`
-	Name           string     `json:"name"`
-	Status         string     `json:"status"`
-	Runner         string     `json:"runner,omitempty"`
-	ExitCode       int        `json:"exit_code"`
-	Attempt        int        `json:"attempt"`
-	RetryReason    string     `json:"retry_reason,omitempty"`
-	ManualBy       string     `json:"manual_by,omitempty"`
-	Environment    string     `json:"environment,omitempty"`
-	EnvironmentURL string     `json:"environment_url,omitempty"`
-	ApprovedBy     string     `json:"approved_by,omitempty"`
-	ApprovedAt     *time.Time `json:"approved_at,omitempty"`
-	DueAt          *time.Time `json:"due_at,omitempty"`
-	Needs          []string   `json:"needs,omitempty"`
-	ChildRunID     int64      `json:"child_run_id,omitempty"`
-	ChildRepo      string     `json:"child_repo,omitempty"`
-	ChildRunNumber int64      `json:"child_run_number,omitempty"`
-	ChildStatus    string     `json:"child_status,omitempty"`
-	Started        *time.Time `json:"started_at,omitempty"`
-	Finished       *time.Time `json:"finished_at,omitempty"`
-	Waiting        string     `json:"waiting,omitempty"` // queued, review, manual or delayed: what for
+	ID             int64             `json:"id"`
+	Key            string            `json:"key"`
+	Name           string            `json:"name"`
+	Stage          string            `json:"stage,omitempty"`
+	Status         string            `json:"status"`
+	Runner         string            `json:"runner,omitempty"`
+	Labels         []string          `json:"labels,omitempty"`
+	ExitCode       int               `json:"exit_code"`
+	FailureReason  string            `json:"failure_reason,omitempty"`
+	AllowFailure   bool              `json:"allow_failure,omitempty"`
+	CancelReq      bool              `json:"cancel_requested,omitempty"`
+	Interruptible  bool              `json:"interruptible"`
+	ResourceGroup  string            `json:"resource_group,omitempty"`
+	Matrix         map[string]string `json:"matrix,omitempty"`
+	ParallelIndex  int               `json:"parallel_index,omitempty"`
+	ParallelTotal  int               `json:"parallel_total,omitempty"`
+	Attempt        int               `json:"attempt"`
+	RetryReason    string            `json:"retry_reason,omitempty"`
+	ManualBy       string            `json:"manual_by,omitempty"`
+	Environment    string            `json:"environment,omitempty"`
+	EnvironmentURL string            `json:"environment_url,omitempty"`
+	ApprovedBy     string            `json:"approved_by,omitempty"`
+	ApprovedAt     *time.Time        `json:"approved_at,omitempty"`
+	DueAt          *time.Time        `json:"due_at,omitempty"`
+	Needs          []string          `json:"needs,omitempty"`
+	ChildRunID     int64             `json:"child_run_id,omitempty"`
+	ChildRepo      string            `json:"child_repo,omitempty"`
+	ChildRunNumber int64             `json:"child_run_number,omitempty"`
+	ChildStatus    string            `json:"child_status,omitempty"`
+	ChildRuns      []childRunDTO     `json:"child_runs,omitempty"`
+	Started        *time.Time        `json:"started_at,omitempty"`
+	Finished       *time.Time        `json:"finished_at,omitempty"`
+	Waiting        string            `json:"waiting,omitempty"` // queued, review, manual or delayed: what for
 }
 
 func optTime(t time.Time) *time.Time {
@@ -267,16 +294,38 @@ func optTime(t time.Time) *time.Time {
 }
 
 func toRun(r *store.Run) runDTO {
+	var inputs map[string]string
+	if r.InputsJSON != "" {
+		_ = json.Unmarshal([]byte(r.InputsJSON), &inputs)
+	}
 	return runDTO{Number: r.Number, Pipeline: r.Pipeline, File: r.File, Trigger: r.Trigger, Ref: r.Ref, SHA: r.SHA,
 		HeadSHA: r.HeadSHA, BaseSHA: r.BaseSHA, MergeResult: r.IsMergeResult(), PR: r.PRNumber,
-		Actor: r.Actor, Status: r.Status, Error: r.Error, Warnings: r.Warnings, Created: r.CreatedAt, Started: optTime(r.StartedAt), Finished: optTime(r.FinishedAt)}
+		Actor: r.Actor, Status: r.Status, Error: r.Error, Warnings: r.Warnings,
+		ConcurrencyGroup: r.Group, Supersede: r.Supersede, CancelReason: r.CancelReason, CancelledBy: r.CancelledBy,
+		TimeoutAt: optTime(r.TimeoutAt), Depth: r.Depth, Inputs: inputs,
+		Created: r.CreatedAt, Started: optTime(r.StartedAt), Finished: optTime(r.FinishedAt)}
 }
 
 func toJob(j *store.Job) jobDTO {
-	return jobDTO{ID: j.ID, Key: j.Key, Name: j.Name, Status: j.Status, Runner: j.Runner, ExitCode: j.ExitCode, Attempt: j.Attempt,
+	dto := jobDTO{ID: j.ID, Key: j.Key, Name: j.Name, Stage: j.Stage, Status: j.Status, Runner: j.Runner, Labels: j.Labels,
+		ExitCode: j.ExitCode, FailureReason: j.FailureReason, AllowFailure: j.AllowFailure, CancelReq: j.CancelReq,
+		Interruptible: j.Interruptible, ResourceGroup: j.ResourceGroup, Attempt: j.Attempt,
 		RetryReason: j.RetryReason, ManualBy: j.ManualBy, Environment: j.Environment, EnvironmentURL: j.EnvironmentURL,
 		ApprovedBy: j.ApprovedBy, ApprovedAt: optTime(j.ApprovedAt), DueAt: optTime(j.DueAt), Needs: j.Needs,
 		Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
+	if j.Spec != "" {
+		var meta struct {
+			Matrix        map[string]string `json:"matrix"`
+			ParallelIndex int               `json:"parallel_index"`
+			ParallelTotal int               `json:"parallel_total"`
+		}
+		if json.Unmarshal([]byte(j.Spec), &meta) == nil {
+			dto.Matrix = meta.Matrix
+			dto.ParallelIndex = meta.ParallelIndex
+			dto.ParallelTotal = meta.ParallelTotal
+		}
+	}
+	return dto
 }
 
 // ---------------------------------------------------------------- routes
@@ -289,6 +338,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("DELETE "+R+"/tags/{name...}", "code:write", s.deleteNamed(s.F.DeleteTag))
 	h("DELETE "+R+"/releases/{name...}", "code:write", s.deleteNamed(s.F.DeleteRelease))
 	h("GET "+R+"/ci/lint", "code:read ci:read", s.lintPipelines)
+	h("POST "+R+"/ci/lint", "code:read ci:read", s.lintRawPipeline)
+	h("POST "+R+"/ci/plan", "code:read ci:read", s.planPipelines)
+	h("GET "+R+"/ci/schedules", "ci:read", s.repoSchedules)
+	h("GET /api/v1/ci/queue", "ci:read", s.activeQueue)
 	h("PUT "+R+"/watch", "issues:write", s.watchRepo)
 	h("DELETE "+R+"/watch", "issues:write", s.watchRepo)
 	h("POST /api/v1/notifications/read", "issues:write", s.readNotifications)
@@ -387,6 +440,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/rerun", "ci:write", s.rerunRun)
 	h("POST "+R+"/runs/{n}/jobs/{id}/start", "ci:write", s.startJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
+	h("POST "+R+"/runs/{n}/jobs/{id}/cancel", "ci:write", s.cancelJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/debug", "ci:write", s.debugJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/approve", "ci:write", s.approveDeployment)
 	h("POST "+R+"/runs/{n}/jobs/{id}/reject", "ci:write", s.rejectDeployment)
@@ -1605,11 +1659,16 @@ func (s *Server) triggerRun(w http.ResponseWriter, r *http.Request, u *store.Use
 	if err != nil {
 		return err
 	}
-	var req struct{ Ref, Pipeline string }
+	var req struct {
+		Ref      string            `json:"ref"`
+		Pipeline string            `json:"pipeline"`
+		Inputs   map[string]string `json:"inputs"`
+		Env      map[string]string `json:"env"`
+	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	runs, err := s.F.TriggerManual(r.Context(), u, rp, req.Ref, req.Pipeline)
+	runs, err := s.F.TriggerManualWithOptions(r.Context(), u, rp, req.Ref, req.Pipeline, req.Inputs, req.Env)
 	if err != nil {
 		return err
 	}
@@ -1640,6 +1699,11 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 		x := toJob(j)
 		if links := children[j.ID]; len(links) > 0 {
 			x.ChildRunID, x.ChildRepo, x.ChildRunNumber, x.ChildStatus = links[0].RunID, links[0].Repo, links[0].Number, links[0].Status
+			for _, ln := range links {
+				x.ChildRuns = append(x.ChildRuns, childRunDTO{
+					RunID: ln.RunID, Repo: ln.Repo, Number: ln.Number, Pipeline: ln.Pipeline, Status: ln.Status,
+				})
+			}
 		}
 		if j.Archived {
 			d.History = append(d.History, x)
@@ -1699,6 +1763,22 @@ func (s *Server) rerunRun(w http.ResponseWriter, r *http.Request, u *store.User)
 	}
 	failed := r.URL.Query().Get("failed") == "true"
 	if err := s.F.RerunRun(r.Context(), u, rp, run, failed); err != nil {
+		return err
+	}
+	w.WriteHeader(202)
+	return nil
+}
+
+func (s *Server) cancelJob(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, run, err := s.run(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	if err := s.F.CancelJob(r.Context(), u, rp, run, id); err != nil {
 		return err
 	}
 	w.WriteHeader(202)

@@ -426,12 +426,33 @@ func (u *UI) compare(r *http.Request, d *newPullPage, g *gitx.Repo, head *store.
 
 // ---------------------------------------------------------------- pipelines
 
+func parseKeyValueLines(raw string) map[string]string {
+	var out map[string]string
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return out
+}
+
 func (u *UI) trigger(w http.ResponseWriter, r *http.Request) error {
 	p, _, err := u.repo(r, "runs", "")
 	if err != nil {
 		return err
 	}
-	runs, err := u.F.TriggerManual(r.Context(), viewer(r), p.Repo.Repo, r.PostFormValue("ref"), strings.TrimSpace(r.PostFormValue("pipeline")))
+	inputs := parseKeyValueLines(r.PostFormValue("inputs"))
+	env := parseKeyValueLines(r.PostFormValue("env"))
+	runs, err := u.F.TriggerManualWithOptions(r.Context(), viewer(r), p.Repo.Repo, r.PostFormValue("ref"), strings.TrimSpace(r.PostFormValue("pipeline")), inputs, env)
 	if err != nil {
 		return err
 	}
@@ -459,6 +480,15 @@ func (u *UI) runAction(w http.ResponseWriter, r *http.Request) error {
 	switch r.PathValue("action") {
 	case "cancel":
 		err = u.F.CancelRun(ctx, me, p.Repo.Repo, run)
+	case "cancel-job":
+		id, e := strconv.ParseInt(r.PostFormValue("job"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		if e := u.F.CancelJob(ctx, me, p.Repo.Repo, run, id); e != nil {
+			return e
+		}
+		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, id))
 	case "approve":
 		err = u.F.ApproveRun(ctx, me, p.Repo.Repo, run)
 	case "rerun":

@@ -3,8 +3,12 @@ package web
 import (
 	"cmp"
 	"context"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -161,10 +165,114 @@ func (s *Server) lintPipelines(w http.ResponseWriter, r *http.Request, u *store.
 	pipes, errs := s.F.CI.LintPipelines(r.Context(), g, sha)
 	out := map[string]any{}
 	for file, p := range pipes {
-		out[file] = map[string]any{"warnings": p.Warnings, "jobs": p.Expand(p.Name)}
+		out[file] = map[string]any{"warnings": p.Warnings, "stages": p.Stages, "inputs": p.Inputs, "jobs": p.Expand(p.Name)}
 	}
 	for file, err := range errs {
 		out[file] = map[string]string{"error": err.Error()}
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) lintRawPipeline(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	repo, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	var raw []byte
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") {
+		var req struct {
+			YAML string `json:"yaml"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		raw = []byte(req.YAML)
+	} else {
+		body, err := io.ReadAll(io.LimitReader(r.Body, (1<<20)+1))
+		if err != nil {
+			return err
+		}
+		raw = body
+	}
+	p, err := s.F.LintRawPipeline(r.Context(), u, repo, raw)
+	if err != nil {
+		writeJSON(w, 200, map[string]any{"valid": false, "error": err.Error()})
+		return nil
+	}
+	writeJSON(w, 200, map[string]any{
+		"valid":    true,
+		"name":     p.Name,
+		"version":  p.Version,
+		"stages":   p.Stages,
+		"inputs":   p.Inputs,
+		"warnings": p.Warnings,
+		"jobs":     p.Expand(p.Name),
+	})
+	return nil
+}
+
+func (s *Server) planPipelines(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	repo, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	var req ci.PlanRequest
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	ref := cmp.Or(req.Ref, r.URL.Query().Get("ref"), repo.DefaultBranch)
+	plans, err := s.F.PlanPipelines(r.Context(), u, repo, ref, req)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, plans)
+	return nil
+}
+
+func (s *Server) repoSchedules(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	repo, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	scheds, err := s.F.RepoSchedules(r.Context(), u, repo)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, scheds)
+	return nil
+}
+
+func (s *Server) activeQueue(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	limit := 100
+	if q := r.URL.Query().Get("limit"); q != "" {
+		if n, err := strconv.Atoi(q); err == nil && n > 0 && n <= 200 {
+			limit = n
+		}
+	}
+	items, err := s.F.ActiveQueue(r.Context(), u, limit)
+	if err != nil {
+		return err
+	}
+	type queueItemDTO struct {
+		Repo      string `json:"repo"`
+		RunNumber int64  `json:"run_number"`
+		Pipeline  string `json:"pipeline"`
+		Ref       string `json:"ref"`
+		Job       jobDTO `json:"job"`
+	}
+	out := make([]queueItemDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, queueItemDTO{
+			Repo:      it.Repo,
+			RunNumber: it.RunNumber,
+			Pipeline:  it.Pipeline,
+			Ref:       it.Ref,
+			Job:       toJob(it.Job),
+		})
 	}
 	writeJSON(w, 200, out)
 	return nil

@@ -1391,8 +1391,22 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 // ------------------------------------------------------------------ CI
 
 func (f *Forge) TriggerManual(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string) ([]*store.Run, error) {
+	return f.TriggerManualWithOptions(ctx, actor, r, ref, pipeline, nil, nil)
+}
+
+// TriggerManualWithOptions starts one or more pipelines manually with optional
+// typed inputs and pipeline variable overrides.
+func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string, inputs, env map[string]string) ([]*store.Run, error) {
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
+	}
+	for k, v := range env {
+		if err := ci.ValidEnvName(k); err != nil {
+			return nil, fmt.Errorf("invalid variable %q: %w", k, err)
+		}
+		if strings.IndexByte(v, 0) >= 0 || len(v) > ci.MaxTriggerInputBytes {
+			return nil, fmt.Errorf("invalid variable value for %q", k)
+		}
 	}
 	if ref == "" {
 		ref = r.DefaultBranch
@@ -1408,7 +1422,10 @@ func (f *Forge) TriggerManual(ctx context.Context, actor *store.User, r *store.R
 		}
 		full = ref
 	}
-	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline, Protected: f.onProtected(ctx, r, full, sha)})
+	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{
+		Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline,
+		Protected: f.onProtected(ctx, r, full, sha), Inputs: inputs, Env: env,
+	})
 	if err == nil && len(runs) == 0 {
 		return nil, fmt.Errorf("no pipeline accepts manual triggers (add `on: {manual: true}` or name one explicitly)")
 	}

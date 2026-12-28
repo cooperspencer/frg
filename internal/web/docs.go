@@ -47,6 +47,11 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | DeleteTag | DELETE .../tags/{name...} | code:write | — | yes | yes |
 | DeleteRelease | DELETE .../releases/{name...} | code:write | — | yes | yes |
 | LintPipelines | GET .../ci/lint | code:read ci:read | yes | — | yes |
+| LintRawPipeline | POST .../ci/lint | code:read ci:read | yes | — | — |
+| PlanPipelines | POST .../ci/plan | code:read ci:read | yes | — | yes |
+| RepoSchedules | GET .../ci/schedules | ci:read | yes | — | yes |
+| ActiveQueue | GET /api/v1/ci/queue | ci:read | yes | — | — |
+| CancelJob | POST .../runs/{n}/jobs/{id}/cancel | ci:write | yes | yes | yes |
 | WatchRepo | PUT .../watch | issues:write | yes | yes | yes |
 | WatchRepo | DELETE .../watch | issues:write | yes | yes | yes |
 | ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
