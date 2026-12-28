@@ -68,10 +68,12 @@ type Pipeline struct {
 	Env         map[string]string `yaml:"env"`
 	Jobs        map[string]*Job   `yaml:"jobs"`
 
-	// Warnings are parts of the file that have no effect, see WarningNote.
+	// Warnings is retained for compatibility; strict validation now rejects
+	// invalid pipeline constructs as errors instead of warnings.
 	Warnings []string `yaml:"-"`
 
-	order []string // job keys in file order
+	order   []string   // job keys in file order
+	envNode *yaml.Node // top-level env AST node for post-include matrix validation
 }
 
 type Triggers struct {
@@ -634,7 +636,12 @@ func decodePipeline(data []byte) (*Pipeline, error) {
 			return nil, fmt.Errorf("job %q is empty", k)
 		}
 	}
-	p.Warnings = p.lint(&root)
+	if err := p.lintFile(&root); err != nil {
+		return nil, err
+	}
+	if len(root.Content) > 0 {
+		p.envNode = child(root.Content[0], "env")
+	}
 	return &p, nil
 }
 
@@ -644,6 +651,9 @@ func (p *Pipeline) validate() error {
 	}
 	if len(p.Jobs) == 0 {
 		return fmt.Errorf("pipeline has no jobs")
+	}
+	if err := p.lintEnv(); err != nil {
+		return err
 	}
 	for k, v := range p.Env {
 		if err := ValidEnvName(k); err != nil {

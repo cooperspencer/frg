@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestWarnings(t *testing.T) {
+func TestStrictValidation(t *testing.T) {
 	job := func(s string) string { return "jobs:\n  a:\n    image: x\n    steps: [x]\n" + s }
 	for name, c := range map[string]struct {
 		yaml string
@@ -27,44 +27,60 @@ func TestWarnings(t *testing.T) {
 		"trigger filter":      {"on:\n  push:\n    branch: [main]\n" + job(""), []string{`line 3: unknown key "branch" in on.push`}},
 		"schedule":            {"on:\n  schedule:\n    - cron: \"@daily\"\n      tz: UTC\n" + job(""), []string{`line 4: unknown key "tz" in on.schedule`}},
 		"trigger, no value":   {"on:\n  push:\n" + job(""), []string{`line 2: "push" in "on" has no value, so it starts nothing: write push: {}`}},
+		"pr, no value":        {"on:\n  pull_request:\n" + job(""), []string{`line 2: "pull_request" in "on" has no value, so it starts nothing: write pull_request: {}`}},
 		"always":              {job("    if: always\n"), nil},
 		"if":                  {job("    if: on_failure\n"), nil},
+		"unsupported if":      {job("    if: bogus\n"), []string{`line 5: job "a": invalid if expression "bogus"`}},
+		"unsupported step if": {"jobs:\n  a:\n    image: x\n    steps:\n      - run: x\n        if: bogus\n", []string{`line 6: job "a": invalid if expression "bogus"`}},
 		"matrix in the image": {"jobs:\n  a:\n    image: x:${{ matrix.nope }}\n    steps: [x]\n", []string{`line 3: job "a": there is no matrix value "nope"`}},
 		"matrix":              {job("    matrix: {v: [\"1\"]}\n    env: {A: \"${{ matrix.v }}\"}\n"), nil},
 		"matrix in env":       {"env: {A: \"${{ matrix.v }}\", B: \"${{ matrix.w }}\"}\n" + job("    matrix: {v: [\"1\"]}\n"), []string{`line 1: env: there is no matrix value "w"`}},
 		"matrix in artifacts": {job("    matrix: {v: [\"1\"]}\n    artifacts: [\"${{ matrix.v }}\"]\n"), []string{`line 6: job "a": ${{ … }} is not replaced in artifacts`}},
 		"control characters":  {job("    \"a\\e[31m\\nb\": 1\n"), []string{`line 5: unknown key "a\x1b[31m\nb" in jobs.a`}},
 		"alias as key":        {"x-k: &k a\njobs:\n  *k :\n    image: x\n    steps: [x]\n    opt: never\n", []string{`line 6: unknown key "opt" in jobs.a`}},
+		"x- inside job":       {job("    x-local: 1\n"), []string{`line 5: unknown key "x-local" in jobs.a`}},
 	} {
 		p, err := Parse([]byte(c.yaml))
-		if err != nil {
-			t.Errorf("%s: %v", name, err)
+		if len(c.want) == 0 {
+			if err != nil {
+				t.Errorf("%s: unexpected error: %v", name, err)
+				continue
+			}
+			if len(p.Warnings) != 0 {
+				t.Errorf("%s: unexpected warnings: %q", name, p.Warnings)
+			}
+			if n := len(p.Expand("")); n == 0 {
+				t.Errorf("%s: no jobs", name)
+			}
 			continue
 		}
-		if !slices.Equal(p.Warnings, c.want) {
-			t.Errorf("%s:\n got %q\nwant %q", name, p.Warnings, c.want)
+		if err == nil {
+			t.Errorf("%s: expected error %q, got nil", name, c.want)
+			continue
 		}
-		if n := len(p.Expand("")); n == 0 {
-			t.Errorf("%s: no jobs", name)
+		got := strings.Split(err.Error(), "\n")
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s:\n got %q\nwant %q", name, got, c.want)
 		}
 	}
 }
 
-func TestWarningsAreBounded(t *testing.T) {
+func TestValidationErrorsAreBounded(t *testing.T) {
 	var b strings.Builder
 	b.WriteString("jobs:\n  a:\n    image: x\n    steps: [x]\n")
 	for i := range 5000 {
 		fmt.Fprintf(&b, "    %s%d: x\n", strings.Repeat("k", 100), i)
 	}
-	p, err := Parse([]byte(b.String()))
-	if err != nil {
-		t.Fatal(err)
+	_, err := Parse([]byte(b.String()))
+	if err == nil {
+		t.Fatal("expected error for 5000 unknown keys")
 	}
-	if n := len(p.Warnings); n != maxWarnings+1 || p.Warnings[n-1] != "and 4980 more" {
-		t.Errorf("%d warnings, the last is %q", n, p.Warnings[n-1])
+	lines := strings.Split(err.Error(), "\n")
+	if n := len(lines); n != maxValidationErrors+1 || lines[n-1] != "and 4980 more" {
+		t.Errorf("%d error lines, the last is %q", n, lines[n-1])
 	}
-	if n := len(strings.Join(p.Warnings, "\n")); n > 4000 {
-		t.Errorf("%d bytes of warnings", n)
+	if n := len(err.Error()); n > 4000 {
+		t.Errorf("%d bytes of error output", n)
 	}
 }
 
@@ -76,7 +92,7 @@ func TestEmptyMatrix(t *testing.T) {
 	}
 }
 
-// The documented examples and frg's own pipeline have nothing to warn about.
+// The documented examples and frg's own pipeline parse cleanly with zero errors.
 func TestExamplesHaveNoWarnings(t *testing.T) {
 	own, err := os.ReadFile("../../.frg.yml")
 	if err != nil {

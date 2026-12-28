@@ -1,60 +1,117 @@
 package ci
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
-// Parts of a pipeline file that have no effect: unknown keys, unsupported
-// conditions, matrix values that don't exist. They are warnings for one
-// release, so that existing pipelines keep running, and errors after that.
+// Parts of a pipeline file that have no effect — unknown keys, null triggers,
+// unsupported conditions, unknown matrix references, and expressions in
+// artifacts — are rejected as validation errors with line numbers.
 
-// WarningNote introduces a pipeline's warnings.
-const WarningNote = "Parts of this pipeline file have no effect. The next release of frg will refuse it:"
+// WarningNote introduces historical pipeline warnings stored on older runs.
+const WarningNote = "Parts of this pipeline file had no effect:"
 
-// maxWarnings bounds what is stored with every run.
-const maxWarnings = 20
+// maxValidationErrors bounds the number of issues reported for a single file.
+const maxValidationErrors = 20
 
-type warnings struct {
+type validationErrors struct {
 	list []string
 	more int
 }
 
-func (w *warnings) add(n *yaml.Node, format string, a ...any) {
+func (v *validationErrors) add(n *yaml.Node, format string, a ...any) {
 	s := fmt.Sprintf(format, a...)
 	if n != nil {
 		s = fmt.Sprintf("line %d: ", n.Line) + s
 	}
 	switch {
-	case slices.Contains(w.list, s): // an anchor used several times
-	case len(w.list) < maxWarnings:
-		w.list = append(w.list, s)
+	case slices.Contains(v.list, s): // an anchor used several times
+	case len(v.list) < maxValidationErrors:
+		v.list = append(v.list, s)
 	default:
-		w.more++
+		v.more++
 	}
 }
 
-// lint finds what p, decoded from root, silently leaves out.
-func (p *Pipeline) lint(root *yaml.Node) []string {
+func (v *validationErrors) err() error {
+	if len(v.list) == 0 {
+		return nil
+	}
+	lines := v.list
+	if v.more > 0 {
+		lines = append(slices.Clone(lines), fmt.Sprintf("and %d more", v.more))
+	}
+	return errors.New(strings.Join(lines, "\n"))
+}
+
+// lintFile rejects parts of a pipeline file (decoded from root) that would
+// silently have no effect, preserving YAML line numbers.
+func (p *Pipeline) lintFile(root *yaml.Node) error {
 	if len(root.Content) == 0 {
 		return nil
 	}
-	w := &warnings{}
+	v := &validationErrors{}
 	doc := root.Content[0]
-	w.unknownKeys(doc, reflect.TypeFor[Pipeline](), "")
+	v.unknownKeys(doc, reflect.TypeFor[Pipeline](), "")
 
 	on := child(doc, "on")
 	for _, ev := range []string{"push", "pull_request"} {
 		if n := child(on, ev); n != nil && n.Tag == "!!null" {
-			w.add(n, "%q in \"on\" has no value, so it starts nothing: write %s: {}", ev, ev)
+			v.add(n, "%q in \"on\" has no value, so it starts nothing: write %s: {}", ev, ev)
 		}
 	}
-	w.matrixRefs(child(doc, "env"), "env", func(key string) bool {
+	jobs := child(doc, "jobs")
+	cond := results{run: &store.Run{}}
+	for _, key := range p.JobOrder() {
+		n, j := child(jobs, key), p.Jobs[key]
+		where := "job \"" + clip(key) + "\""
+		v.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
+		if a := child(n, "artifacts"); a != nil {
+			for _, s := range scalars(a) {
+				if exprRe.MatchString(s.Value) {
+					v.add(s, "%s: ${{ … }} is not replaced in artifacts", where)
+				}
+			}
+		}
+		if j.If != "" {
+			if _, err := cond.matches(j.If, j.Needs); err != nil {
+				v.add(child(n, "if"), "%s: %v", where, err)
+			}
+		}
+		if steps := target(child(n, "steps")); steps != nil && steps.Kind == yaml.SequenceNode {
+			for i, s := range j.Steps {
+				if s.If == "" {
+					continue
+				}
+				if _, err := cond.matches(s.If, j.Needs); err != nil {
+					var sn *yaml.Node
+					if i < len(steps.Content) {
+						sn = child(steps.Content[i], "if")
+					}
+					v.add(sn, "%s: %v", where, err)
+				}
+			}
+		}
+	}
+	return v.err()
+}
+
+// lintEnv checks top-level env ${{ matrix.* }} references against all jobs in
+// p (including jobs imported via include).
+func (p *Pipeline) lintEnv() error {
+	if p.envNode == nil {
+		return nil
+	}
+	v := &validationErrors{}
+	v.matrixRefs(p.envNode, "env", func(key string) bool {
 		for _, j := range p.Jobs {
 			if _, ok := j.Matrix[key]; ok {
 				return true
@@ -62,23 +119,7 @@ func (p *Pipeline) lint(root *yaml.Node) []string {
 		}
 		return false
 	})
-	jobs := child(doc, "jobs")
-	for _, key := range p.JobOrder() {
-		n, j := child(jobs, key), p.Jobs[key]
-		where := "job \"" + clip(key) + "\""
-		w.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
-		if a := child(n, "artifacts"); a != nil {
-			for _, s := range scalars(a) {
-				if exprRe.MatchString(s.Value) {
-					w.add(s, "%s: ${{ … }} is not replaced in artifacts", where)
-				}
-			}
-		}
-	}
-	if w.more > 0 {
-		w.list = append(w.list, fmt.Sprintf("and %d more", w.more))
-	}
-	return w.list
+	return v.err()
 }
 
 // clip keeps text from a pipeline file short, printable and on one line.
@@ -93,7 +134,7 @@ func clip(s string) string {
 
 // unknownKeys walks n along the type it was decoded into. (KnownFields of
 // yaml.Decoder stops at types with an UnmarshalYAML method.)
-func (w *warnings) unknownKeys(n *yaml.Node, t reflect.Type, where string) {
+func (v *validationErrors) unknownKeys(n *yaml.Node, t reflect.Type, where string) {
 	n = target(n)
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
@@ -101,60 +142,61 @@ func (w *warnings) unknownKeys(n *yaml.Node, t reflect.Type, where string) {
 	switch {
 	case t.Kind() == reflect.Slice && n.Kind == yaml.SequenceNode:
 		for _, c := range n.Content {
-			w.unknownKeys(c, t.Elem(), where)
+			v.unknownKeys(c, t.Elem(), where)
 		}
 	case t.Kind() == reflect.Map && n.Kind == yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
+			k, val := n.Content[i], n.Content[i+1]
 			if k.Tag == "!!merge" {
-				w.merged(v, t, where)
+				v.merged(val, t, where)
 				continue
 			}
-			w.unknownKeys(v, t.Elem(), where+"."+clip(target(k).Value))
+			v.unknownKeys(val, t.Elem(), where+"."+clip(target(k).Value))
 		}
 	case t.Kind() == reflect.Struct && n.Kind == yaml.MappingNode:
 		fields := map[string]reflect.Type{}
 		for i := range t.NumField() {
-			if name := t.Field(i).Tag.Get("yaml"); name != "" && name != "-" {
+			if name, _, _ := strings.Cut(t.Field(i).Tag.Get("yaml"), ","); name != "" && name != "-" {
 				fields[name] = t.Field(i).Type
 			}
 		}
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			k, v := n.Content[i], n.Content[i+1]
-			switch ft, ok := fields[k.Value]; {
+			k, val := n.Content[i], n.Content[i+1]
+			key := target(k)
+			switch ft, ok := fields[key.Value]; {
 			case k.Tag == "!!merge":
-				w.merged(v, t, where)
+				v.merged(val, t, where)
 			case ok:
-				w.unknownKeys(v, ft, strings.TrimPrefix(where+"."+k.Value, "."))
-			case where == "" && strings.HasPrefix(k.Value, "x-"):
+				v.unknownKeys(val, ft, strings.TrimPrefix(where+"."+key.Value, "."))
+			case where == "" && strings.HasPrefix(key.Value, "x-"):
 				// a place for anchors
 			case where == "":
-				w.add(k, "unknown key \"%s\"", clip(k.Value))
+				v.add(k, "unknown key \"%s\"", clip(key.Value))
 			default:
-				w.add(k, "unknown key \"%s\" in %s", clip(k.Value), where)
+				v.add(k, "unknown key \"%s\" in %s", clip(key.Value), where)
 			}
 		}
 	}
 }
 
 // merged handles the value of "<<": a mapping, or a list of them.
-func (w *warnings) merged(n *yaml.Node, t reflect.Type, where string) {
+func (v *validationErrors) merged(n *yaml.Node, t reflect.Type, where string) {
 	if n = target(n); n.Kind == yaml.SequenceNode {
 		for _, c := range n.Content {
-			w.unknownKeys(c, t, where)
+			v.unknownKeys(c, t, where)
 		}
 		return
 	}
-	w.unknownKeys(n, t, where)
+	v.unknownKeys(n, t, where)
 }
 
 // matrixRefs reports ${{ matrix.x }} without such a matrix key: the text would
 // reach the job as it is.
-func (w *warnings) matrixRefs(n *yaml.Node, where string, known func(string) bool) {
+func (v *validationErrors) matrixRefs(n *yaml.Node, where string, known func(string) bool) {
 	for _, s := range scalars(n) {
 		for _, m := range exprRe.FindAllStringSubmatch(s.Value, -1) {
 			if m[1] == "matrix" && !known(m[2]) {
-				w.add(s, "%s: there is no matrix value \"%s\"", where, clip(m[2]))
+				v.add(s, "%s: there is no matrix value \"%s\"", where, clip(m[2]))
 			}
 		}
 	}
@@ -162,6 +204,9 @@ func (w *warnings) matrixRefs(n *yaml.Node, where string, known func(string) boo
 
 // target follows an alias to its anchor.
 func target(n *yaml.Node) *yaml.Node {
+	if n == nil {
+		return nil
+	}
 	for n.Kind == yaml.AliasNode {
 		n = n.Alias
 	}
@@ -182,7 +227,7 @@ func child(n *yaml.Node, key string) *yaml.Node {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i].Tag == "!!merge" {
 			merge = target(n.Content[i+1])
-		} else if n.Content[i].Value == key {
+		} else if target(n.Content[i]).Value == key {
 			return n.Content[i+1]
 		}
 	}

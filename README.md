@@ -636,11 +636,10 @@ machine — only enable it on runners for code you trust. Jobs from fork pull re
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
 A broken pipeline file shows up as an errored run with the parse error.
 
-Parts of a pipeline file that have no effect give a warning, in `ci lint` and on the run: unknown keys (often a typo),
-a trigger without a value (`push:` instead of `push: {}`), a `${{ matrix.x }}` that
-doesn't exist, and `${{ … }}` in `artifacts`. The pipeline still runs, but **the next release will refuse such files**.
-A matrix key without values is an error already. Top-level keys starting with `x-` are ignored, so you can keep YAML
-anchors there.
+Parts of a pipeline file that have no effect are rejected as validation errors (with line numbers) in `ci lint` and on
+runs: unknown keys (often a typo), a trigger without a value (`push:` instead of `push: {}`), unsupported `if:`
+conditions, a `${{ matrix.x }}` that doesn't exist, `${{ … }}` in `artifacts`, and a matrix key without values.
+Top-level keys starting with `x-` are ignored, so you can keep YAML anchors there.
 
 ### Secrets
 
@@ -1165,7 +1164,7 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
 - **Permissions**: site admin › owner / org owner › collaborator role (read, write, admin) ›
   org member (write) › public read. Private repositories are invisible to people without access.
 
-Code layout: `cmd/frg` (binary), `internal/{store,gitx,forge,ci,runner,sshd,web,tui,config}`.
+Code layout: `cmd/frg` (binary), `internal/{store,gitx,forge,ci,runner,sshd,web,webui,tui,config}`.
 API reference: [`/api/v1/docs`](internal/web/docs.go).
 
 ## Configuration

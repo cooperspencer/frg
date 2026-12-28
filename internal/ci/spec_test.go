@@ -354,12 +354,8 @@ func TestRetryValidation(t *testing.T) {
 			t.Errorf("unexpected warnings for %q: %v", good, p.Warnings)
 		}
 	}
-	p, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], retry: {max: 1, typo: true}}}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `unknown key "typo"`) {
-		t.Errorf("warnings = %v", p.Warnings)
+	if _, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], retry: {max: 1, typo: true}}}")); err == nil || !strings.Contains(err.Error(), `line 1: unknown key "typo"`) {
+		t.Errorf("expected unknown key error, got %v", err)
 	}
 }
 

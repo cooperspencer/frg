@@ -167,7 +167,11 @@ func (p *RunPage) subscribe() tea.Cmd {
 	if j == nil {
 		p.jobID, p.attempt = 0, 0
 		if p.run.Error != "" {
-			p.logBuf.WriteString(p.ctx.St.Error.Render("Pipeline definition error:") + "\n\n" + SanitizeText(p.run.Error) + "\n")
+			hdr := "Pipeline definition error:"
+			if p.run.File != "" {
+				hdr = fmt.Sprintf("Pipeline definition error (%s):", SanitizeLine(p.run.File))
+			}
+			p.logBuf.WriteString(p.ctx.St.Error.Render(hdr) + "\n\n" + SanitizeText(p.run.Error) + "\n")
 		}
 		p.renderLog()
 		return nil

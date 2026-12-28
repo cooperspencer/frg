@@ -43,9 +43,8 @@ jobs:
 		t.Errorf("missing %v", m)
 	}
 
-	p, err = Parse([]byte("jobs:\n  t:\n    image: a\n    services: {db: {image: b, command: x}}\n    steps: ['true']\n"))
-	if err != nil || len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `unknown key "command" in jobs.t.services.db`) {
-		t.Errorf("%v, %v", p.Warnings, err)
+	if _, err := Parse([]byte("jobs:\n  t:\n    image: a\n    services: {db: {image: b, command: x}}\n    steps: ['true']\n")); err == nil || !strings.Contains(err.Error(), `line 4: unknown key "command" in jobs.t.services.db`) {
+		t.Errorf("expected unknown key error, got %v", err)
 	}
 
 	for yml, want := range map[string]string{
