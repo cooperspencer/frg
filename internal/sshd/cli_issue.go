@@ -125,6 +125,9 @@ func (x *issueViewCmd) Run(c *CLI) error {
 				}
 			}
 			fmt.Fprintln(c.Out)
+			if st.MergeResult && st.BaseSHA != "" {
+				fmt.Fprintf(c.Out, "  merge-result checks for base %s\n", short(st.BaseSHA, 8))
+			}
 			for _, run := range st.Checks {
 				fmt.Fprintf(c.Out, "  check %s #%d: %s\n", run.Pipeline, run.Number, run.Status)
 			}
@@ -149,6 +152,11 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 			if len(st.Changes) > 0 {
 				fmt.Fprintf(c.Out, "  changes requested by: %s\n", strings.Join(st.Changes, ", "))
+			}
+			if i.State == "open" {
+				for _, b := range c.F.MergeBlockers(c.Ctx, c.User, r, i, st) {
+					fmt.Fprintf(c.Out, "  blocked: %s\n", b)
+				}
 			}
 		}
 		if below, above := c.F.PRStack(c.Ctx, r, i); len(below)+len(above) > 0 {

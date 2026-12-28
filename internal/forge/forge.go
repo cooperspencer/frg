@@ -1014,6 +1014,9 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "issue", fmt.Sprintf("%s %s #%d", actor.Name, verb, i.Number))
 	f.issueWebhook(ctx, r, i, verb, actor.Name)
+	if i.IsPR && state == "open" {
+		f.refreshPRMergeResult(ctx, r, i, actor.ID)
+	}
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }
@@ -1027,8 +1030,12 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 
 // PRStatus summarises mergeability for display.
 type PRStatus struct {
-	HeadSHA string // the commit everything below is about
-	Pusher  string // who pushed it ("" if frg doesn't know, as for old pull requests)
+	HeadSHA          string // the commit everything below is about
+	BaseSHA          string // target base branch HEAD when status was computed
+	MergeSHA         string // synthetic merge-result commit SHA, when enabled and clean
+	MergeResult      bool   // merge-result pipelines are enabled on the base branch
+	MergeResultStale bool   // older merge-result checks exist for this head, but none for BaseSHA
+	Pusher           string // who pushed it ("" if frg doesn't know, as for old pull requests)
 	// PusherLost: the pull request's pushes are recorded, but not this one.
 	PusherLost bool
 	Commits    []gitx.Commit
@@ -1058,6 +1065,16 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 	}
 	st.HeadSHA = headSHA
 	baseRef := "refs/heads/" + i.PR.BaseBranch
+	baseSHA, err := g.ResolveRef(ctx, baseRef)
+	if err != nil && i.State == "open" {
+		return st, err
+	}
+	st.BaseSHA = baseSHA
+	rule, hasRule, err := f.BranchRule(ctx, r, i.PR.BaseBranch)
+	if err != nil {
+		return st, err
+	}
+	st.MergeResult = hasRule && rule.MergeResult
 	mb, err := g.MergeBase(ctx, baseRef, headSHA)
 	if err != nil {
 		return st, err
@@ -1069,7 +1086,6 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 	f.VerifyCommits(ctx, st.Commits)
 	st.Files, _ = g.Diff(ctx, mb, headSHA)
 	if i.State == "open" {
-		baseSHA, _ := g.ResolveRef(ctx, baseRef)
 		st.Conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
 		st.Mergeable = err == nil
 	}
@@ -1125,11 +1141,41 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 			st.Changes = append(st.Changes, u)
 		}
 	}
-	st.Checks, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+	var runs []*store.Run
+	if st.MergeResult {
+		if i.State == "open" && baseSHA != "" {
+			runs, _ = f.Store.RunsForPRMerge(ctx, r.ID, i.Number, headSHA, baseSHA)
+			if len(runs) == 0 {
+				if prev, _ := f.Store.RunsForPRMergeHead(ctx, r.ID, i.Number, headSHA); len(prev) > 0 {
+					st.MergeResultStale = true
+				}
+			}
+			if st.Mergeable {
+				if msha, err := g.ResolveRef(ctx, mergeRef(i.Number)); err == nil {
+					if cm, err := g.Commit(ctx, msha); err == nil && len(cm.Parents) == 2 && cm.Parents[0] == baseSHA && cm.Parents[1] == headSHA {
+						st.MergeSHA = msha
+					}
+				}
+			}
+		} else {
+			if mruns, _ := f.Store.RunsForPRMergeHead(ctx, r.ID, i.Number, headSHA); len(mruns) > 0 {
+				latestBase := mruns[0].BaseSHA
+				for _, run := range mruns {
+					if run.BaseSHA == latestBase {
+						runs = append(runs, run)
+					}
+				}
+			} else {
+				runs, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+			}
+		}
+	} else {
+		runs, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+	}
 	// keep only the latest run per pipeline
 	seen := map[string]bool{}
 	var latestRuns []*store.Run
-	for _, run := range st.Checks {
+	for _, run := range runs {
 		if !seen[run.Pipeline] {
 			seen[run.Pipeline] = true
 			latestRuns = append(latestRuns, run)
@@ -1187,6 +1233,9 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 			return "", fmt.Errorf("merge conflict — resolve locally and push")
 		}
 		return "", err
+	}
+	if st != nil && st.MergeResult && st.BaseSHA != "" && oldBase != st.BaseSHA {
+		return "", fmt.Errorf("%s moved while checking merge requirements; wait for merge-result checks on the new base", i.PR.BaseBranch)
 	}
 	ref := "refs/heads/" + i.PR.BaseBranch
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldBase, New: sha, MergedPR: i.ID},
@@ -1285,6 +1334,11 @@ func (f *Forge) ApproveRun(ctx context.Context, actor *store.User, r *store.Repo
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
+	if run.IsMergeResult() {
+		if cur, err := f.Git(r).ResolveRef(ctx, run.Ref); err != nil || cur != run.SHA {
+			return fmt.Errorf("run #%d is outdated (the pull request or base branch has moved)", run.Number)
+		}
+	}
 	if err := f.CI.Approve(ctx, run.ID); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return fmt.Errorf("run #%d is not waiting for approval", run.Number)
@@ -1315,6 +1369,11 @@ func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, 
 	}
 	if run.RepoID != r.ID {
 		return store.ErrNotFound
+	}
+	if run.IsMergeResult() {
+		if cur, err := f.Git(r).ResolveRef(ctx, run.Ref); err != nil || cur != run.SHA {
+			return fmt.Errorf("run #%d is outdated (the pull request or base branch has moved)", run.Number)
+		}
 	}
 	return f.CI.Rerun(ctx, run.ID, failedOnly)
 }

@@ -300,7 +300,7 @@ func (u *UI) saveRule(r *http.Request, p page, do string) error {
 	case "set":
 		rule := protect.Rule{Pattern: line(r, "pattern"), Push: r.PostFormValue("push"), Checks: strings.Split(line(r, "checks"), ","),
 			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"),
-			RequireSigned: ticked(r, "signed"), AdminBypass: ticked(r, "bypass")}
+			RequireSigned: ticked(r, "signed"), MergeResult: ticked(r, "merge_result"), AdminBypass: ticked(r, "bypass")}
 		if ticked(r, "tags") {
 			rule.Pattern = protect.TagPattern(rule.Pattern)
 		}

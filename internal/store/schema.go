@@ -798,4 +798,13 @@ CREATE TABLE job_reports (
 );
 CREATE INDEX pipeline_runs_base_cov ON pipeline_runs(repo_id,ref,pr_number,file,id) WHERE trigger='push' AND status='success';
 `,
+
+	// 35: merge-result pipelines for pull requests: branch protection opt-in
+	// and the PR head and target base SHAs combined in a merge-result run.
+	`
+ALTER TABLE branch_protections ADD COLUMN merge_result INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipeline_runs ADD COLUMN head_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_runs ADD COLUMN base_sha TEXT NOT NULL DEFAULT '';
+CREATE INDEX pipeline_runs_pr_merge ON pipeline_runs(repo_id, pr_number, head_sha, base_sha, id DESC) WHERE pr_number > 0 AND head_sha <> '';
+`,
 }

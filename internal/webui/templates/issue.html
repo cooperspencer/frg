@@ -81,7 +81,8 @@
   <h2>Reviews</h2>
   {{if or .Approvals .Changes}}<ul class="facts">{{range .Approvals}}<li><span class="ok-t">{{.}}</span> approved</li>{{end}}{{range .Changes}}<li><span class="bad-t">{{.}}</span> requested changes</li>{{end}}</ul>{{else}}<p class="none">None yet.</p>{{end}}
   <h2>Checks</h2>
-  {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else}}<p class="none">No pipelines ran.</p>{{end}}
+  {{if .MergeResult}}{{if .BaseSHA}}<p class="meta">Merge result with <code>{{sha .BaseSHA}}</code>.</p>{{end}}{{end}}
+  {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else if .MergeResultStale}}<p class="none">Previous merge-result checks are outdated for the current base.</p>{{else}}<p class="none">No pipelines ran.</p>{{end}}
   {{if .Reports}}<h2>Reports</h2><ul class="facts">{{range .Reports}}<li><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}">{{.Job}}</a>: <span{{if .Failed}} class="bad-t"{{end}}>{{.Summary}}</span></li>{{end}}</ul>{{end}}
   {{end}}
   {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}

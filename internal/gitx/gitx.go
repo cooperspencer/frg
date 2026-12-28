@@ -642,6 +642,17 @@ func (r *Repo) MergeCheck(ctx context.Context, base, head string) (conflicts []s
 	return conflicts, err
 }
 
+// MergeCommit creates a merge commit combining base and head (both commit SHAs)
+// without moving any ref. Returns ErrConflict and conflicting paths on conflict.
+func (r *Repo) MergeCommit(ctx context.Context, base, head, message string, sig Signature) (sha string, conflicts []string, err error) {
+	tree, conflicts, err := r.mergeTree(ctx, base, head)
+	if err != nil {
+		return "", conflicts, err
+	}
+	sha, err = r.CommitTree(ctx, tree, []string{base, head}, message, sig)
+	return sha, nil, err
+}
+
 func (r *Repo) mergeTree(ctx context.Context, base, head string) (tree string, conflicts []string, err error) {
 	if err := safe(base, head); err != nil {
 		return "", nil, err

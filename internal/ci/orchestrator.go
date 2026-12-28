@@ -48,8 +48,10 @@ type Orchestrator struct {
 // Trigger describes why runs should be created.
 type Trigger struct {
 	Kind       string // push | tag | pull_request | manual | schedule
-	Ref        string // full ref (refs/heads/x, refs/tags/v1, refs/pull/3/head)
+	Ref        string // full ref (refs/heads/x, refs/tags/v1, refs/pull/3/head, refs/pull/3/merge)
 	SHA        string
+	HeadSHA    string // merge-result run: PR head SHA
+	BaseSHA    string // merge-result run: target base branch SHA
 	PRNumber   int64
 	BaseBranch string // pull_request target branch
 	FromFork   bool   // PR from a fork: secrets are withheld
@@ -129,7 +131,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		// Surface broken definitions as errored runs so authors notice.
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: pipelineName(file, nil), File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(), ChangeID: t.ChangeID}, t.ActorID, nil)
+			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(), ChangeID: t.ChangeID}, t.ActorID, nil)
 		if err != nil {
 			return runs, err
 		}
@@ -189,7 +191,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			group = *p.Concurrency
 		}
 		r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
+			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
 		if err != nil {
 			return runs, err
 		}
@@ -231,6 +233,9 @@ func (o *Orchestrator) started(ctx context.Context, repo *store.Repo, t Trigger,
 
 func (o *Orchestrator) recordStart(ctx context.Context, repo *store.Repo, t Trigger, r *store.Run) error {
 	msg := fmt.Sprintf("pipeline %s #%d started for %s (%s)", r.Pipeline, r.Number, shortRef(t.Ref), short(t.SHA))
+	if t.HeadSHA != "" && t.BaseSHA != "" {
+		msg = fmt.Sprintf("pipeline %s #%d started for PR #%d merge result (%s + %s)", r.Pipeline, r.Number, t.PRNumber, short(t.BaseSHA), short(t.HeadSHA))
+	}
 	if t.Hold {
 		msg = fmt.Sprintf("pipeline %s #%d for PR #%d (%s) is waiting for approval: it runs code from a fork", r.Pipeline, r.Number, t.PRNumber, short(t.SHA))
 	}

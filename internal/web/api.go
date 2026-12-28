@@ -145,23 +145,26 @@ func toIssue(i *store.Issue) issueDTO {
 }
 
 type runDTO struct {
-	Number   int64          `json:"number"`
-	Pipeline string         `json:"pipeline"`
-	File     string         `json:"file"`
-	Trigger  string         `json:"trigger"`
-	Ref      string         `json:"ref"`
-	SHA      string         `json:"sha"`
-	PR       int64          `json:"pr_number,omitempty"`
-	Actor    string         `json:"actor,omitempty"`
-	Status   string         `json:"status"`
-	Error    string         `json:"error,omitempty"`
-	Warnings []string       `json:"warnings,omitempty"`
-	Created  time.Time      `json:"created_at"`
-	Started  *time.Time     `json:"started_at,omitempty"`
-	Finished *time.Time     `json:"finished_at,omitempty"`
-	History  []jobDTO       `json:"previous_attempts,omitempty"`
-	Jobs     []jobDTO       `json:"jobs,omitempty"`
-	Reports  []jobReportDTO `json:"reports,omitempty"`
+	Number      int64          `json:"number"`
+	Pipeline    string         `json:"pipeline"`
+	File        string         `json:"file"`
+	Trigger     string         `json:"trigger"`
+	Ref         string         `json:"ref"`
+	SHA         string         `json:"sha"`
+	HeadSHA     string         `json:"head_sha,omitempty"`
+	BaseSHA     string         `json:"base_sha,omitempty"`
+	MergeResult bool           `json:"merge_result,omitempty"`
+	PR          int64          `json:"pr_number,omitempty"`
+	Actor       string         `json:"actor,omitempty"`
+	Status      string         `json:"status"`
+	Error       string         `json:"error,omitempty"`
+	Warnings    []string       `json:"warnings,omitempty"`
+	Created     time.Time      `json:"created_at"`
+	Started     *time.Time     `json:"started_at,omitempty"`
+	Finished    *time.Time     `json:"finished_at,omitempty"`
+	History     []jobDTO       `json:"previous_attempts,omitempty"`
+	Jobs        []jobDTO       `json:"jobs,omitempty"`
+	Reports     []jobReportDTO `json:"reports,omitempty"`
 }
 
 type jobReportDTO struct {
@@ -242,7 +245,8 @@ func optTime(t time.Time) *time.Time {
 }
 
 func toRun(r *store.Run) runDTO {
-	return runDTO{Number: r.Number, Pipeline: r.Pipeline, File: r.File, Trigger: r.Trigger, Ref: r.Ref, SHA: r.SHA, PR: r.PRNumber,
+	return runDTO{Number: r.Number, Pipeline: r.Pipeline, File: r.File, Trigger: r.Trigger, Ref: r.Ref, SHA: r.SHA,
+		HeadSHA: r.HeadSHA, BaseSHA: r.BaseSHA, MergeResult: r.IsMergeResult(), PR: r.PRNumber,
 		Actor: r.Actor, Status: r.Status, Error: r.Error, Warnings: r.Warnings, Created: r.CreatedAt, Started: optTime(r.StartedAt), Finished: optTime(r.FinishedAt)}
 }
 
@@ -1253,12 +1257,23 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		}
 		return out
 	}
-	writeJSON(w, 200, map[string]any{
+	resp := map[string]any{
 		"pull": toIssue(i), "mergeable": st.Mergeable, "conflicts": st.Conflicts, "commits": len(st.Commits), "files": files,
 		"approvals": st.Approvals, "changes_requested": st.Changes, "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
 		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
-	})
+		"merge_result_pipelines": st.MergeResult,
+	}
+	if st.BaseSHA != "" {
+		resp["base_sha"] = st.BaseSHA
+	}
+	if st.MergeSHA != "" {
+		resp["merge_result_sha"] = st.MergeSHA
+	}
+	if st.MergeResultStale {
+		resp["merge_result_stale"] = true
+	}
+	writeJSON(w, 200, resp)
 	return nil
 }
 

@@ -674,6 +674,7 @@ name or a pattern (`release/*`) and decides:
 | Direct pushes | everyone with write access | or *admins only*, or *nobody* (changes only through pull requests) |
 | Required approvals | 0 | approvals needed to merge a pull request; the author's own doesn't count, nor that of whoever pushed the latest commits |
 | Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all). One skipped by its `paths` filter counts as not passed |
+| Merge-result pipelines | off | run `pull_request` pipelines against a temporary merge commit (`refs/pull/<n>/merge`) combining the target branch HEAD and the PR head |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
 | Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |
 | Force pushes | not allowed | rewriting the branch's history |
@@ -690,6 +691,15 @@ remote: frg:   push to another branch and open a pull request: ssh host pr creat
 
 Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
 still missing. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
+
+**Merge-result pipelines.** By default, `pull_request` pipelines run on the PR's head commit (`refs/pull/<n>/head`).
+When **Merge-result pipelines** is enabled on a target branch rule (TUI **Settings › `p`**, Web UI **Settings › Protection**,
+`ssh host protect set --merge-result --checks ci acme/api main`, or `PUT …/protections/main` with `"merge_result_pipelines": true`):
+
+- frg computes a virtual merge commit combining the target branch HEAD and the PR head at `refs/pull/<n>/merge` without mutating the target branch, and runs `pull_request` pipelines against that merged commit (recording both `head_sha` and `base_sha` on the run, and exposing `FRG_PR_HEAD_SHA` and `FRG_PR_BASE_SHA` to jobs).
+- Whenever the target branch moves (a push or another PR merging into it), frg automatically cancels any superseded in-progress merge-result runs and triggers fresh merge-result runs for open PRs targeting that branch. When required checks are configured, a PR cannot be merged until its required merge-result checks pass against the *current* target branch tip — stale checks from an older base commit are not accepted.
+- If a PR has a merge conflict with the target branch, frg does not run broken merge-result pipelines; the conflict is surfaced on the PR and blocks merging until resolved.
+- Fork pull requests keep all fork protections unchanged: no secrets, no Docker socket, read-only package access, and untrusted fork PRs still require maintainer approval on each merge-result run (even when re-triggered by a maintainer pushing to the base branch).
 
 A `pre-receive` hook of your own in the repository's `hooks` directory runs after these checks.
 

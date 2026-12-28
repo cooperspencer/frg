@@ -383,7 +383,14 @@ func (s *issueState) mergeBox(w int) string {
 		}
 	}
 	if len(p.Checks) == 0 {
-		b.WriteString("\n" + st.Subtle.Render("• no checks"))
+		switch {
+		case p.MergeResult && p.MergeResultStale:
+			b.WriteString("\n" + st.Subtle.Render("• merge-result checks outdated for current "+i.PR.BaseBranch))
+		case p.MergeResult:
+			b.WriteString("\n" + st.Subtle.Render("• no merge-result checks for current "+i.PR.BaseBranch))
+		default:
+			b.WriteString("\n" + st.Subtle.Render("• no checks"))
+		}
 	}
 	for _, r := range p.Checks {
 		b.WriteString(fmt.Sprintf("\n%s %s #%d %s", st.StatusIcon(r.Status), r.Pipeline, r.Number, st.Faint.Render(r.Status)))

@@ -218,6 +218,12 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	if run.PRNumber > 0 {
 		env["FRG_PR_NUMBER"] = strconv.FormatInt(run.PRNumber, 10)
 	}
+	if run.HeadSHA != "" {
+		env["FRG_PR_HEAD_SHA"] = run.HeadSHA
+	}
+	if run.BaseSHA != "" {
+		env["FRG_PR_BASE_SHA"] = run.BaseSHA
+	}
 	// the variable names from before the rename to frg
 	for k, v := range env {
 		if rest, ok := strings.CutPrefix(k, "FRG_"); ok {

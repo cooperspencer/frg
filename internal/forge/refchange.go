@@ -26,6 +26,9 @@ const (
 	maxChangeAttempts = 3
 	// gitGrace is how long a git process may go on without the server.
 	gitGrace = time.Minute
+	// maxBaseSyncPRs bounds how many open PRs targeting a branch are
+	// automatically re-triggered on a single base branch update.
+	maxBaseSyncPRs = 100
 )
 
 func (f *Forge) step(name string) {
@@ -210,21 +213,36 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 	return nil
 }
 
-// syncPRs updates the open pull requests whose head is the branch c changed.
+// syncPRs updates the open pull requests whose head is the branch c changed,
+// and triggers fresh merge-result pipelines for open PRs targeting that branch
+// when merge-result pipelines are enabled.
 // If a later push has moved the branch on, that push updates them instead, so
 // that one finishing late can't set a pull request back to an older commit.
 func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, c store.RefChange) error {
 	mu := &f.prSyncMu[uint64(r.ID)%uint64(len(f.prSyncMu))]
 	mu.Lock()
-	defer mu.Unlock()
 	if tip, err := f.Git(r).ResolveRef(ctx, c.Ref); err != nil || tip != c.New {
+		mu.Unlock()
 		return nil
 	}
-	prs, err := f.Store.OpenPRsForHead(ctx, r.ID, strings.TrimPrefix(c.Ref, "refs/heads/"))
+	branch := strings.TrimPrefix(c.Ref, "refs/heads/")
+	prs, err := f.Store.OpenPRsForHead(ctx, r.ID, branch)
+	var forkPRs []*store.Issue
 	for _, pr := range prs {
 		if c.Attempts == 0 && pr.PR.HeadSHA == c.New {
 			continue // opened since the push, with its pipelines
 		}
+		if pr.RepoID == r.ID {
+			err = errors.Join(err, f.syncPRLocked(ctx, r, pr, r, c.New, c))
+		} else {
+			forkPRs = append(forkPRs, pr)
+		}
+	}
+	if !c.NoCI && !r.Mirror {
+		err = errors.Join(err, f.syncBasePRsLocked(ctx, r, branch, c))
+	}
+	mu.Unlock()
+	for _, pr := range forkPRs {
 		base, berr := f.Store.RepoByID(ctx, pr.RepoID)
 		if berr == nil {
 			berr = f.syncPR(ctx, base, pr, r, c.New, c)
@@ -237,6 +255,13 @@ func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, c store.RefChange) e
 // syncPR mirrors the head commit into the base repo and runs PR pipelines. c is
 // the change it follows from; for a new pull request it has only an actor.
 func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, head *store.Repo, sha string, c store.RefChange) error {
+	mu := &f.prSyncMu[uint64(base.ID)%uint64(len(f.prSyncMu))]
+	mu.Lock()
+	defer mu.Unlock()
+	return f.syncPRLocked(ctx, base, pr, head, sha, c)
+}
+
+func (f *Forge) syncPRLocked(ctx context.Context, base *store.Repo, pr *store.Issue, head *store.Repo, sha string, c store.RefChange) error {
 	ref := fmt.Sprintf("refs/pull/%d/head", pr.Number)
 	bg := f.Git(base)
 	if base.ID != head.ID {
@@ -267,15 +292,190 @@ func (f *Forge) syncPR(ctx context.Context, base *store.Repo, pr *store.Issue, h
 		return err
 	}
 	f.step("pr head set")
+	fromFork := base.ID != head.ID
+	hold := fromFork && !f.trusted(ctx, c.ActorID, base)
+	mr, err := f.mergeResultEnabled(ctx, base, pr.PR.BaseBranch)
+	if err != nil {
+		return err
+	}
+	if mr {
+		return f.dispatchMergeResultLocked(ctx, base, pr, sha, fromFork, hold, c.ActorID, c.ID)
+	}
 	// for `paths` filters: everything the pull request changes, not just this push
 	var changed []string
 	if mb, err := bg.MergeBase(ctx, "refs/heads/"+pr.PR.BaseBranch, sha); err == nil {
 		changed, _ = bg.ChangedFiles(ctx, mb, sha)
 	}
-	fromFork := base.ID != head.ID
-	_, err := f.CI.Dispatch(ctx, base, ci.Trigger{Kind: "pull_request", Ref: ref, SHA: sha, PRNumber: pr.Number, BaseBranch: pr.PR.BaseBranch,
-		ChangedFiles: changed, FromFork: fromFork, Hold: fromFork && !f.trusted(ctx, c.ActorID, base), ActorID: c.ActorID, ChangeID: c.ID})
+	_, err = f.CI.Dispatch(ctx, base, ci.Trigger{Kind: "pull_request", Ref: ref, SHA: sha, PRNumber: pr.Number, BaseBranch: pr.PR.BaseBranch,
+		ChangedFiles: changed, FromFork: fromFork, Hold: hold, ActorID: c.ActorID, ChangeID: c.ID})
 	return err
+}
+
+func mergeRef(prNumber int64) string { return fmt.Sprintf("refs/pull/%d/merge", prNumber) }
+
+func (f *Forge) mergeResultEnabled(ctx context.Context, r *store.Repo, branch string) (bool, error) {
+	rule, ok, err := f.BranchRule(ctx, r, branch)
+	if err != nil {
+		return false, err
+	}
+	return ok && rule.MergeResult, nil
+}
+
+// syncBasePRsLocked re-triggers merge-result pipelines for open PRs targeting
+// branch when merge-result pipelines are enabled on that branch.
+func (f *Forge) syncBasePRsLocked(ctx context.Context, r *store.Repo, branch string, c store.RefChange) error {
+	mr, err := f.mergeResultEnabled(ctx, r, branch)
+	if err != nil || !mr {
+		return err
+	}
+	prs, err := f.Store.OpenPRsForBaseRecent(ctx, r.ID, branch, maxBaseSyncPRs)
+	if err != nil {
+		return err
+	}
+	bg := f.Git(r)
+	var allErr error
+	for _, pr := range prs {
+		headSHA, err := bg.ResolveRef(ctx, fmt.Sprintf("refs/pull/%d/head", pr.Number))
+		if err != nil {
+			continue
+		}
+		fromFork := pr.PR.HeadRepoID != r.ID
+		hold := fromFork && !f.prHeadTrusted(ctx, r, pr, headSHA)
+		allErr = errors.Join(allErr, f.dispatchMergeResultLocked(ctx, r, pr, headSHA, fromFork, hold, c.ActorID, c.ID))
+	}
+	return allErr
+}
+
+// prHeadTrusted reports whether the person who pushed the pull request's
+// current head commit has write access to base. Base branch pushes by a
+// maintainer must never implicitly trust code from an outsider's fork.
+func (f *Forge) prHeadTrusted(ctx context.Context, base *store.Repo, pr *store.Issue, headSHA string) bool {
+	revs, err := f.Store.PRRevisions(ctx, pr.ID)
+	if err != nil {
+		return false
+	}
+	if len(revs) > 0 {
+		last := revs[len(revs)-1]
+		if last.HeadSHA != headSHA {
+			return false
+		}
+		return f.trusted(ctx, last.PusherID, base)
+	}
+	return f.trusted(ctx, pr.AuthorID, base)
+}
+
+// ensureMergeRef updates refs/pull/<n>/merge to a merge commit combining
+// baseSHA and headSHA, reusing the existing ref if its parents already match.
+// On conflict, the ref is removed and gitx.ErrConflict is returned.
+func (f *Forge) ensureMergeRef(ctx context.Context, base *store.Repo, pr *store.Issue, baseSHA, headSHA string) (mergeSHA string, conflicts []string, err error) {
+	bg := f.Git(base)
+	ref := mergeRef(pr.Number)
+	if existing, err := bg.ResolveRef(ctx, ref); err == nil {
+		if cm, err := bg.Commit(ctx, existing); err == nil && len(cm.Parents) == 2 && cm.Parents[0] == baseSHA && cm.Parents[1] == headSHA {
+			return existing, nil, nil
+		}
+	}
+	msg := fmt.Sprintf("Merge pull request #%d (%s into %s)", pr.Number, shortSHA(headSHA), pr.PR.BaseBranch)
+	sig := gitx.Signature{Name: "frg", Email: "frg@localhost"}
+	mergeSHA, conflicts, err = bg.MergeCommit(ctx, baseSHA, headSHA, msg, sig)
+	if err != nil {
+		if errors.Is(err, gitx.ErrConflict) {
+			_ = bg.DeleteRef(ctx, ref)
+		}
+		return "", conflicts, err
+	}
+	if err := bg.UpdateRef(ctx, ref, mergeSHA, ""); err != nil {
+		return "", nil, fmt.Errorf("update pr merge ref: %w", err)
+	}
+	return mergeSHA, nil, nil
+}
+
+func (f *Forge) cancelStaleMergeRuns(ctx context.Context, repoID, prNumber int64, headSHA, baseSHA string) {
+	ids, err := f.Store.StaleMergeRuns(ctx, repoID, prNumber, headSHA, baseSHA)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		if err := f.CI.Cancel(ctx, id); err != nil {
+			f.Log.Warn().Err(err).Int64("run", id).Msg("cancelling stale merge-result run")
+		}
+	}
+}
+
+func (f *Forge) dispatchMergeResultLocked(ctx context.Context, base *store.Repo, pr *store.Issue, headSHA string, fromFork, hold bool, actorID, changeID int64) error {
+	bg := f.Git(base)
+	baseSHA, err := bg.ResolveRef(ctx, "refs/heads/"+pr.PR.BaseBranch)
+	if err != nil {
+		return err
+	}
+	mergeSHA, conflicts, err := f.ensureMergeRef(ctx, base, pr, baseSHA, headSHA)
+	if errors.Is(err, gitx.ErrConflict) {
+		f.cancelStaleMergeRuns(ctx, base.ID, pr.Number, "", "")
+		if len(conflicts) > 0 {
+			_ = f.Store.RecordChangeEvent(ctx, changeID, base.ID, actorID, "pr",
+				fmt.Sprintf("PR #%d conflicts with %s (%s); merge-result pipelines skipped", pr.Number, pr.PR.BaseBranch, strings.Join(conflicts, ", ")))
+		}
+		f.Broker.Publish(fmt.Sprintf("issue:%d", pr.ID))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	f.cancelStaleMergeRuns(ctx, base.ID, pr.Number, headSHA, baseSHA)
+	changed, err := bg.ChangedFiles(ctx, baseSHA, mergeSHA)
+	if err != nil {
+		if mb, merr := bg.MergeBase(ctx, baseSHA, headSHA); merr == nil {
+			changed, _ = bg.ChangedFiles(ctx, mb, headSHA)
+		}
+	}
+	_, err = f.CI.Dispatch(ctx, base, ci.Trigger{
+		Kind:         "pull_request",
+		Ref:          mergeRef(pr.Number),
+		SHA:          mergeSHA,
+		HeadSHA:      headSHA,
+		BaseSHA:      baseSHA,
+		PRNumber:     pr.Number,
+		BaseBranch:   pr.PR.BaseBranch,
+		ChangedFiles: changed,
+		FromFork:     fromFork,
+		Hold:         hold,
+		ActorID:      actorID,
+		ChangeID:     changeID,
+	})
+	f.Broker.Publish(fmt.Sprintf("issue:%d", pr.ID))
+	return err
+}
+
+// refreshPRMergeResult dispatches merge-result pipelines for an open PR if
+// none exist yet for its current (headSHA, baseSHA).
+func (f *Forge) refreshPRMergeResult(ctx context.Context, base *store.Repo, pr *store.Issue, actorID int64) {
+	mu := &f.prSyncMu[uint64(base.ID)%uint64(len(f.prSyncMu))]
+	mu.Lock()
+	defer mu.Unlock()
+	if pr.State != "open" || pr.PR == nil || base.Mirror {
+		return
+	}
+	mr, err := f.mergeResultEnabled(ctx, base, pr.PR.BaseBranch)
+	if err != nil || !mr {
+		return
+	}
+	bg := f.Git(base)
+	headSHA, err := bg.ResolveRef(ctx, fmt.Sprintf("refs/pull/%d/head", pr.Number))
+	if err != nil {
+		return
+	}
+	baseSHA, err := bg.ResolveRef(ctx, "refs/heads/"+pr.PR.BaseBranch)
+	if err != nil {
+		return
+	}
+	if existing, err := f.Store.RunsForPRMerge(ctx, base.ID, pr.Number, headSHA, baseSHA); err == nil && len(existing) > 0 {
+		return
+	}
+	fromFork := pr.PR.HeadRepoID != base.ID
+	hold := fromFork && !f.prHeadTrusted(ctx, base, pr, headSHA)
+	if err := f.dispatchMergeResultLocked(ctx, base, pr, headSHA, fromFork, hold, actorID, 0); err != nil {
+		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", pr.Number).Msg("refresh merge-result pipeline")
+	}
 }
 
 // ------------------------------------------------------------------ recovery
