@@ -36,6 +36,15 @@ git push -u origin {{.Repo.DefaultBranch}}</pre></div>
     <li><a href="{{path .Repo.Path}}/tags">{{plural (len .Refs.Tags) "tag"}}</a></li>
     {{with .Release}}<li><a href="{{path $.Repo.Path}}/releases">Latest release: <b>{{.Tag}}</b></a> <span class="meta">{{template "time" .CreatedAt}}</span></li>{{end}}
   </ul>
+  {{if .Langs}}
+  <h2>Languages</h2>
+  <svg class="langbar" viewBox="0 0 1000 8" preserveAspectRatio="none" role="img" aria-label="Repository languages">
+    {{- range .Langs}}<rect x="{{.X}}" width="{{.W}}" height="8" fill="{{.Color}}"><title>{{.Name}} {{.Pct}}%</title></rect>{{end -}}
+  </svg>
+  <ul class="langs">
+    {{- range .Langs}}<li><svg class="langdot" viewBox="0 0 8 8" aria-hidden="true"><circle cx="4" cy="4" r="4" fill="{{.Color}}"/></svg><b>{{.Name}}</b> <span class="meta">{{.Pct}}%</span></li>{{end -}}
+  </ul>
+  {{end}}
 </aside>
 {{end}}
 </div>

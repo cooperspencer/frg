@@ -501,6 +501,72 @@ func IsBinary(b []byte) bool {
 	return bytes.IndexByte(b[:n], 0) >= 0
 }
 
+// FileSize is a blob entry's repo-relative path and uncompressed size in bytes.
+type FileSize struct {
+	Path string
+	Size int64
+}
+
+// ListFileSizes streams `git ls-tree -r -l -z` for rev and returns regular blob
+// paths and sizes without reading any blob contents. At most maxFiles entries
+// are collected (0 = no limit).
+func (r *Repo) ListFileSizes(ctx context.Context, rev string, maxFiles int) ([]FileSize, error) {
+	if err := safe(rev); err != nil {
+		return nil, err
+	}
+	lctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := r.cmd(lctx, "ls-tree", "-r", "-l", "-z", "--end-of-options", rev)
+	stdout, err := c.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	rd := bufio.NewReaderSize(stdout, 64<<10)
+	var out []FileSize
+	truncated := false
+	for {
+		rec, rerr := rd.ReadString('\x00')
+		if len(rec) > 0 {
+			rec = strings.TrimSuffix(rec, "\x00")
+			if meta, p, ok := strings.Cut(rec, "\t"); ok {
+				fields := strings.Fields(meta)
+				// Format: <mode> <type> <sha> <size>
+				if len(fields) >= 4 && fields[1] == "blob" && fields[0] != "120000" {
+					if sz, perr := strconv.ParseInt(fields[3], 10, 64); perr == nil && sz > 0 {
+						out = append(out, FileSize{Path: p, Size: sz})
+						if maxFiles > 0 && len(out) >= maxFiles {
+							truncated = true
+							cancel()
+							break
+						}
+					}
+				}
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				break
+			}
+			cancel()
+			_ = c.Wait()
+			return nil, rerr
+		}
+	}
+	werr := c.Wait()
+	if truncated {
+		return out, nil
+	}
+	if werr != nil {
+		return nil, ErrNotFound
+	}
+	return out, nil
+}
+
 // ListFiles lists all paths under dir at rev matching any of the suffixes.
 func (r *Repo) ListFiles(ctx context.Context, rev, dir string) ([]string, error) {
 	if err := safe(rev, dir); err != nil {

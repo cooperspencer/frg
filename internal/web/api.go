@@ -334,6 +334,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/commits/{sha}/cherry-pick", "code:write", s.applyChange(false, true))
 	h("GET "+R+"/tree", "code:read", s.getTree)
 	h("GET "+R+"/raw", "code:read", s.getRaw)
+	h("GET "+R+"/languages", "code:read", s.getLanguages)
 	h("GET "+R+"/collaborators", "admin", s.listCollabs)
 	h("PUT "+R+"/collaborators/{user}", "admin", s.putCollab)
 	h("DELETE "+R+"/collaborators/{user}", "admin", s.deleteCollab)
@@ -685,6 +686,22 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, u *store.User) 
 	d := s.toRepo(rp, u)
 	d.Artifacts = &artifactUsageDTO{use.Count, use.Bytes, use.Limit}
 	writeJSON(w, 200, d)
+	return nil
+}
+
+func (s *Server) getLanguages(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	langs, err := s.F.RepoLanguages(r.Context(), u, rp, r.URL.Query().Get("ref"))
+	if err != nil {
+		return err
+	}
+	if langs == nil {
+		langs = []forge.LanguageStat{}
+	}
+	writeJSON(w, 200, langs)
 	return nil
 }
 

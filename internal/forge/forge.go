@@ -64,7 +64,8 @@ type Forge struct {
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
 	readiness    readiness
-	debug        debugHub // interactive job debug rendezvous (zero goroutines when idle)
+	debug        debugHub  // interactive job debug rendezvous (zero goroutines when idle)
+	langs        langCache // bounded (repoID, commitSHA) -> language stats cache
 
 	// Optional overrides for tests (0 uses configured defaults).
 	DebugMaxDuration       time.Duration
