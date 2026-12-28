@@ -158,21 +158,23 @@ type runDTO struct {
 	Created  time.Time  `json:"created_at"`
 	Started  *time.Time `json:"started_at,omitempty"`
 	Finished *time.Time `json:"finished_at,omitempty"`
+	History  []jobDTO   `json:"previous_attempts,omitempty"`
 	Jobs     []jobDTO   `json:"jobs,omitempty"`
 }
 
 type jobDTO struct {
-	ID       int64      `json:"id"`
-	Key      string     `json:"key"`
-	Name     string     `json:"name"`
-	Status   string     `json:"status"`
-	Runner   string     `json:"runner,omitempty"`
-	ExitCode int        `json:"exit_code"`
-	Attempt  int        `json:"attempt"`
-	Needs    []string   `json:"needs,omitempty"`
-	Started  *time.Time `json:"started_at,omitempty"`
-	Finished *time.Time `json:"finished_at,omitempty"`
-	Waiting  string     `json:"waiting,omitempty"` // queued: what for
+	ID          int64      `json:"id"`
+	Key         string     `json:"key"`
+	Name        string     `json:"name"`
+	Status      string     `json:"status"`
+	Runner      string     `json:"runner,omitempty"`
+	ExitCode    int        `json:"exit_code"`
+	Attempt     int        `json:"attempt"`
+	RetryReason string     `json:"retry_reason,omitempty"`
+	Needs       []string   `json:"needs,omitempty"`
+	Started     *time.Time `json:"started_at,omitempty"`
+	Finished    *time.Time `json:"finished_at,omitempty"`
+	Waiting     string     `json:"waiting,omitempty"` // queued: what for
 }
 
 func optTime(t time.Time) *time.Time {
@@ -189,7 +191,7 @@ func toRun(r *store.Run) runDTO {
 
 func toJob(j *store.Job) jobDTO {
 	return jobDTO{ID: j.ID, Key: j.Key, Name: j.Name, Status: j.Status, Runner: j.Runner, ExitCode: j.ExitCode, Attempt: j.Attempt,
-		Needs: j.Needs, Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
+		RetryReason: j.RetryReason, Needs: j.Needs, Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
 }
 
 // ---------------------------------------------------------------- routes
@@ -291,6 +293,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/cancel", "ci:write", s.cancelRun)
 	h("POST "+R+"/runs/{n}/approve", "ci:write", s.approveRun)
 	h("POST "+R+"/runs/{n}/rerun", "ci:write", s.rerunRun)
+	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
@@ -1443,7 +1446,7 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 	if err != nil {
 		return err
 	}
-	jobs, err := s.F.Store.Jobs(r.Context(), run.ID)
+	jobs, err := s.F.Store.JobHistory(r.Context(), run.ID)
 	if err != nil {
 		return err
 	}
@@ -1451,6 +1454,10 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 	waiting := s.F.WaitingFor(r.Context(), rp, run, jobs)
 	for _, j := range jobs {
 		x := toJob(j)
+		if j.Archived {
+			d.History = append(d.History, x)
+			continue
+		}
 		x.Waiting = waiting[j.ID]
 		d.Jobs = append(d.Jobs, x)
 	}
@@ -1492,6 +1499,23 @@ func (s *Server) rerunRun(w http.ResponseWriter, r *http.Request, u *store.User)
 		return err
 	}
 	w.WriteHeader(202)
+	return nil
+}
+
+func (s *Server) retryJob(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, run, err := s.run(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	nj, err := s.F.RetryJob(r.Context(), u, rp, run, id)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, toJob(nj))
 	return nil
 }
 
@@ -1578,7 +1602,7 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	out := []map[string]any{}
 	for _, a := range as {
-		out = append(out, map[string]any{"id": a.ID, "job_id": a.JobID, "name": a.Name, "size": a.Size, "created_at": a.CreatedAt})
+		out = append(out, map[string]any{"id": a.ID, "job_id": a.JobID, "attempt": a.Attempt, "name": a.Name, "size": a.Size, "created_at": a.CreatedAt})
 	}
 	writeJSON(w, 200, out)
 	return nil

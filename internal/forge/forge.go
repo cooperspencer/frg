@@ -57,7 +57,7 @@ type Forge struct {
 	webhooks     webhookSender          // webhook deliveries
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
-	expireMu     sync.Mutex             // reruns and uploads vs. deleting old logs and artifacts
+	expireMu     sync.Mutex             // uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
 	readiness    readiness
@@ -1306,12 +1306,31 @@ func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo,
 }
 
 func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, failedOnly bool) error {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	f.expireMu.Lock() // or old files could be expired while the new attempt writes its own
-	defer f.expireMu.Unlock()
+	if run.RepoID != r.ID {
+		return store.ErrNotFound
+	}
 	return f.CI.Rerun(ctx, run.ID, failedOnly)
+}
+
+// RetryJob starts a new attempt of a current finished job in run, plus any
+// downstream jobs skipped because it failed. Earlier attempts keep their logs
+// and artifacts.
+func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
+	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return nil, ErrForbidden
+	}
+	if run.RepoID != r.ID {
+		return nil, store.ErrNotFound
+	}
+	nj, err := f.CI.RetryJob(ctx, run.ID, id)
+	if err != nil {
+		return nil, err
+	}
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s retried job %s (#%d) of pipeline %s #%d", actor.Name, nj.Name, id, run.Pipeline, run.Number))
+	return nj, nil
 }
 
 // JobToken returns a credential bound to a specific job execution attempt

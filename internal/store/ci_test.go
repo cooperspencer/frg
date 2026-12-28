@@ -142,3 +142,87 @@ func TestAssignAndStaleUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestJobAttemptHistoryAndBounds(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "frg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, err := st.CreateUser(ctx, "alice", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := st.CreateRepo(ctx, u.ID, "app", "", false, 0, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateRunner(ctx, "box-1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := st.RunnerByToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := st.CreateRun(ctx, &Run{RepoID: repo.ID, Pipeline: "ci", Trigger: "push"}, u.ID, []NewJob{
+		{Key: "first", Name: "first", Spec: "{}"},
+		{Key: "second", Name: "second", Spec: "{}"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := st.Jobs(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Assign first job, request cancel, then FinishAttempt with retryReason:
+	// cancellation must win and no new attempt may be created.
+	j1, err := st.AssignJob(ctx, rn.ID, jobs[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CancelRun(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	nextID, err := st.FinishAttempt(ctx, j1, StatusFailure, 1, false, RetryAuto)
+	if err != nil || nextID != 0 {
+		t.Fatalf("cancelled job retried: nextID=%d err=%v", nextID, err)
+	}
+	// Delete runner; historical attempt must keep its runner name.
+	if err := st.DeleteRunner(ctx, rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.JobByID(ctx, j1.ID)
+	if err != nil || got.Runner != "box-1" || got.Status != StatusCancelled {
+		t.Fatalf("runner name lost: %+v %v", got, err)
+	}
+	// Retry only the first job; declaration order (first before second) must be preserved.
+	newIDs, err := st.RetryJobs(ctx, run.ID, []int64{j1.ID}, RetryManual)
+	if err != nil || len(newIDs) != 1 || newIDs[0] == j1.ID {
+		t.Fatalf("RetryJobs: %v %v", newIDs, err)
+	}
+	cur, err := st.Jobs(ctx, run.ID)
+	if err != nil || len(cur) != 2 || cur[0].Key != "first" || cur[0].Attempt != 2 || cur[0].RetryReason != RetryManual || cur[1].Key != "second" {
+		t.Fatalf("current jobs order/state: %+v %v", cur, err)
+	}
+	// Exhaust MaxAttempts and verify the bound is enforced.
+	curID := newIDs[0]
+	for a := 2; a < MaxAttempts; a++ {
+		if err := st.SetJobStatus(ctx, curID, StatusFailure); err != nil {
+			t.Fatal(err)
+		}
+		ids, err := st.RetryJobs(ctx, run.ID, []int64{curID}, RetryManual)
+		if err != nil {
+			t.Fatalf("attempt %d: %v", a+1, err)
+		}
+		curID = ids[0]
+	}
+	if err := st.SetJobStatus(ctx, curID, StatusFailure); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RetryJobs(ctx, run.ID, []int64{curID}, RetryManual); err == nil {
+		t.Fatal("exceeded MaxAttempts")
+	}
+}

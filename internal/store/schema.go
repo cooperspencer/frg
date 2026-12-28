@@ -761,4 +761,16 @@ CREATE TABLE repo_schedules (
 	schedules TEXT NOT NULL  -- JSON: [{"file", "cron", "timezone"}]
 );
 `,
+
+	// 32: keep earlier attempts as archived terminal jobs. Each attempt owns its
+	// files, credentials, runner name and result for its entire lifetime.
+	`
+ALTER TABLE jobs ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN original_id INTEGER;
+ALTER TABLE jobs ADD COLUMN auto_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN runner_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN retry_reason TEXT NOT NULL DEFAULT '';
+UPDATE jobs SET runner_name=COALESCE((SELECT name FROM runners WHERE id=jobs.runner_id),'') WHERE runner_id IS NOT NULL;
+CREATE INDEX jobs_current ON jobs(run_id) WHERE archived=0;
+`,
 }

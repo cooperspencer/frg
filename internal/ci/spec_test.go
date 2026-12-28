@@ -318,3 +318,82 @@ jobs:
 		}
 	}
 }
+
+func TestRetryValidation(t *testing.T) {
+	for _, bad := range []string{
+		"retry: 4",
+		"retry: -1",
+		"retry: {max: 4}",
+		"retry: {max: -1}",
+		"retry: {max: 0, when: failure}",
+		"retry: {max: 1, when: bogus}",
+		"retry: 1, deployment: true",
+		"retry: {max: 2, when: runner_lost}, deployment: true",
+		"retry: 1, packages: [app]",
+	} {
+		if _, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], " + bad + "}}")); err == nil {
+			t.Errorf("accepted invalid %q", bad)
+		}
+	}
+	for _, good := range []string{
+		"retry: 0",
+		"retry: 3",
+		"retry: {max: 2, when: runner_lost}",
+		"retry: {max: 2, when: [failure, error]}",
+		"deployment: true",
+		"deployment: true, retry: 0",
+		"packages: [app], retry: 0",
+	} {
+		p, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], " + good + "}}"))
+		if err != nil {
+			t.Errorf("rejected valid %q: %v", good, err)
+			continue
+		}
+		if len(p.Warnings) != 0 {
+			t.Errorf("unexpected warnings for %q: %v", good, p.Warnings)
+		}
+	}
+	p, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], retry: {max: 1, typo: true}}}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Warnings) != 1 || !strings.Contains(p.Warnings[0], `unknown key "typo"`) {
+		t.Errorf("warnings = %v", p.Warnings)
+	}
+}
+
+func TestAutoRetry(t *testing.T) {
+	def := JobSpec{}
+	if !def.AutoRetry(store.StatusError, true, 0) {
+		t.Error("default should requeue once when runner is lost")
+	}
+	if def.AutoRetry(store.StatusError, true, 1) {
+		t.Error("default should not requeue twice")
+	}
+	if def.AutoRetry(store.StatusFailure, false, 0) || def.AutoRetry(store.StatusError, false, 0) {
+		t.Error("default should not retry non-stale failure/error")
+	}
+	zero := JobSpec{Retry: &Retry{Max: 0}}
+	if zero.AutoRetry(store.StatusError, true, 0) {
+		t.Error("retry: 0 should disable lost-runner requeue")
+	}
+	dep := JobSpec{Deployment: true}
+	if dep.AutoRetry(store.StatusError, true, 0) {
+		t.Error("deployment job must never auto-requeue")
+	}
+	pkg := JobSpec{Packages: []PackagePublish{{Files: StringList{"a"}}}}
+	if pkg.AutoRetry(store.StatusError, true, 0) {
+		t.Error("package job must never auto-requeue")
+	}
+	two := JobSpec{Retry: &Retry{Max: 2}}
+	if !two.AutoRetry(store.StatusFailure, false, 0) || !two.AutoRetry(store.StatusError, true, 1) || two.AutoRetry(store.StatusFailure, false, 2) {
+		t.Error("retry: 2 budget mismatch")
+	}
+	if two.AutoRetry(store.StatusCancelled, false, 0) || two.AutoRetry(store.StatusSuccess, false, 0) {
+		t.Error("cancelled/success must never auto-retry")
+	}
+	onlyLost := JobSpec{Retry: &Retry{Max: 2, When: StringList{RetryRunnerLost}}}
+	if onlyLost.AutoRetry(store.StatusFailure, false, 0) || !onlyLost.AutoRetry(store.StatusError, true, 1) {
+		t.Error("when: runner_lost mismatch")
+	}
+}

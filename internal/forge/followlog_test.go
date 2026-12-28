@@ -188,12 +188,16 @@ func TestFollowLogEnds(t *testing.T) {
 		if err := e.f.RerunRun(ctx, e.admin, e.r, run, false); err != nil {
 			t.Fatal(err)
 		}
-		e.f.Logs.Append(j.ID, []byte("second attempt"))
-		if n, err := st.Read(b); n != 0 || !errors.Is(err, ErrLogRemoved) {
-			t.Errorf("after a rerun: %q, %v", b[:n], err)
+		jobs, err = e.f.Store.Jobs(ctx, run.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if _, err := e.f.FollowLog(ctx, e.r, j, e.as(e.admin)); !errors.Is(err, ErrLogRemoved) {
-			t.Errorf("following the old attempt: %v", err)
+		e.f.Logs.Append(jobs[0].ID, []byte("second attempt"))
+		if rest, err := io.ReadAll(st); err != nil || string(rest) != "rst" {
+			t.Errorf("after a rerun: %q, %v", rest, err)
+		}
+		if s := <-all(e.follow(j, e.as(e.admin))); s != "first|<nil>" {
+			t.Errorf("old attempt: %q", s)
 		}
 		// deleted before the reader had all of it
 		_, j = e.start("build")

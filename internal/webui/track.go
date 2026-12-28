@@ -271,7 +271,7 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	jobs, err := u.F.Store.Jobs(ctx, run.ID)
+	jobs, err := u.F.Store.JobHistory(ctx, run.ID)
 	if err != nil {
 		return err
 	}
@@ -327,7 +327,9 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 func pickJob(jobs []*store.Job, id string) *store.Job {
 	for _, want := range []func(*store.Job) bool{
 		func(j *store.Job) bool { return strconv.FormatInt(j.ID, 10) == id },
-		func(j *store.Job) bool { return j.Status == store.StatusFailure || j.Status == store.StatusError },
+		func(j *store.Job) bool {
+			return !j.Archived && (j.Status == store.StatusFailure || j.Status == store.StatusError)
+		},
 		func(j *store.Job) bool { return j.Status == store.StatusRunning },
 		func(*store.Job) bool { return true },
 	} {

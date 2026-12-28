@@ -134,14 +134,10 @@ func TestLostClaim(t *testing.T) {
 		t.Errorf("given up at once: %s", x.Status)
 	}
 	e.f.CI.StaleAfter = time.Second
-	waitFor(t, "the server to give up on it", func() bool {
+	waitFor(t, "the server to requeue it", func() bool {
 		e.f.CI.Reap(ctx)
-		x, err := e.f.Store.RunByID(ctx, stuck.ID)
-		return err == nil && x.Status == store.StatusError
+		js, err := e.f.Store.JobHistory(ctx, stuck.ID)
+		return err == nil && len(js) == 2 && js[0].Attempt == 2 && js[1].Archived && js[1].Status == store.StatusError
 	})
-	stuck, _ = e.f.Store.RunByID(ctx, stuck.ID)
-	if err := e.f.RerunRun(ctx, e.admin, r, stuck, true); err != nil {
-		t.Fatal(err)
-	}
 	e.waitRun("admin/app", stuck.Number, store.StatusSuccess)
 }

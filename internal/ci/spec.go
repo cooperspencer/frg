@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cooperspencer/frg/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -170,9 +171,11 @@ type Job struct {
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
 	// Services run beside the job, reachable by their key as host name.
-	Services map[string]*Service `yaml:"services"`
-	Timeout  string              `yaml:"timeout"`
-	If       string              `yaml:"if"` // "always" runs even if needs failed
+	Services   map[string]*Service `yaml:"services"`
+	Timeout    string              `yaml:"timeout"`
+	Retry      *Retry              `yaml:"retry"`
+	Deployment bool                `yaml:"deployment"`
+	If         string              `yaml:"if"` // "always" runs even if needs failed
 }
 
 // Service is a container that runs beside a job's own (docker executor only),
@@ -237,6 +240,79 @@ func (s *Service) check(name string) error {
 		}
 	}
 	return nil
+}
+
+// MaxRetries bounds a job's retry: setting.
+const MaxRetries = 3
+
+// Retry reasons accepted by Retry.When.
+const (
+	RetryFailure    = "failure"     // a step failed or timed out
+	RetryError      = "error"       // runner/infrastructure error
+	RetryRunnerLost = "runner_lost" // runner stopped responding
+)
+
+// Retry configures automatic retries for a job: `retry: 2`, or
+// `retry: {max: 2, when: runner_lost}`. Without it, a non-deployment job is
+// requeued once if its runner stops responding.
+type Retry struct {
+	Max  int        `yaml:"max" json:"max"`
+	When StringList `yaml:"when" json:"when,omitempty"` // default: failure, error, runner_lost
+}
+
+func (r *Retry) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&r.Max)
+	}
+	type raw Retry
+	return n.Decode((*raw)(r))
+}
+
+func (r *Retry) check() error {
+	if r.Max < 0 || r.Max > MaxRetries {
+		return fmt.Errorf("retry must be between 0 and %d", MaxRetries)
+	}
+	for _, w := range r.When {
+		switch w {
+		case RetryFailure, RetryError, RetryRunnerLost:
+		default:
+			return fmt.Errorf("retry when %q: want %s, %s or %s", clip(w), RetryFailure, RetryError, RetryRunnerLost)
+		}
+	}
+	if r.Max == 0 && len(r.When) > 0 {
+		return fmt.Errorf("retry when requires max > 0")
+	}
+	return nil
+}
+
+// Deploys reports whether the job may have external side effects (marked as a
+// deployment or publishing packages) and must not be retried or requeued
+// automatically.
+func (s *JobSpec) Deploys() bool {
+	return s.Deployment || len(s.Packages) > 0
+}
+
+// AutoRetry reports whether a job that ended with status should automatically
+// get another attempt after autoCount previous automatic attempts. stale is
+// true when its runner stopped responding.
+func (s *JobSpec) AutoRetry(status string, stale bool, autoCount int) bool {
+	if s.Deploys() {
+		return false
+	}
+	r := Retry{Max: 1, When: StringList{RetryRunnerLost}}
+	if s.Retry != nil {
+		r = *s.Retry
+	}
+	reason := RetryFailure
+	switch {
+	case stale:
+		reason = RetryRunnerLost
+	case status == store.StatusError:
+		reason = RetryError
+	case status != store.StatusFailure:
+		return false
+	}
+	return autoCount < r.Max && (len(r.When) == 0 || slices.Contains(r.When, reason))
 }
 
 // PackagePublish declares files produced by a job to upload to frg's package
@@ -458,6 +534,8 @@ type JobSpec struct {
 	Labels           []string          `json:"labels"`
 	Needs            []string          `json:"needs"`
 	Matrix           map[string]string `json:"matrix,omitempty"`
+	Retry            *Retry            `json:"retry,omitempty"`
+	Deployment       bool              `json:"deployment,omitempty"`
 	Always           bool              `json:"always,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
 	// its job token may not push packages.
@@ -611,6 +689,14 @@ func (p *Pipeline) validate() error {
 		}
 		if err := j.checkControls(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
+		}
+		if j.Retry != nil {
+			if err := j.Retry.check(); err != nil {
+				return fmt.Errorf("job %q: %w", k, err)
+			}
+			if j.Retry.Max > 0 && (j.Deployment || len(j.Packages) > 0) {
+				return fmt.Errorf("job %q: deployments and package publishing cannot be automatically retried", k)
+			}
 		}
 		for _, n := range j.Needs {
 			if _, ok := p.Jobs[n]; !ok {
@@ -938,6 +1024,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
 				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
+				Retry: j.Retry, Deployment: j.Deployment,
 			})
 		}
 	}

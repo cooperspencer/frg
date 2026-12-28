@@ -1,9 +1,11 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +14,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/cooperspencer/frg/internal/ci"
+	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/runner"
+	"github.com/cooperspencer/frg/internal/sshd"
 	"github.com/cooperspencer/frg/internal/store"
+	"github.com/cooperspencer/frg/internal/tui"
 	"github.com/rs/zerolog"
 )
 
@@ -91,8 +98,8 @@ func TestRunnerSurvivesServerErrors(t *testing.T) {
 	}
 }
 
-// TestRerunReplacesArtifacts: a rerun's artifacts take the place of the old
-// ones; jobs that aren't run again keep theirs.
+// TestRerunReplacesArtifacts: current jobs point to the newest artifacts while
+// earlier attempts' artifacts remain preserved and downloadable.
 func TestRerunReplacesArtifacts(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -136,6 +143,35 @@ jobs:
 	}
 	e.waitRun("admin/app", run.Number, store.StatusSuccess)
 	check("good.txt=good out.txt=run+run")
+	as, err := e.f.Store.RunArtifacts(ctx, run.ID)
+	if err != nil || len(as) != 3 {
+		t.Fatalf("expected all three artifacts, got %+v %v", as, err)
+	}
+	var oldArt *store.Artifact
+	for i := range as {
+		j, err := e.f.Store.JobByID(ctx, as[i].JobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Archived {
+			oldArt = &as[i]
+			if b, err := os.ReadFile(as[i].Path); err != nil || string(b) != "run\n" {
+				t.Errorf("old artifact on disk: %q, %v", b, err)
+			}
+		}
+	}
+	if oldArt == nil {
+		t.Fatal("missing archived attempt artifact")
+	}
+	resp, err := http.Get(fmt.Sprintf("%s/api/v1/repos/admin/app/artifacts/%d", e.srv.URL, oldArt.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || string(body) != "run\n" {
+		t.Errorf("old artifact via API: %d %q", resp.StatusCode, body)
+	}
 }
 
 // TestDeletedRepoLeavesNothing: a deleted repository's logs and artifacts are
@@ -340,7 +376,7 @@ func TestRunnerAttemptProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	post("claim", `{"protocol":2,"labels":["docker"]}`, 200, &p)
-	if p.Attempt != 2 || p.JobID != old.ID {
+	if p.Attempt != 2 || p.JobID == old.ID {
 		t.Fatalf("retry: %d %d", p.JobID, p.Attempt)
 	}
 	post(base+"log", "missing", 400, nil)
@@ -355,5 +391,172 @@ func TestRunnerAttemptProtocol(t *testing.T) {
 	if err := f.CI.PublishJobFile(ctx, old, func() error { t.Fatal("late upload accepted"); return nil }); err != store.ErrNotFound {
 		t.Fatal(err)
 	}
+	base = fmt.Sprintf("jobs/%d/", p.JobID)
+	post(base+"finish?attempt=1", `{"status":"success"}`, 400, nil)
 	post(base+"finish?attempt=2", `{"status":"success"}`, 204, nil)
+}
+
+// TestRetryCell verifies automatic retry:, single-job retry across API and
+// authorization, preserving earlier attempt logs & artifacts, and backup/restore.
+func TestRetryCell(t *testing.T) {
+	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}} })
+	ctx := t.Context()
+	defer e.startRunner(t, "shell")()
+	r, work, url := pushRepo(t, e)
+	pushFiles(t, work, url, "x", map[string]string{".frg.yml": `on: {push: {branches: [x]}}
+jobs:
+  test:
+    image: a
+    matrix: {cell: [ok, flaky]}
+    retry: 1
+    artifacts: [out.txt]
+    steps:
+      - 'echo attempt-$FRG_ATTEMPT > out.txt; echo attempt-$FRG_ATTEMPT; test "$MATRIX_CELL" = ok || test "$FRG_ATTEMPT" -ge 3'
+  check: {image: a, needs: test, steps: ['echo checked']}
+`})
+	run := lastRun(t, e, r, "refs/heads/x")
+	e.waitRun("admin/app", run.Number, store.StatusFailure)
+	history, err := e.f.Store.JobHistory(ctx, run.ID)
+	if err != nil || len(history) != 4 || history[1].Attempt != 2 || history[2].Status != store.StatusSkipped || !history[3].Archived {
+		t.Fatalf("history: %+v %v", history, err)
+	}
+	// Authorization: anonymous and read-only users cannot retry.
+	if _, err := e.f.RetryJob(ctx, nil, r, run, history[1].ID); err != forge.ErrForbidden {
+		t.Errorf("anonymous retry: %v", err)
+	}
+	reader, err := e.f.Store.CreateUser(ctx, "bob", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.f.RetryJob(ctx, reader, r, run, history[1].ID); err != forge.ErrForbidden {
+		t.Errorf("non-writer retry: %v", err)
+	}
+
+	path := fmt.Sprintf("/api/v1/repos/admin/app/runs/%d", run.Number)
+	retry := func(id int64, out any) int {
+		return e.api("POST", fmt.Sprintf("%s/jobs/%d/retry", path, id), nil, out)
+	}
+	if c := retry(history[3].ID, nil); c != 404 {
+		t.Errorf("retried archived attempt: %d", c)
+	}
+	var retried struct {
+		ID      int64
+		Attempt int
+	}
+	if c := retry(history[1].ID, &retried); c != 202 || retried.ID == 0 || retried.Attempt != 3 {
+		t.Fatalf("retry: %d %+v", c, retried)
+	}
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+
+	var got struct {
+		Jobs []struct {
+			ID      int64
+			Attempt int
+		}
+		Previous []struct {
+			ID     int64
+			Runner string
+		} `json:"previous_attempts"`
+	}
+	if c := e.api("GET", path, nil, &got); c != 200 || len(got.Jobs) != 3 || got.Jobs[0].ID != history[0].ID || got.Jobs[1].Attempt != 3 || len(got.Previous) != 3 {
+		t.Fatalf("run after retry: %d %+v", c, got)
+	}
+	// Old attempt log is readable via HTTP API.
+	logReq, _ := http.NewRequest("GET", fmt.Sprintf("%s/api/v1/repos/admin/app/jobs/%d/log", e.srv.URL, history[3].ID), nil)
+	logReq.Header.Set("Authorization", "Bearer "+e.token)
+	logResp, err := http.DefaultClient.Do(logReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logBody, _ := io.ReadAll(logResp.Body)
+	logResp.Body.Close()
+	if logResp.StatusCode != 200 || !strings.Contains(string(logBody), "attempt-1") {
+		t.Fatalf("old attempt log via API: %d %q", logResp.StatusCode, logBody)
+	}
+
+	// Verify SSH CLI reads previous attempts, old logs (by ID and --attempt), and artifacts.
+	cli := func(line ...string) string {
+		var out bytes.Buffer
+		c := &sshd.CLI{F: e.f, User: e.admin, In: strings.NewReader(""), Out: &out, Err: &out, Ctx: ctx}
+		if code := c.Run(line); code != 0 {
+			t.Fatalf("cli %v: exit %d (%s)", line, code, out.String())
+		}
+		return out.String()
+	}
+	has(t, "ci view", cli("ci", "view", "admin/app", fmt.Sprint(run.Number)), "(previous)", "Artifact")
+	has(t, "ci logs by old id", cli("ci", "logs", "admin/app", fmt.Sprint(run.Number), fmt.Sprint(history[3].ID)), "attempt-1")
+	has(t, "ci logs --attempt 1", cli("ci", "logs", "--attempt", "1", "admin/app", fmt.Sprint(run.Number), "test (cell=flaky)"), "attempt-1")
+
+	// Verify Web UI shows previous attempts, lets users read old attempt logs,
+	// and lets a signed-in writer retry a job while blocking non-writers.
+	webAdmin := e.signIn(t, e.admin)
+	code, body, _ := webAdmin.get(fmt.Sprintf("/admin/app/runs/%d", run.Number))
+	if code != 200 {
+		t.Fatalf("web run page: %d", code)
+	}
+	has(t, "web run page", body, "(previous)", "attempt 3", "Retry job")
+	code, oldBody, _ := webAdmin.get(fmt.Sprintf("/admin/app/runs/%d?job=%d", run.Number, history[3].ID))
+	if code != 200 {
+		t.Fatalf("web old attempt page: %d", code)
+	}
+	has(t, "web old attempt log", oldBody, "attempt-1", "(previous)")
+	webReader := e.signIn(t, reader)
+	if c, _, _ := webReader.post(fmt.Sprintf("/admin/app/runs/%d/retry", run.Number), "job", fmt.Sprint(retried.ID)); c != 403 {
+		t.Errorf("web retry by non-writer: %d", c)
+	}
+
+	// Verify TUI lists previous attempts and current retried attempts.
+	tc := &tui.Ctx{F: e.f, User: e.admin, St: tui.NewStyles(colorprofile.Ascii, true), Ctx: ctx}
+	curRun, _ := e.f.Store.RunByNumber(ctx, r.ID, run.Number)
+	app := tui.New(tc, tui.NewRunPage(tc, r, curRun))
+	t.Cleanup(app.Close)
+	app.Update(tea.WindowSizeMsg{Width: 220, Height: 40})
+	app.Init()
+	has(t, "TUI previous attempts", app.View().Content, "(previous #", "attempt 2")
+
+	// Verify SSH CLI `ci retry` starts attempt 4 of flaky cell.
+	has(t, "ci retry", cli("ci", "retry", "admin/app", fmt.Sprint(run.Number), fmt.Sprint(retried.ID)), "attempt 4")
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+	// Verify Web UI Retry job form starts attempt 5 of flaky cell.
+	jobsAfterCLI, _ := e.f.Store.Jobs(ctx, run.ID)
+	if c, _, at := webAdmin.post(fmt.Sprintf("/admin/app/runs/%d/retry", run.Number), "job", fmt.Sprint(jobsAfterCLI[1].ID)); c != 200 || !strings.Contains(at, "?job=") {
+		t.Fatalf("web retry: %d at %s", c, at)
+	}
+	e.waitRun("admin/app", run.Number, store.StatusSuccess)
+
+	// Backup and restore must preserve all attempts' logs and artifacts cleanly.
+	var archive bytes.Buffer
+	res, err := forge.Backup(ctx, e.f.Cfg, zerolog.Nop(), &archive, forge.BackupOptions{Keys: true})
+	if err != nil || len(res.Problems) > 0 {
+		t.Fatalf("backup: %+v %v", res, err)
+	}
+	cfg := elsewhere(t)
+	rres, err := forge.Restore(ctx, cfg, zerolog.Nop(), bytes.NewReader(archive.Bytes()), forge.RestoreOptions{})
+	if err != nil || len(rres.Problems) > 0 {
+		t.Fatalf("restore: %+v %v", rres, err)
+	}
+	vres, err := forge.VerifyData(ctx, cfg, zerolog.Nop())
+	if err != nil || len(vres.Problems) > 0 {
+		t.Fatalf("verify restored: %+v %v", vres, err)
+	}
+	restored, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	if b, err := restored.Logs.Read(history[3].ID); err != nil || !strings.Contains(string(b), "attempt-1") {
+		t.Errorf("restored old attempt log: %q %v", b, err)
+	}
+	if b, err := restored.Logs.Read(retried.ID); err != nil || !strings.Contains(string(b), "attempt-3") {
+		t.Errorf("restored latest attempt log: %q %v", b, err)
+	}
+	restoredArts, err := restored.Store.RunArtifacts(ctx, run.ID)
+	if err != nil || len(restoredArts) < 4 {
+		t.Fatalf("restored artifacts: %+v %v", restoredArts, err)
+	}
+	for _, a := range restoredArts {
+		if _, err := os.Stat(restored.ArtifactPath(&a)); err != nil {
+			t.Errorf("restored artifact %d (job %d) missing: %v", a.ID, a.JobID, err)
+		}
+	}
 }

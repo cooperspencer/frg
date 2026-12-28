@@ -75,7 +75,7 @@ func (p *RunPage) Keys() []Key {
 	} else {
 		k = append(k, Key{"enter", "log"}, Key{"/", "filter"}, Key{"f", "follow"})
 	}
-	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"a", "artifacts"}, Key{"s", "spec"})
+	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"r", "retry job"}, Key{"a", "artifacts"}, Key{"s", "spec"})
 }
 
 func (p *RunPage) Capturing() bool { return p.jobs.Filtering() }
@@ -94,13 +94,17 @@ func (p *RunPage) loadJobs() {
 			defer p.SetSize(p.w, p.h) // the approval banner appeared or went away
 		}
 	}
-	jobs, _ := f.Store.Jobs(c, p.run.ID)
+	jobs, _ := f.Store.JobHistory(c, p.run.ID)
 	p.all, p.waiting = nil, f.WaitingFor(c, p.repo, p.run, jobs)
 	var rows []Row
 	for _, j := range jobs {
-		p.all = append(p.all, j)
+		if !j.Archived {
+			p.all = append(p.all, j)
+		}
 		name := st.JobName(j, SanitizeLine(j.Name))
-		if j.Attempt > 1 {
+		if j.Archived {
+			name += st.Faint.Render(fmt.Sprintf(" (previous #%d, attempt %d)", j.ID, j.Attempt))
+		} else if j.Attempt > 1 {
 			name += st.Faint.Render(fmt.Sprintf(" (attempt %d)", j.Attempt))
 		}
 		rows = append(rows, Row{Cols: []string{st.StatusIcon(j.Status), name, st.Duration(dur(j.Duration()), j.Status)}, Filter: j.Name, Data: j})
@@ -378,6 +382,12 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			return p, do(func() error { return f.CancelRun(c, p.ctx.User, p.repo, p.run) }, "cancellation requested", refreshCmd)
 		case "A":
 			return p, approveRun(p.ctx, p.repo, p.run)
+		case "r":
+			if j := p.selectedJob(); j != nil {
+				run := p.run
+				return p, do(func() error { _, err := f.RetryJob(c, p.ctx.User, p.repo, run, j.ID); return err }, "retrying "+SanitizeLine(j.Name), refreshCmd)
+			}
+			return p, nil
 		case "R", "F":
 			failed := msg.String() == "F"
 			return p, do(func() error { return f.RerunRun(c, p.ctx.User, p.repo, p.run, failed) }, "re-running", refreshCmd)
@@ -422,7 +432,7 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 
 func (p *RunPage) artifactsPage() Page {
 	st := p.ctx.St
-	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "URL", Flex: 2})}
+	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "ATTEMPT", Width: 7, Right: true}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "URL", Flex: 2})}
 	t.List.Empty = "This run has no artifacts."
 	jobs, _ := p.ctx.F.Store.Jobs(p.ctx.Ctx, p.run.ID)
 	if note := p.ctx.F.ArtifactNote(p.repo, p.run, jobs); note != "" {
@@ -433,7 +443,7 @@ func (p *RunPage) artifactsPage() Page {
 		var rows []Row
 		for _, a := range as {
 			url := fmt.Sprintf("%s/api/v1/repos/%s/artifacts/%d", p.ctx.F.Cfg.HTTP.PublicURL, p.repo.FullName(), a.ID)
-			rows = append(rows, Row{Cols: []string{st.Bold.Render(SanitizeLine(a.Name)), fmt.Sprint(a.JobID), humanSize(a.Size), st.Accent.Render(url)}})
+			rows = append(rows, Row{Cols: []string{st.Bold.Render(SanitizeLine(a.Name)), fmt.Sprint(a.JobID), fmt.Sprint(a.Attempt), humanSize(a.Size), st.Accent.Render(url)}})
 		}
 		return rows
 	}
@@ -464,6 +474,11 @@ func (p *RunPage) View() string {
 	jobTitle := "log"
 	if j := p.selectedJob(); j != nil {
 		jobTitle = st.StatusIcon(j.Status) + " " + st.JobName(j, SanitizeLine(j.Name))
+		if j.Archived {
+			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d (previous)", j.Attempt))
+		} else if j.Attempt > 1 {
+			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d", j.Attempt))
+		}
 		if j.Runner != "" {
 			jobTitle += st.Faint.Render(" on " + SanitizeLine(j.Runner))
 		}
