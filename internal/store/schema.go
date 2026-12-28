@@ -921,4 +921,20 @@ CREATE TRIGGER pkg_blobs_ad AFTER DELETE ON pkg_blobs BEGIN
 		ON CONFLICT(name) DO UPDATE SET value = MAX(0, value - OLD.size);
 END;
 `,
+
+	// 39: Git LFS file locks and per-user email notification preference.
+	`
+CREATE TABLE lfs_locks (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	repo_id   INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	path      TEXT NOT NULL,
+	owner_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	locked_at INTEGER NOT NULL,
+	UNIQUE (repo_id, path)
+);
+CREATE INDEX lfs_locks_repo ON lfs_locks(repo_id, id);
+CREATE INDEX lfs_locks_owner ON lfs_locks(owner_id);
+
+ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 0;
+`,
 }

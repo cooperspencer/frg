@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,9 +19,12 @@ import (
 // Git LFS API (https://github.com/git-lfs/git-lfs/blob/main/docs/api):
 //
 //	POST <repo>.git/info/lfs/objects/batch
-//	PUT  <repo>.git/info/lfs/objects/<oid>   upload (write access, LFS enabled)
-//	GET  <repo>.git/info/lfs/objects/<oid>   download
-//	POST <repo>.git/info/lfs/locks/verify    always "no locks"
+//	PUT  <repo>.git/info/lfs/objects/<oid>      upload (write access, LFS enabled)
+//	GET  <repo>.git/info/lfs/objects/<oid>      download
+//	POST <repo>.git/info/lfs/locks              create lock (write access, LFS enabled)
+//	GET  <repo>.git/info/lfs/locks              list locks (read access)
+//	POST <repo>.git/info/lfs/locks/verify       verify locks (write access)
+//	POST <repo>.git/info/lfs/locks/<id>/unlock  release lock (owner or admin+force)
 //
 // Credentials are the same as for git over HTTP (token as password, or the
 // job token in CI), plus the short-lived tokens `git-lfs-authenticate` hands
@@ -44,10 +48,11 @@ func lfsError(w http.ResponseWriter, code int, msg string) {
 	json.NewEncoder(w).Encode(map[string]string{"message": msg})
 }
 
-// lfsAuth resolves the repository and whether the caller may upload to it.
-func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*store.Repo, bool, bool) {
+// lfsAuth resolves the repository, authenticated actor (nil if anonymous/job),
+// and whether the caller may write to it.
+func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*store.Repo, *store.User, bool, bool) {
 	ctx := r.Context()
-	deny := func(err error) (*store.Repo, bool, bool) {
+	deny := func(err error) (*store.Repo, *store.User, bool, bool) {
 		switch {
 		case errors.Is(err, forge.ErrForbidden):
 			lfsError(w, http.StatusForbidden, "permission denied")
@@ -60,7 +65,7 @@ func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*
 		default:
 			lfsError(w, http.StatusNotFound, "repository not found")
 		}
-		return nil, false, false
+		return nil, nil, false, false
 	}
 	// tokens from `git-lfs-authenticate` over SSH
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer lfs.") {
@@ -76,7 +81,7 @@ func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*
 		if err != nil || repo.ID != rid {
 			return deny(store.ErrNotFound)
 		}
-		return repo, write && acc >= store.AccessWrite, true
+		return repo, u, write && acc >= store.AccessWrite, true
 	}
 	pr, err := s.authenticate(r)
 	if err != nil {
@@ -87,7 +92,7 @@ func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*
 		if err != nil || !strings.EqualFold(repo.FullName(), strings.TrimSuffix(strings.Trim(full, "/"), ".git")) {
 			return deny(forge.ErrForbidden)
 		}
-		return repo, false, true // job tokens are read-only
+		return repo, nil, false, true // job tokens are read-only
 	}
 	u := pr.user
 	if u != nil && !u.Grant.Allows(store.ScopeCode, store.AccessRead) {
@@ -103,7 +108,7 @@ func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*
 		}
 		return deny(err)
 	}
-	return repo, acc >= store.AccessWrite && u != nil && u.Grant.Allows(store.ScopeCode, store.AccessWrite), true
+	return repo, u, acc >= store.AccessWrite && u != nil && u.Grant.Allows(store.ScopeCode, store.AccessWrite), true
 }
 
 // lfsDenyWrite answers a write without permission: 401 for anonymous
@@ -119,7 +124,7 @@ func lfsDenyWrite(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serveLFS(w http.ResponseWriter, r *http.Request, full, rest string) {
-	repo, canWrite, ok := s.lfsAuth(w, r, full)
+	repo, actor, canWrite, ok := s.lfsAuth(w, r, full)
 	if !ok {
 		return
 	}
@@ -134,18 +139,19 @@ func (s *Server) serveLFS(w http.ResponseWriter, r *http.Request, full, rest str
 			return
 		}
 		s.lfsUpload(w, r, repo, strings.TrimPrefix(rest, "/objects/"))
+	case rest == "/locks" && r.Method == http.MethodPost:
+		s.lfsCreateLock(w, r, repo, actor, canWrite)
+	case rest == "/locks" && r.Method == http.MethodGet:
+		s.lfsListLocks(w, r, repo, actor)
 	case rest == "/locks/verify" && r.Method == http.MethodPost:
-		if !canWrite {
-			lfsDenyWrite(w, r)
+		s.lfsVerifyLocks(w, r, repo, actor, canWrite)
+	case strings.HasPrefix(rest, "/locks/") && strings.HasSuffix(rest, "/unlock") && r.Method == http.MethodPost:
+		idStr := strings.TrimSuffix(strings.TrimPrefix(rest, "/locks/"), "/unlock")
+		if idStr == "" || strings.Contains(idStr, "/") {
+			lfsError(w, http.StatusNotFound, "not found")
 			return
 		}
-		w.Header().Set("Content-Type", lfsMediaType)
-		w.Write([]byte(`{"ours":[],"theirs":[]}`))
-	case rest == "/locks" && r.Method == http.MethodGet:
-		w.Header().Set("Content-Type", lfsMediaType)
-		w.Write([]byte(`{"locks":[]}`))
-	case strings.HasPrefix(rest, "/locks"):
-		lfsError(w, http.StatusNotImplemented, "file locking is not supported by this server")
+		s.lfsUnlock(w, r, repo, actor, canWrite, idStr)
 	default:
 		lfsError(w, http.StatusNotFound, "not found")
 	}
@@ -294,4 +300,261 @@ func (s *Server) lfsUpload(w http.ResponseWriter, r *http.Request, repo *store.R
 		s.F.Log.Error().Err(err).Str("repo", repo.FullName()).Msg("lfs upload")
 		lfsError(w, http.StatusInternalServerError, "upload failed")
 	}
+}
+
+// ------------------------------------------------------------------ file locks
+
+type lfsLockOwnerDTO struct {
+	Name string `json:"name"`
+}
+
+type lfsLockDTO struct {
+	ID       string          `json:"id"`
+	Path     string          `json:"path"`
+	LockedAt string          `json:"locked_at"`
+	Owner    lfsLockOwnerDTO `json:"owner"`
+}
+
+func toLFSLockDTO(l *store.LFSLock) lfsLockDTO {
+	return lfsLockDTO{
+		ID:       strconv.FormatInt(l.ID, 10),
+		Path:     l.Path,
+		LockedAt: l.LockedAt.UTC().Format(time.RFC3339),
+		Owner:    lfsLockOwnerDTO{Name: l.Owner},
+	}
+}
+
+func toLFSLockDTOs(locks []*store.LFSLock) []lfsLockDTO {
+	out := make([]lfsLockDTO, 0, len(locks))
+	for _, l := range locks {
+		out = append(out, toLFSLockDTO(l))
+	}
+	return out
+}
+
+func lfsJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", lfsMediaType)
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) lfsCreateLock(w http.ResponseWriter, r *http.Request, repo *store.Repo, actor *store.User, canWrite bool) {
+	if !canWrite || actor == nil {
+		lfsDenyWrite(w, r)
+		return
+	}
+	var req struct {
+		Path string `json:"path"`
+		Ref  *struct {
+			Name string `json:"name"`
+		} `json:"ref"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil {
+		lfsError(w, http.StatusUnprocessableEntity, "invalid JSON")
+		return
+	}
+	refName := ""
+	if req.Ref != nil {
+		refName = req.Ref.Name
+	}
+	lock, err := s.F.CreateLFSLock(r.Context(), actor, repo, req.Path, refName)
+	switch {
+	case err == nil:
+		lfsJSON(w, http.StatusCreated, map[string]any{"lock": toLFSLockDTO(lock)})
+	case errors.Is(err, forge.ErrLFSLockConflict):
+		resp := map[string]any{"message": "already created lock"}
+		if lock != nil {
+			resp["lock"] = toLFSLockDTO(lock)
+		}
+		lfsJSON(w, http.StatusConflict, resp)
+	case errors.Is(err, forge.ErrLFSDisabled), errors.Is(err, forge.ErrForbidden):
+		lfsError(w, http.StatusForbidden, err.Error())
+	default:
+		lfsError(w, http.StatusUnprocessableEntity, err.Error())
+	}
+}
+
+func (s *Server) lfsListLocks(w http.ResponseWriter, r *http.Request, repo *store.Repo, actor *store.User) {
+	q := r.URL.Query()
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			lfsError(w, http.StatusUnprocessableEntity, "invalid limit")
+			return
+		}
+		limit = n
+	}
+	locks, nextCursor, err := s.F.ListLFSLocks(r.Context(), actor, repo, q.Get("path"), q.Get("id"), q.Get("cursor"), limit)
+	if err != nil {
+		if errors.Is(err, forge.ErrForbidden) {
+			lfsError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		lfsError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	resp := map[string]any{"locks": toLFSLockDTOs(locks)}
+	if nextCursor != "" {
+		resp["next_cursor"] = nextCursor
+	}
+	lfsJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) lfsVerifyLocks(w http.ResponseWriter, r *http.Request, repo *store.Repo, actor *store.User, canWrite bool) {
+	if !canWrite || actor == nil {
+		lfsDenyWrite(w, r)
+		return
+	}
+	var req struct {
+		Cursor string `json:"cursor"`
+		Limit  int    `json:"limit"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		lfsError(w, http.StatusUnprocessableEntity, "invalid JSON")
+		return
+	}
+	if req.Limit < 0 {
+		lfsError(w, http.StatusUnprocessableEntity, "invalid limit")
+		return
+	}
+	ours, theirs, nextCursor, err := s.F.VerifyLFSLocks(r.Context(), actor, repo, req.Cursor, req.Limit)
+	if err != nil {
+		if errors.Is(err, forge.ErrForbidden) {
+			lfsError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		lfsError(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+	resp := map[string]any{
+		"ours":   toLFSLockDTOs(ours),
+		"theirs": toLFSLockDTOs(theirs),
+	}
+	if nextCursor != "" {
+		resp["next_cursor"] = nextCursor
+	}
+	lfsJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) lfsUnlock(w http.ResponseWriter, r *http.Request, repo *store.Repo, actor *store.User, canWrite bool, idStr string) {
+	if !canWrite || actor == nil {
+		lfsDenyWrite(w, r)
+		return
+	}
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		lfsError(w, http.StatusNotFound, "lock not found")
+		return
+	}
+	var req struct {
+		Force bool `json:"force"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		lfsError(w, http.StatusUnprocessableEntity, "invalid JSON")
+		return
+	}
+	lock, err := s.F.DeleteLFSLock(r.Context(), actor, repo, id, req.Force)
+	switch {
+	case err == nil:
+		lfsJSON(w, http.StatusOK, map[string]any{"lock": toLFSLockDTO(lock)})
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, forge.ErrNotFound):
+		lfsError(w, http.StatusNotFound, "lock not found")
+	case errors.Is(err, forge.ErrForbidden):
+		lfsError(w, http.StatusForbidden, err.Error())
+	default:
+		lfsError(w, http.StatusUnprocessableEntity, err.Error())
+	}
+}
+
+// ------------------------------------------------------------------ REST API
+
+func (s *Server) listLFSLocksAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	limit := 0
+	if raw := q.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return fmt.Errorf("invalid limit")
+		}
+		limit = n
+	}
+	locks, nextCursor, err := s.F.ListLFSLocks(r.Context(), u, rp, q.Get("path"), q.Get("id"), q.Get("cursor"), limit)
+	if err != nil {
+		return err
+	}
+	resp := map[string]any{"locks": toLFSLockDTOs(locks)}
+	if nextCursor != "" {
+		resp["next_cursor"] = nextCursor
+	}
+	writeJSON(w, http.StatusOK, resp)
+	return nil
+}
+
+func (s *Server) createLFSLockAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if err := needUser(u); err != nil {
+		return err
+	}
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Path string `json:"path"`
+		Ref  string `json:"ref"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	lock, err := s.F.CreateLFSLock(r.Context(), u, rp, req.Path, req.Ref)
+	if errors.Is(err, forge.ErrLFSLockConflict) {
+		resp := map[string]any{"error": err.Error()}
+		if lock != nil {
+			resp["lock"] = toLFSLockDTO(lock)
+		}
+		writeJSON(w, http.StatusConflict, resp)
+		return nil
+	}
+	if err != nil {
+		if errors.Is(err, forge.ErrLFSDisabled) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": err.Error()})
+			return nil
+		}
+		return err
+	}
+	writeJSON(w, http.StatusCreated, toLFSLockDTO(lock))
+	return nil
+}
+
+func (s *Server) deleteLFSLockAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if err := needUser(u); err != nil {
+		return err
+	}
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	force := r.URL.Query().Get("force") == "true" || r.URL.Query().Get("force") == "1"
+	if !force {
+		var req struct {
+			Force bool `json:"force"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		force = req.Force
+	}
+	if _, err := s.F.DeleteLFSLock(r.Context(), u, rp, id, force); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
 }

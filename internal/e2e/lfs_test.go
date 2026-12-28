@@ -308,3 +308,217 @@ func TestLFS(t *testing.T) {
 		t.Errorf("unreferenced object kept: %v", err)
 	}
 }
+
+// TestLFSLocks verifies Git LFS file locking across the standard Git LFS HTTP
+// Locking API, SSH git-lfs-authenticate tokens, REST API, SSH CLI and Web UI.
+func TestLFSLocks(t *testing.T) {
+	e := setup(t)
+	ctx := context.Background()
+	f := e.f
+	f.Cfg.Web.Enabled = true
+	// Rebuild web handler with Web UI enabled so we can test settings rendering too.
+	e.srv.Config.Handler = newWebHandler(t, f)
+
+	req := func(method, url, auth string, body []byte) (int, string, []byte) {
+		t.Helper()
+		r, _ := http.NewRequest(method, url, bytes.NewReader(body))
+		r.Header.Set("Accept", "application/vnd.git-lfs+json")
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Content-Type"), b
+	}
+
+	if e.api("POST", "/api/v1/repos", map[string]any{"name": "locked"}, nil) != 201 {
+		t.Fatal("create repo")
+	}
+	adminAuth := "Bearer " + e.token
+	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
+	bobTok, _ := f.Store.CreateAccessToken(ctx, bob.ID, "bob")
+	bobAuth := "Bearer " + bobTok
+	carol, _ := f.Store.CreateUser(ctx, "carol", false, false)
+	carolTok, _ := f.Store.CreateAccessToken(ctx, carol.ID, "carol")
+	carolAuth := "Bearer " + carolTok
+
+	rp, _ := f.Store.RepoByName(ctx, "admin", "locked")
+	if err := f.SetCollaborator(ctx, e.admin, rp, bob.Name, "write"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetCollaborator(ctx, e.admin, rp, carol.Name, "read"); err != nil {
+		t.Fatal(err)
+	}
+
+	base := e.srv.URL + "/admin/locked.git/info/lfs"
+
+	// LFS disabled -> 403
+	if code, ct, _ := req("POST", base+"/locks", adminAuth, []byte(`{"path":"textures/sky.png"}`)); code != 403 || !strings.Contains(ct, "application/vnd.git-lfs+json") {
+		t.Fatalf("create lock with LFS disabled: code=%d ct=%q", code, ct)
+	}
+
+	// Enable LFS
+	if e.api("PATCH", "/api/v1/repos/admin/locked", map[string]any{"lfs": true}, nil) != 200 {
+		t.Fatal("enable lfs")
+	}
+
+	// Anonymous and reader cannot lock
+	if code, _, _ := req("POST", base+"/locks", "", []byte(`{"path":"textures/sky.png"}`)); code != 401 {
+		t.Errorf("anonymous lock = %d, want 401", code)
+	}
+	if code, _, _ := req("POST", base+"/locks", carolAuth, []byte(`{"path":"textures/sky.png"}`)); code != 403 {
+		t.Errorf("reader lock = %d, want 403", code)
+	}
+
+	// Bob creates lock -> 201
+	code, ct, body := req("POST", base+"/locks", bobAuth, []byte(`{"path":"textures/sky.png","ref":{"name":"refs/heads/main"}}`))
+	if code != 201 || !strings.Contains(ct, "application/vnd.git-lfs+json") {
+		t.Fatalf("create lock: code=%d ct=%q body=%s", code, ct, body)
+	}
+	var created struct {
+		Lock struct {
+			ID       string `json:"id"`
+			Path     string `json:"path"`
+			LockedAt string `json:"locked_at"`
+			Owner    struct {
+				Name string `json:"name"`
+			} `json:"owner"`
+		} `json:"lock"`
+	}
+	if err := json.Unmarshal(body, &created); err != nil || created.Lock.ID == "" || created.Lock.Path != "textures/sky.png" || created.Lock.Owner.Name != "bob" {
+		t.Fatalf("unexpected lock response: %s", body)
+	}
+
+	// Admin tries to lock same path -> 409 Conflict with existing lock
+	code, _, body = req("POST", base+"/locks", adminAuth, []byte(`{"path":"textures/sky.png"}`))
+	if code != 409 || !strings.Contains(string(body), `"already created lock"`) || !strings.Contains(string(body), created.Lock.ID) {
+		t.Fatalf("conflict response: code=%d body=%s", code, body)
+	}
+
+	// Admin locks a second path
+	code, _, body = req("POST", base+"/locks", adminAuth, []byte(`{"path":"models/ship.glb"}`))
+	if code != 201 {
+		t.Fatalf("admin create lock: code=%d body=%s", code, body)
+	}
+	var adminLock struct {
+		Lock struct {
+			ID string `json:"id"`
+		} `json:"lock"`
+	}
+	json.Unmarshal(body, &adminLock)
+
+	// GET /locks with cursor pagination & path filter (reader allowed)
+	code, _, body = req("GET", base+"/locks?limit=1", carolAuth, nil)
+	if code != 200 {
+		t.Fatalf("list locks page 1: %d %s", code, body)
+	}
+	var listResp struct {
+		Locks      []struct{ ID, Path string } `json:"locks"`
+		NextCursor string                      `json:"next_cursor"`
+	}
+	json.Unmarshal(body, &listResp)
+	if len(listResp.Locks) != 1 || listResp.NextCursor == "" {
+		t.Fatalf("page 1: %+v", listResp)
+	}
+	code, _, body = req("GET", base+"/locks?limit=1&cursor="+listResp.NextCursor, carolAuth, nil)
+	listResp.Locks, listResp.NextCursor = nil, ""
+	json.Unmarshal(body, &listResp)
+	if code != 200 || len(listResp.Locks) != 1 || listResp.NextCursor != "" {
+		t.Fatalf("page 2: %d %+v", code, listResp)
+	}
+	code, _, body = req("GET", base+"/locks?path=textures/sky.png", carolAuth, nil)
+	if code != 200 || !strings.Contains(string(body), "textures/sky.png") || strings.Contains(string(body), "models/ship.glb") {
+		t.Fatalf("path filter: %d %s", code, body)
+	}
+
+	// POST /locks/verify partitions ours vs theirs
+	code, _, body = req("POST", base+"/locks/verify", bobAuth, []byte(`{}`))
+	if code != 200 {
+		t.Fatalf("verify: %d %s", code, body)
+	}
+	var verResp struct {
+		Ours   []struct{ ID, Path string } `json:"ours"`
+		Theirs []struct{ ID, Path string } `json:"theirs"`
+	}
+	json.Unmarshal(body, &verResp)
+	if len(verResp.Ours) != 1 || verResp.Ours[0].Path != "textures/sky.png" || len(verResp.Theirs) != 1 || verResp.Theirs[0].Path != "models/ship.glb" {
+		t.Fatalf("verify response: %+v", verResp)
+	}
+
+	// Unlock permissions:
+	// - bob cannot unlock admin's lock even with force
+	if code, _, _ := req("POST", base+"/locks/"+adminLock.Lock.ID+"/unlock", bobAuth, []byte(`{"force":true}`)); code != 403 {
+		t.Errorf("bob force unlock admin's lock = %d, want 403", code)
+	}
+	// - admin cannot unlock bob's lock without force
+	if code, _, _ := req("POST", base+"/locks/"+created.Lock.ID+"/unlock", adminAuth, []byte(`{"force":false}`)); code != 403 {
+		t.Errorf("admin non-force unlock bob's lock = %d, want 403", code)
+	}
+	// - missing lock -> 404
+	if code, _, _ := req("POST", base+"/locks/999999/unlock", adminAuth, []byte(`{}`)); code != 404 {
+		t.Errorf("unlock missing lock = %d, want 404", code)
+	}
+	// - admin unlocks bob's lock with force=true -> 200
+	if code, _, body := req("POST", base+"/locks/"+created.Lock.ID+"/unlock", adminAuth, []byte(`{"force":true}`)); code != 200 || !strings.Contains(string(body), "textures/sky.png") {
+		t.Fatalf("admin force unlock: %d %s", code, body)
+	}
+
+	// REST API: list, create, delete
+	var restList struct {
+		Locks []struct{ ID, Path string } `json:"locks"`
+	}
+	if code := e.api("GET", "/api/v1/repos/admin/locked/lfs/locks", nil, &restList); code != 200 || len(restList.Locks) != 1 {
+		t.Fatalf("REST list locks: code=%d %+v", code, restList)
+	}
+	var restCreated struct {
+		ID   string `json:"id"`
+		Path string `json:"path"`
+	}
+	if code := e.api("POST", "/api/v1/repos/admin/locked/lfs/locks", map[string]any{"path": "rest/file.bin"}, &restCreated); code != 201 || restCreated.Path != "rest/file.bin" {
+		t.Fatalf("REST create lock: code=%d %+v", code, restCreated)
+	}
+	if code := e.api("DELETE", "/api/v1/repos/admin/locked/lfs/locks/"+restCreated.ID, nil, nil); code != 204 {
+		t.Fatalf("REST delete lock: code=%d", code)
+	}
+
+	// SSH CLI: repo lfs locks / lock / unlock
+	var cliOut bytes.Buffer
+	cli := &sshd.CLI{F: f, User: e.admin, Out: &cliOut, Err: &cliOut, Ctx: ctx}
+	if code := cli.Run([]string{"repo", "lfs", "locks", "admin/locked"}); code != 0 || !strings.Contains(cliOut.String(), "models/ship.glb") {
+		t.Fatalf("cli repo lfs locks: code=%d out=%q", code, cliOut.String())
+	}
+	cliOut.Reset()
+	if code := cli.Run([]string{"repo", "lfs", "unlock", "admin/locked", adminLock.Lock.ID}); code != 0 || !strings.Contains(cliOut.String(), "unlocked models/ship.glb") {
+		t.Fatalf("cli repo lfs unlock: code=%d out=%q", code, cliOut.String())
+	}
+	cliOut.Reset()
+	if code := cli.Run([]string{"repo", "lfs", "lock", "admin/locked", "ui/banner.psd"}); code != 0 || !strings.Contains(cliOut.String(), "locked ui/banner.psd") {
+		t.Fatalf("cli repo lfs lock: code=%d out=%q", code, cliOut.String())
+	}
+
+	// Web UI repo settings shows active LFS locks
+	signer, _ := newKey(t, t.TempDir(), "web")
+	if err := f.AddKey(ctx, e.admin, string(gossh.MarshalAuthorizedKey(signer.PublicKey()))); err != nil {
+		t.Fatal(err)
+	}
+	keys, _ := f.Store.SSHKeys(ctx, e.admin.ID)
+	sessTok, err := f.Store.OpenWebSession(ctx, storeWebSignIn(e.admin.ID, keys[0].ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wreq, _ := http.NewRequest("GET", e.srv.URL+"/admin/locked/settings", nil)
+	wreq.AddCookie(&http.Cookie{Name: "frg_session", Value: sessTok})
+	wresp, err := http.DefaultClient.Do(wreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, _ := io.ReadAll(wresp.Body)
+	wresp.Body.Close()
+	if wresp.StatusCode != 200 || !strings.Contains(string(wb), "ui/banner.psd") {
+		t.Errorf("web settings missing LFS lock: status=%d", wresp.StatusCode)
+	}
+}

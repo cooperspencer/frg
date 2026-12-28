@@ -149,6 +149,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
 		code = http.StatusNotFound
+	case errors.Is(err, forge.ErrLFSLockConflict):
+		code = http.StatusConflict
 	case errors.Is(err, errUnauthorized):
 		code = http.StatusUnauthorized
 	}

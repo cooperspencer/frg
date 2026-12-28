@@ -24,13 +24,14 @@ type runnerCmds struct {
 }
 
 type userCmds struct {
-	List   userListCmd   `cmd:"" help:"List users (admin)."`
-	Create userCreateCmd `cmd:"" help:"Create a user (admin)."`
-	Delete userDeleteCmd `cmd:"" help:"Delete a user and their repositories (admin)."`
-	Admin  userAdminCmd  `cmd:"" help:"Grant or revoke site admin (admin)."`
-	Addkey userAddKeyCmd `cmd:"" help:"Add an SSH key to a user (admin)."`
-	Addgpg userAddGPGCmd `cmd:"" help:"Add a GPG public key to a user (admin)."`
-	Rename userRenameCmd `cmd:"" help:"Rename yourself, or a user (admin) or organization (its owners)."`
+	List    userListCmd    `cmd:"" help:"List users (admin)."`
+	Create  userCreateCmd  `cmd:"" help:"Create a user (admin)."`
+	Delete  userDeleteCmd  `cmd:"" help:"Delete a user and their repositories (admin)."`
+	Admin   userAdminCmd   `cmd:"" help:"Grant or revoke site admin (admin)."`
+	Addkey  userAddKeyCmd  `cmd:"" help:"Add an SSH key to a user (admin)."`
+	Addgpg  userAddGPGCmd  `cmd:"" help:"Add a GPG public key to a user (admin)."`
+	Profile userProfileCmd `cmd:"" help:"Show or update your profile and email notification preference."`
+	Rename  userRenameCmd  `cmd:"" help:"Rename yourself, or a user (admin) or organization (its owners)."`
 }
 
 type keyCmds struct {
@@ -54,8 +55,9 @@ type orgCmds struct {
 }
 
 type notifCmds struct {
-	List notifListCmd `cmd:"" help:"Show your inbox."`
-	Read notifReadCmd `cmd:"" help:"Mark everything as read."`
+	List  notifListCmd  `cmd:"" help:"Show your inbox."`
+	Read  notifReadCmd  `cmd:"" help:"Mark everything as read."`
+	Email notifEmailCmd `cmd:"" help:"Show or toggle email notifications (on|off)."`
 }
 
 // ---------------------------------------------------------------- runners
@@ -385,6 +387,45 @@ func (x *userAddKeyCmd) Run(c *CLI) error {
 	return c.F.AddKeyWithAccess(c.Ctx, c.User, u, strings.Join(x.Key, " "), access)
 }
 
+type userProfileCmd struct {
+	FullName           *string `name:"full-name" help:"Full display name."`
+	Email              *string `help:"Email address."`
+	EmailNotifications string  `name:"email-notifications" enum:"true,false,on,off," default:"" placeholder:"on|off" help:"Receive email notifications for watched repositories."`
+}
+
+func (x *userProfileCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	if x.FullName != nil || x.Email != nil || x.EmailNotifications != "" {
+		fullName, email := c.User.FullName, c.User.Email
+		if x.FullName != nil {
+			fullName = *x.FullName
+		}
+		if x.Email != nil {
+			email = *x.Email
+		}
+		var notif *bool
+		if x.EmailNotifications != "" {
+			on := x.EmailNotifications == "true" || x.EmailNotifications == "on"
+			notif = &on
+		}
+		if err := c.F.UpdateAccount(c.Ctx, c.User, c.User, fullName, email, notif); err != nil {
+			return err
+		}
+	}
+	w := c.table()
+	fmt.Fprintf(w, "user\t%s\n", c.User.Name)
+	fmt.Fprintf(w, "full name\t%s\n", c.User.FullName)
+	fmt.Fprintf(w, "email\t%s\n", c.User.Email)
+	state := "off"
+	if c.User.EmailNotifications {
+		state = "on"
+	}
+	fmt.Fprintf(w, "email notifications\t%s\n", state)
+	return w.Flush()
+}
+
 type userRenameCmd struct {
 	First  string `arg:"" placeholder:"[name] new-name" help:"The new name, or the user/organization to rename followed by its new name."`
 	Second string `arg:"" optional:"" hidden:""`
@@ -689,4 +730,30 @@ func (notifReadCmd) Run(c *CLI) error {
 		return err
 	}
 	return c.F.ReadNotifications(c.Ctx, c.User)
+}
+
+type notifEmailCmd struct {
+	State string `arg:"" optional:"" enum:"on,off,true,false," default:"" placeholder:"on|off" help:"Turn email notifications on or off."`
+}
+
+func (x *notifEmailCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	if x.State != "" {
+		on := x.State == "on" || x.State == "true"
+		if err := c.F.SetEmailNotifications(c.Ctx, c.User, c.User, on); err != nil {
+			return err
+		}
+	}
+	state := "off"
+	if c.User.EmailNotifications {
+		state = "on"
+	}
+	if c.User.Email != "" {
+		fmt.Fprintf(c.Out, "email notifications: %s (%s)\n", state, c.User.Email)
+	} else {
+		fmt.Fprintf(c.Out, "email notifications: %s (no email address set)\n", state)
+	}
+	return nil
 }

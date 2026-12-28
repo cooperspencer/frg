@@ -23,25 +23,27 @@ var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year", "never"}
 
 type accountPage struct {
 	page
-	Section  string
-	Current  string // the theme saved for the account
-	Default  string
-	Keys     []store.SSHKey
-	GPG      []store.GPGKey
-	Tokens   []store.AccessToken
-	Now      time.Time
-	Scopes   []tokenScope
-	Expiries []string
-	Secrets  []forge.SecretInfo
-	NewToken string // shown once
-	NewWhat  string
-	API      string
+	Section     string
+	Current     string // the theme saved for the account
+	Default     string
+	SMTPEnabled bool
+	Keys        []store.SSHKey
+	GPG         []store.GPGKey
+	Tokens      []store.AccessToken
+	Now         time.Time
+	Scopes      []tokenScope
+	Expiries    []string
+	Secrets     []forge.SecretInfo
+	NewToken    string // shown once
+	NewWhat     string
+	API         string
 }
 
 func (u *UI) accountPage(r *http.Request) (accountPage, error) {
 	ctx := r.Context()
 	d := accountPage{page: u.page(r, "Settings"), Section: r.PathValue("section"), Now: time.Now(),
-		Scopes: tokenScopes, Expiries: tokenExpiries, API: u.F.Cfg.HTTP.PublicURL + "/api/v1/user"}
+		SMTPEnabled: u.F.Cfg.SMTP.Enabled,
+		Scopes:      tokenScopes, Expiries: tokenExpiries, API: u.F.Cfg.HTTP.PublicURL + "/api/v1/user"}
 	var err error
 	switch d.Section {
 	case "":
@@ -83,7 +85,8 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 	var err error
 	switch what {
 	case ":profile":
-		err = u.F.UpdateProfile(ctx, me, me, line(r, "full_name"), line(r, "email"))
+		on := ticked(r, "email_notifications")
+		err = u.F.UpdateAccount(ctx, me, me, line(r, "full_name"), line(r, "email"), &on)
 	case ":rename":
 		err = u.F.RenameUser(ctx, me, me, line(r, "name"))
 	case ":theme":

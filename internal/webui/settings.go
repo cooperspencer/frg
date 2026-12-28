@@ -142,6 +142,7 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		Branches     []string
 		LFSFiles     int
 		LFSSize      int64
+		LFSLocks     []*store.LFSLock
 		Use          forge.ArtifactUsage
 		CI           any // the server's settings
 		Collabs      []store.Collaborator
@@ -172,6 +173,9 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 			return err
 		}
 		if d.LFSFiles, d.LFSSize, err = u.F.Store.LFSUsage(ctx, rp.ID); err != nil {
+			return err
+		}
+		if d.LFSLocks, _, err = u.F.ListLFSLocks(ctx, p.Me, rp, "", "", "", forge.DefaultLFSLockLimit); err != nil {
 			return err
 		}
 	case "access":
@@ -241,6 +245,11 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 		switch do {
 		case "save":
 			err = u.saveRepo(r, p.Repo.Repo, g)
+		case "lfs-unlock":
+			var id int64
+			if id, err = formID(r); err == nil {
+				_, err = u.F.DeleteLFSLock(r.Context(), p.Me, p.Repo.Repo, id, true)
+			}
 		case "rename":
 			err = u.F.RenameRepo(r.Context(), p.Me, p.Repo.Repo, line(r, "name"))
 			at = p.Repo.Path() + "/settings"

@@ -56,6 +56,7 @@ type Forge struct {
 	lfsMu        sync.Mutex             // LFS uploads vs. LFS garbage collection
 	mirrors      mirrorRunner           // mirror sync scheduling
 	webhooks     webhookSender          // webhook deliveries
+	email        *emailNotifier         // nil unless cfg.SMTP.Enabled
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
 	expireMu     sync.Mutex             // uploads vs. deleting old logs and artifacts
@@ -124,11 +125,20 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	} else {
 		f.hooksOK = true
 	}
+	if cfg.SMTP.Enabled {
+		f.email = newEmailNotifier(cfg, log)
+		st.OnNotify = f.enqueueNotificationEmails
+	}
 	ready = true
 	return f, nil
 }
 
-func (f *Forge) Close() error { return f.Store.Close() }
+func (f *Forge) Close() error {
+	if f.email != nil {
+		f.email.Close()
+	}
+	return f.Store.Close()
+}
 
 // loadSecret reads the server's key, creating it on the first start only: a
 // new key in place of an unreadable one would make all CI secrets, mirror

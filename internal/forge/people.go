@@ -3,6 +3,9 @@ package forge
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/mail"
+	"strings"
 
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
@@ -26,11 +29,51 @@ func (f *Forge) audit(actor *store.User) *zerolog.Event {
 // themselves or a site admin) or an organization (by its owners or a site
 // admin).
 func (f *Forge) UpdateProfile(ctx context.Context, actor, u *store.User, fullName, email string) error {
+	return f.UpdateAccount(ctx, actor, u, fullName, email, nil)
+}
+
+// UpdateAccount changes the full name, email address, and optional email
+// notification preference of a user (by themselves or a site admin) or an
+// organization (by its owners or a site admin).
+func (f *Forge) UpdateAccount(ctx context.Context, actor, u *store.User, fullName, email string, emailNotifications *bool) error {
 	if !f.CanManageOwnerSecrets(ctx, actor, u) {
 		return ErrForbidden
 	}
+	email = strings.TrimSpace(email)
+	if strings.ContainsAny(email, "\r\n\x00") {
+		return errors.New("invalid email address")
+	}
+	if emailNotifications != nil && *emailNotifications {
+		if u.IsOrg {
+			return errors.New("organizations cannot enable email notifications")
+		}
+		if email == "" {
+			return errors.New("an email address is required to enable email notifications")
+		}
+		if _, err := mail.ParseAddress(email); err != nil {
+			return fmt.Errorf("invalid email address: %w", err)
+		}
+	}
 	if err := f.Store.SetProfile(ctx, u.ID, fullName, email); err != nil {
 		return err
+	}
+	nextNotif := u.EmailNotifications
+	notifChanged := false
+	if emailNotifications != nil {
+		nextNotif = *emailNotifications
+		notifChanged = true
+	} else if email == "" && u.EmailNotifications {
+		nextNotif = false
+		notifChanged = true
+	}
+	if notifChanged {
+		if err := f.Store.SetEmailNotifications(ctx, u.ID, nextNotif); err != nil {
+			return err
+		}
+		if nextNotif != u.EmailNotifications {
+			f.audit(actor).Str("user", u.Name).Bool("email_notifications", nextNotif).Msg("email notifications changed")
+		}
+		u.EmailNotifications = nextNotif
 	}
 	// commits signed by an address are attributed to whoever claims it
 	if email != u.Email {
@@ -38,6 +81,11 @@ func (f *Forge) UpdateProfile(ctx context.Context, actor, u *store.User, fullNam
 	}
 	u.FullName, u.Email = fullName, email
 	return nil
+}
+
+// SetEmailNotifications enables or disables outbound email notifications for u.
+func (f *Forge) SetEmailNotifications(ctx context.Context, actor, u *store.User, on bool) error {
+	return f.UpdateAccount(ctx, actor, u, u.FullName, u.Email, &on)
 }
 
 // SetAdmin makes u a site admin, or takes that away. Site admins can't do it
