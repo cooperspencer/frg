@@ -105,6 +105,132 @@ func TestSaveAndAuthorizeReports(t *testing.T) {
 	}
 }
 
+func TestSecurityReportsPersistenceDeltaAndArchivedAttempts(t *testing.T) {
+	f, admin, r := pushForge(t)
+	ctx := context.Background()
+
+	if _, err := f.CreateRunner(ctx, admin, "r-sec", []string{"shell"}, RunnerAccess{Repos: []string{"*"}}); err != nil {
+		t.Fatal(err)
+	}
+	rn, err := f.Store.RunnerByName(ctx, "r-sec")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Base push run on main with 1 high and 1 medium finding.
+	baseRun, err := f.Store.CreateRun(ctx, &store.Run{
+		RepoID: r.ID, Pipeline: "sec", File: ".frg.yml", Trigger: "push", Ref: "refs/heads/main", SHA: "base1",
+	}, 0, []store.NewJob{
+		{Key: "scan", Name: "scan", Spec: `{"key":"scan","name":"scan","image":"alpine","steps":[{"run":"true"}],"reports":{"sarif":["scan.sarif"]}}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseJob, err := f.ClaimJob(ctx, rn.ID, []string{"shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SaveTestReport(ctx, baseJob, &ci.TestReport{
+		Security: &ci.SecurityReport{
+			Tools:  []string{"gosec"},
+			High:   1,
+			Medium: 1,
+			Findings: []ci.SecurityFinding{
+				{Tool: "gosec", RuleID: "G401", Severity: "high", Message: "Weak crypto", File: "crypto.go", Line: 10, New: true},
+				{Tool: "gosec", RuleID: "G304", Severity: "medium", Message: "File path", File: "io.go", Line: 20},
+			},
+		},
+	}); err != nil {
+		t.Fatalf("SaveTestReport(base): %v", err)
+	}
+	if err := f.Store.FinishJob(ctx, baseJob, store.StatusSuccess, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetRunStatus(ctx, baseRun.ID, store.StatusSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify run report does NOT have spoofed New=true and does not show "0 tests".
+	baseReps, err := f.RunReports(ctx, admin, r, baseRun)
+	if err != nil || len(baseReps) != 1 || baseReps[0].Security == nil {
+		t.Fatalf("RunReports(base) = %+v, %v", baseReps, err)
+	}
+	if baseReps[0].Summary() != "security: 1 high, 1 medium" {
+		t.Errorf("base summary = %q", baseReps[0].Summary())
+	}
+	if baseReps[0].Security.Findings[0].New {
+		t.Errorf("runner-spoofed New=true leaked into stored report")
+	}
+
+	// PR run with 1 new critical, 1 existing high (shifted line), and 0 medium (fixed G304).
+	prRun, err := f.Store.CreateRun(ctx, &store.Run{
+		RepoID: r.ID, Pipeline: "sec", File: ".frg.yml", Trigger: "pull_request", Ref: "refs/pull/1/head", SHA: "head1", PRNumber: 1,
+	}, 0, []store.NewJob{
+		{Key: "scan", Name: "scan", Spec: `{"key":"scan","name":"scan","image":"alpine","steps":[{"run":"true"}],"reports":{"sarif":["scan.sarif"]}}`},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prJob1, err := f.ClaimJob(ctx, rn.ID, []string{"shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// First attempt writes a stale report, fails, and is archived by retry.
+	if err := f.SaveTestReport(ctx, prJob1, &ci.TestReport{
+		Security: &ci.SecurityReport{Tools: []string{"gosec"}, Low: 9},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.FinishJob(ctx, prJob1, store.StatusFailure, 1, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Store.RetryJobs(ctx, prRun.ID, []int64{prJob1.ID}, store.RetryManual); err != nil {
+		t.Fatal(err)
+	}
+	prJob2, err := f.ClaimJob(ctx, rn.ID, []string{"shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SaveTestReport(ctx, prJob2, &ci.TestReport{
+		Security: &ci.SecurityReport{
+			Tools:    []string{"gosec"},
+			Critical: 1,
+			High:     1,
+			Findings: []ci.SecurityFinding{
+				{Tool: "gosec", RuleID: "G201", Severity: "critical", Message: "SQL injection", File: "db.go", Line: 42},
+				{Tool: "gosec", RuleID: "G401", Severity: "high", Message: "Weak crypto", File: "crypto.go", Line: 25},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.FinishJob(ctx, prJob2, store.StatusSuccess, 0, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetRunStatus(ctx, prRun.ID, store.StatusSuccess, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	// prReports must exclude archived attempt 1 and compute base-branch delta for attempt 2.
+	reps, err := f.prReports(ctx, r, "main", []*store.Run{prRun})
+	if err != nil || len(reps) != 1 {
+		t.Fatalf("prReports = %+v, %v", reps, err)
+	}
+	rep := reps[0]
+	if rep.JobID != prJob2.ID {
+		t.Fatalf("got archived job %d, want current %d", rep.JobID, prJob2.ID)
+	}
+	if rep.Summary() != "security: 1 critical, 1 high (+1 critical, -1 medium)" {
+		t.Errorf("PR summary = %q", rep.Summary())
+	}
+	if rep.BaseSecurity == nil || rep.BaseSecurity.Critical != 1 || rep.BaseSecurity.Medium != -1 || rep.BaseSecurity.NewFindings != 1 || rep.BaseSecurity.FixedFindings != 1 {
+		t.Errorf("BaseSecurity = %+v", rep.BaseSecurity)
+	}
+	if len(rep.Security.Findings) != 2 || !rep.Security.Findings[0].New || rep.Security.Findings[1].New {
+		t.Errorf("finding New flags = %+v", rep.Security.Findings)
+	}
+}
+
 func TestExpireJobReportsAndBackupRestore(t *testing.T) {
 	f, admin, r := pushForge(t)
 	ctx := context.Background()

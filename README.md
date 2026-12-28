@@ -371,6 +371,7 @@ jobs:
     reports:                     # parsed on the runner even when steps fail
       junit: reports/*.xml       # JUnit XML test results
       go-coverage: cover.out     # or cobertura: coverage.xml
+      sarif: reports/*.sarif     # SARIF 2.1.0 security scan results
 
   build:
     image: golang:1.23
@@ -524,15 +525,20 @@ the **Retry job** button, `r` in the TUI, or `POST .../runs/42/jobs/<id>/retry`.
 Other completed jobs keep their results. Each job is bounded to 32 attempts per
 run; start a fresh run after that.
 
-#### Test and coverage reports
+#### Test, coverage, and security reports
 
 Declare `reports` on a job with `junit` (JUnit XML), `cobertura`
-(Cobertura XML) or `go-coverage` (`go test -coverprofile`) using relative workspace glob patterns.
-The runner parses matching files after the job's steps finish—including when tests fail—and uploads
-a bounded JSON summary (counts, coverage, and up to 50 failing test names with truncated details) to
-the server. Pull requests display the test summary, failing tests, and coverage percentage with
-change against the target branch's latest successful push run across the REST API, SSH CLI, TUI and
-web UI. Report summaries follow artifact retention (keeping the latest push baseline per branch and
+(Cobertura XML), `go-coverage` (`go test -coverprofile`), or `sarif` (SARIF 2.1.0 JSON from
+scanners such as Trivy, Semgrep, gosec, CodeQL, or govulncheck) using relative workspace glob
+patterns. The runner parses matching files after the job's steps finish—including when steps
+fail—and uploads a bounded JSON summary (test counts, coverage, up to 50 failing tests, and
+security severity counts with up to 100 highest-severity findings) to the server. For SARIF
+reports, `properties.security-severity` CVSS scores map to `critical` (>=9.0), `high` (>=7.0),
+`medium` (>=4.0), and `low` (>0), falling back to SARIF `level` (`error` -> `high`, `warning` ->
+`medium`, `note` -> `low`, `none` -> `info`). Pull requests display the test summary, failing
+tests, coverage delta, and security findings with severity deltas and newly introduced alerts
+against the target branch's latest successful push run across the REST API, SSH CLI, TUI, and web
+UI. Report summaries follow artifact retention (keeping the latest push baseline per branch and
 reports for open pull requests) and are included in database backups.
 
 #### How long logs and artifacts are kept

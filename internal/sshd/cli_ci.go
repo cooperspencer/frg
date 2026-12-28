@@ -125,22 +125,34 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	if reports, err := c.F.RunReports(c.Ctx, c.User, r, run); err == nil {
 		for _, rep := range reports {
 			fmt.Fprintf(c.Out, "\nreport %s: %s\n", rep.Job, rep.Summary())
-			for _, f := range rep.Failures {
-				if f.Message != "" {
-					fmt.Fprintf(c.Out, "  FAIL %s: %s\n", f.Title(), f.Message)
-				} else {
-					fmt.Fprintf(c.Out, "  FAIL %s\n", f.Title())
-				}
-			}
-			if more := rep.Failed - len(rep.Failures); more > 0 {
-				fmt.Fprintf(c.Out, "  ... and %d more failed test(s)\n", more)
-			}
-			for _, prob := range rep.Problems {
-				fmt.Fprintf(c.Out, "  note: %s\n", prob)
-			}
+			c.printReportDetails(rep, "  ")
 		}
 	}
 	return nil
+}
+
+func (c *CLI) printReportDetails(rep *forge.JobReport, indent string) {
+	for _, f := range rep.Failures {
+		if f.Message != "" {
+			fmt.Fprintf(c.Out, "%sFAIL %s: %s\n", indent, f.Title(), f.Message)
+		} else {
+			fmt.Fprintf(c.Out, "%sFAIL %s\n", indent, f.Title())
+		}
+	}
+	if more := rep.Failed - len(rep.Failures); more > 0 {
+		fmt.Fprintf(c.Out, "%s... and %d more failed test(s)\n", indent, more)
+	}
+	if rep.Security != nil {
+		for _, f := range rep.Security.Findings {
+			fmt.Fprintf(c.Out, "%s%s\n", indent, f.Headline())
+		}
+		if more := rep.Security.MoreFindings(); more > 0 {
+			fmt.Fprintf(c.Out, "%s... and %d more security finding(s)\n", indent, more)
+		}
+	}
+	for _, prob := range rep.Problems {
+		fmt.Fprintf(c.Out, "%snote: %s\n", indent, prob)
+	}
 }
 
 func (c *CLI) printWarnings(ws []string) {

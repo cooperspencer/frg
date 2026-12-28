@@ -21,7 +21,7 @@ p{margin:0}
 .meta,.when,.desc,.none{color:var(--subtle);font-size:13px}
 .when,.num{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
 .own,.sl,.no{color:var(--subtle);font-weight:400}
-.ok-t{color:var(--green)}.bad-t{color:var(--red)}
+.ok-t{color:var(--green)}.bad-t{color:var(--red)}.warn-t{color:var(--yellow)}
 
 /* top bar */
 .top{background:var(--bar);border-bottom:1px solid var(--border)}
@@ -219,6 +219,11 @@ h2+.facts{margin-top:0}
 .log>.reports{margin-bottom:0;border-bottom:1px solid var(--border)}
 .report-item+.report-item{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
 .report-fails{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px;font-size:13.5px;overflow-wrap:anywhere}
+.sev{display:inline-block;font:600 11px/16px var(--mono);text-transform:uppercase;padding:0 5px;border-radius:4px;border:1px solid currentColor;vertical-align:1px}
+.sev-critical,.sev-high{color:var(--red)}
+.sev-medium{color:var(--yellow)}
+.sev-low{color:var(--blue)}
+.sev-info{color:var(--subtle)}
 .clone{display:flex;gap:6px;margin-bottom:8px}
 .clone code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;scrollbar-width:none;background:var(--bar);border:1px solid var(--border);border-radius:var(--r);padding:0 10px;line-height:28px}
 

@@ -133,19 +133,7 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 			for _, rep := range st.Reports {
 				fmt.Fprintf(c.Out, "  report %s #%d (%s): %s\n", rep.Run.Pipeline, rep.Run.Number, rep.Job, rep.Summary())
-				for _, f := range rep.Failures {
-					if f.Message != "" {
-						fmt.Fprintf(c.Out, "    FAIL %s: %s\n", f.Title(), f.Message)
-					} else {
-						fmt.Fprintf(c.Out, "    FAIL %s\n", f.Title())
-					}
-				}
-				if more := rep.Failed - len(rep.Failures); more > 0 {
-					fmt.Fprintf(c.Out, "    ... and %d more failed test(s)\n", more)
-				}
-				for _, prob := range rep.Problems {
-					fmt.Fprintf(c.Out, "    note: %s\n", prob)
-				}
+				c.printReportDetails(rep, "    ")
 			}
 			if len(st.Approvals) > 0 {
 				fmt.Fprintf(c.Out, "  approved by: %s\n", strings.Join(st.Approvals, ", "))

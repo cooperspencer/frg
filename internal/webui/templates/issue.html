@@ -48,11 +48,12 @@
   {{range .Comments}}{{template "comment" .}}{{end}}
   {{if and .Status .Status.Reports}}
   <section class="card pad reports">
-    <p><b>Test &amp; coverage reports</b></p>
+    <p><b>Reports</b></p>
     {{range .Status.Reports}}
     <div class="report-item">
-      <p><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}"><b>{{.Run.Pipeline}} #{{.Run.Number}}</b> · {{.Job}}</a> — <span{{if .Failed}} class="bad-t"{{else}} class="ok-t"{{end}}>{{.Summary}}</span></p>
+      <p><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}"><b>{{.Run.Pipeline}} #{{.Run.Number}}</b> · {{.Job}}</a> — <span{{if .HasAlerts}} class="bad-t"{{else if .HasWarnings}} class="warn-t"{{else}} class="ok-t"{{end}}>{{.Summary}}</span></p>
       {{if .Failures}}<ul class="report-fails">{{range .Failures}}<li><span class="bad-t">✗</span> <code>{{.Title}}</code>{{with .Message}} — <span class="meta">{{.}}</span>{{end}}</li>{{end}}{{if .MoreFailures}}<li class="meta">… and {{.MoreFailures}} more failed test(s)</li>{{end}}</ul>{{end}}
+      {{if and .Security .Security.Findings}}<ul class="report-fails">{{range .Security.Findings}}<li><span class="sev sev-{{.Severity}}">{{.Severity}}</span>{{if .New}} <span class="pill bad">new</span>{{end}}{{with .RuleID}} <code>{{.}}</code>{{end}}{{with .Location}} <span class="meta">({{.}})</span>{{end}} — {{.Message}}{{with .Tool}} <span class="meta">[{{.}}]</span>{{end}}</li>{{end}}{{if .Security.MoreFindings}}<li class="meta">… and {{.Security.MoreFindings}} more security finding(s)</li>{{end}}</ul>{{end}}
       {{if .Problems}}<ul class="report-fails">{{range .Problems}}<li class="meta">note: {{.}}</li>{{end}}</ul>{{end}}
     </div>
     {{end}}
@@ -83,7 +84,7 @@
   <h2>Checks</h2>
   {{if .MergeResult}}{{if .BaseSHA}}<p class="meta">Merge result with <code>{{sha .BaseSHA}}</code>.</p>{{end}}{{end}}
   {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else if .MergeResultStale}}<p class="none">Previous merge-result checks are outdated for the current base.</p>{{else}}<p class="none">No pipelines ran.</p>{{end}}
-  {{if .Reports}}<h2>Reports</h2><ul class="facts">{{range .Reports}}<li><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}">{{.Job}}</a>: <span{{if .Failed}} class="bad-t"{{end}}>{{.Summary}}</span></li>{{end}}</ul>{{end}}
+  {{if .Reports}}<h2>Reports</h2><ul class="facts">{{range .Reports}}<li><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}">{{.Job}}</a>: <span{{if .HasAlerts}} class="bad-t"{{else if .HasWarnings}} class="warn-t"{{end}}>{{.Summary}}</span></li>{{end}}</ul>{{end}}
   {{end}}
   {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}
   {{if .Lanes}}<h2>Board</h2><form method="post" action="{{$url}}/move" class="pair"><select name="column" aria-label="Column">{{range .Lanes}}<option value="{{.Column.ID}}"{{if eq .Column.ID $.Lane}} selected{{end}}>{{.Column.Name}}</option>{{end}}</select><button class="btn">Move</button></form>{{end}}

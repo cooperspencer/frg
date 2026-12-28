@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
+	"net/url"
 	"os"
 	stdpath "path"
 	"path/filepath"
@@ -52,12 +54,14 @@ func (r *Runner) collectReports(ctx context.Context, p *ci.JobPayload, ws string
 	type kindSpec struct {
 		name     string
 		patterns ci.StringList
+		maxSize  int64
 		parse    func(*ci.TestReport, io.Reader) error
 	}
 	specs := []kindSpec{
-		{"junit", p.Spec.Reports.JUnit, parseJUnit},
-		{"cobertura", p.Spec.Reports.Cobertura, parseCobertura},
-		{"go-coverage", p.Spec.Reports.GoCoverage, parseGoCoverage},
+		{"junit", p.Spec.Reports.JUnit, ci.MaxReportFileSize, parseJUnit},
+		{"cobertura", p.Spec.Reports.Cobertura, ci.MaxReportFileSize, parseCobertura},
+		{"go-coverage", p.Spec.Reports.GoCoverage, ci.MaxReportFileSize, parseGoCoverage},
+		{"sarif", p.Spec.Reports.SARIF, ci.MaxSARIFFileSize, parseSARIF},
 	}
 
 	for _, ks := range specs {
@@ -86,7 +90,7 @@ func (r *Runner) collectReports(ctx context.Context, p *ci.JobPayload, ws string
 					addProblem(fmt.Sprintf("%s: exceeded total report size limit (%d MiB)", rel, ci.MaxReportTotalRaw>>20))
 					goto done
 				}
-				n, err := parseWorkspaceReport(root, rel, ci.MaxReportTotalRaw-totalBytes, &report, ks.parse)
+				n, err := parseWorkspaceReportLimit(root, rel, ks.maxSize, ci.MaxReportTotalRaw-totalBytes, &report, ks.parse)
 				totalBytes += n
 				filesRead++
 				if err != nil {
@@ -106,15 +110,25 @@ done:
 	if err := r.uploadReport(ctx, p, &report); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "uploaded report summary (%d test(s), %d failed", report.Tests, report.Failed)
-	if cov, ok := report.Coverage(); ok {
-		fmt.Fprintf(out, ", coverage %.1f%%", cov)
+	var parts []string
+	if report.HasTests || report.Tests > 0 || (report.Lines == 0 && report.Security == nil) {
+		parts = append(parts, fmt.Sprintf("%d test(s), %d failed", report.Tests, report.Failed))
 	}
-	fmt.Fprintln(out, ")")
+	if cov, ok := report.Coverage(); ok {
+		parts = append(parts, fmt.Sprintf("coverage %.1f%%", cov))
+	}
+	if report.Security != nil {
+		parts = append(parts, fmt.Sprintf("%d security finding(s)", report.Security.Total()))
+	}
+	fmt.Fprintf(out, "uploaded report summary (%s)\n", strings.Join(parts, ", "))
 	return nil
 }
 
 func parseWorkspaceReport(root *os.Root, rel string, remaining int64, dst *ci.TestReport, fn func(*ci.TestReport, io.Reader) error) (int64, error) {
+	return parseWorkspaceReportLimit(root, rel, ci.MaxReportFileSize, remaining, dst, fn)
+}
+
+func parseWorkspaceReportLimit(root *os.Root, rel string, maxFile, remaining int64, dst *ci.TestReport, fn func(*ci.TestReport, io.Reader) error) (int64, error) {
 	info, err := root.Lstat(rel)
 	if err != nil {
 		return 0, err
@@ -122,7 +136,7 @@ func parseWorkspaceReport(root *os.Root, rel string, remaining int64, dst *ci.Te
 	if !info.Mode().IsRegular() {
 		return 0, errors.New("not a regular file")
 	}
-	limit := min(int64(ci.MaxReportFileSize), remaining)
+	limit := min(maxFile, remaining)
 	if info.Size() > limit {
 		return 0, fmt.Errorf("file exceeds size limit (%d bytes)", limit)
 	}
@@ -604,4 +618,379 @@ func validDotPair(s string) bool {
 		}
 	}
 	return true
+}
+
+// ------------------------------------------------------------------ SARIF 2.1.0
+
+type sarifLog struct {
+	Version string      `json:"version"`
+	Runs    *[]sarifRun `json:"runs"`
+}
+
+type sarifRun struct {
+	Tool    sarifTool     `json:"tool"`
+	Results []sarifResult `json:"results"`
+}
+
+type sarifTool struct {
+	Driver     sarifComponent   `json:"driver"`
+	Extensions []sarifComponent `json:"extensions"`
+}
+
+type sarifComponent struct {
+	Name  string      `json:"name"`
+	Rules []sarifRule `json:"rules"`
+}
+
+type sarifRule struct {
+	ID                   string         `json:"id"`
+	Name                 string         `json:"name"`
+	ShortDescription     *sarifMessage  `json:"shortDescription"`
+	FullDescription      *sarifMessage  `json:"fullDescription"`
+	DefaultConfiguration *sarifRuleConf `json:"defaultConfiguration"`
+	Properties           *sarifProps    `json:"properties"`
+}
+
+type sarifRuleConf struct {
+	Level string `json:"level"`
+}
+
+type sarifResult struct {
+	RuleID       string             `json:"ruleId"`
+	RuleIndex    *int               `json:"ruleIndex"`
+	Level        string             `json:"level"`
+	Kind         string             `json:"kind"`
+	Message      *sarifMessage      `json:"message"`
+	Locations    []sarifLocation    `json:"locations"`
+	Suppressions []sarifSuppression `json:"suppressions"`
+	Properties   *sarifProps        `json:"properties"`
+}
+
+type sarifMessage struct {
+	Text     string `json:"text"`
+	Markdown string `json:"markdown"`
+}
+
+type sarifLocation struct {
+	PhysicalLocation *sarifPhysicalLocation `json:"physicalLocation"`
+}
+
+type sarifPhysicalLocation struct {
+	ArtifactLocation *sarifArtifactLocation `json:"artifactLocation"`
+	Region           *sarifRegion           `json:"region"`
+}
+
+type sarifArtifactLocation struct {
+	URI string `json:"uri"`
+}
+
+type sarifRegion struct {
+	StartLine int `json:"startLine"`
+}
+
+type sarifSuppression struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+}
+
+type sarifProps struct {
+	SecuritySeverity sarifScore `json:"security-severity"`
+}
+
+type sarifScore struct {
+	set bool
+	val float64
+}
+
+func (s *sarifScore) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || bytes.Equal(b, []byte("null")) {
+		return nil
+	}
+	var raw string
+	if b[0] == '"' {
+		if err := json.Unmarshal(b, &raw); err != nil {
+			return nil
+		}
+		raw = strings.TrimSpace(raw)
+	} else {
+		raw = string(b)
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	s.set = true
+	s.val = v
+	return nil
+}
+
+func checkJSONDepth(data []byte, maxDepth int) error {
+	depth := 0
+	inStr := false
+	esc := false
+	for _, c := range data {
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if c == '\\' {
+				esc = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{', '[':
+			depth++
+			if depth > maxDepth {
+				return errors.New("SARIF JSON nested too deeply")
+			}
+		case '}', ']':
+			depth--
+		}
+	}
+	return nil
+}
+
+func parseSARIF(dst *ci.TestReport, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	data = bytes.TrimPrefix(data, []byte{0xef, 0xbb, 0xbf})
+	if len(bytes.TrimSpace(data)) == 0 {
+		return errors.New("empty SARIF JSON")
+	}
+	if err := checkJSONDepth(data, ci.MaxReportJSONDepth); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	var doc sarifLog
+	if err := dec.Decode(&doc); err != nil {
+		return fmt.Errorf("invalid SARIF JSON: %w", err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("unexpected trailing data in SARIF JSON")
+	}
+	if strings.TrimSpace(doc.Version) != "2.1.0" {
+		return fmt.Errorf("unsupported SARIF version %q (want 2.1.0)", ci.CleanText(doc.Version, 32))
+	}
+	if doc.Runs == nil {
+		return errors.New("SARIF JSON missing runs array")
+	}
+	if len(*doc.Runs) > ci.MaxSARIFRuns {
+		return fmt.Errorf("SARIF JSON exceeds run limit (%d)", ci.MaxSARIFRuns)
+	}
+
+	var (
+		tmp          ci.SecurityReport
+		buckets      [5][]ci.SecurityFinding
+		totalResults int
+	)
+	for i := range *doc.Runs {
+		run := &(*doc.Runs)[i]
+		toolName := ci.CleanText(run.Tool.Driver.Name, ci.MaxSecurityToolName)
+		if toolName != "" {
+			tmp.Tools = append(tmp.Tools, toolName)
+		}
+		rulesByID := make(map[string]*sarifRule, len(run.Tool.Driver.Rules))
+		for ri := range run.Tool.Driver.Rules {
+			rule := &run.Tool.Driver.Rules[ri]
+			if rule.ID != "" {
+				rulesByID[rule.ID] = rule
+			}
+		}
+		for ei := range run.Tool.Extensions {
+			ext := &run.Tool.Extensions[ei]
+			for ri := range ext.Rules {
+				rule := &ext.Rules[ri]
+				if rule.ID != "" && rulesByID[rule.ID] == nil {
+					rulesByID[rule.ID] = rule
+				}
+			}
+		}
+
+		for resIdx := range run.Results {
+			totalResults++
+			if totalResults > ci.MaxSARIFResults {
+				return fmt.Errorf("SARIF JSON exceeds result limit (%d)", ci.MaxSARIFResults)
+			}
+			res := &run.Results[resIdx]
+			if sarifSuppressed(res.Suppressions) {
+				continue
+			}
+			kind := strings.ToLower(strings.TrimSpace(res.Kind))
+			if kind == "pass" || kind == "notapplicable" {
+				continue
+			}
+
+			var rule *sarifRule
+			ruleID := strings.TrimSpace(res.RuleID)
+			if ruleID != "" {
+				rule = rulesByID[ruleID]
+			}
+			if rule == nil && res.RuleIndex != nil && *res.RuleIndex >= 0 && *res.RuleIndex < len(run.Tool.Driver.Rules) {
+				rule = &run.Tool.Driver.Rules[*res.RuleIndex]
+				if ruleID == "" {
+					ruleID = strings.TrimSpace(rule.ID)
+				}
+			}
+
+			sev := mapSARIFSeverity(res, rule, kind)
+			var bidx int
+			switch sev {
+			case ci.SeverityCritical:
+				tmp.Critical = min(tmp.Critical+1, ci.MaxReportCount)
+				bidx = 0
+			case ci.SeverityHigh:
+				tmp.High = min(tmp.High+1, ci.MaxReportCount)
+				bidx = 1
+			case ci.SeverityMedium:
+				tmp.Medium = min(tmp.Medium+1, ci.MaxReportCount)
+				bidx = 2
+			case ci.SeverityLow:
+				tmp.Low = min(tmp.Low+1, ci.MaxReportCount)
+				bidx = 3
+			default:
+				tmp.Info = min(tmp.Info+1, ci.MaxReportCount)
+				bidx = 4
+			}
+
+			if len(buckets[bidx]) < ci.MaxSecurityFindings {
+				var file string
+				var line int
+				if len(res.Locations) > 0 && res.Locations[0].PhysicalLocation != nil {
+					pl := res.Locations[0].PhysicalLocation
+					if pl.ArtifactLocation != nil {
+						file = cleanSARIFURI(pl.ArtifactLocation.URI)
+					}
+					if pl.Region != nil && pl.Region.StartLine > 0 {
+						line = min(pl.Region.StartLine, ci.MaxReportCount)
+					}
+				}
+				cleanRuleID := ci.CleanText(ruleID, ci.MaxSecurityRuleID)
+				msg := sarifResultMessage(res, rule, cleanRuleID)
+				buckets[bidx] = append(buckets[bidx], ci.SecurityFinding{
+					Tool:     toolName,
+					RuleID:   cleanRuleID,
+					Severity: sev,
+					Message:  msg,
+					File:     file,
+					Line:     line,
+				})
+			}
+		}
+	}
+
+	if dst.Security == nil {
+		dst.Security = &ci.SecurityReport{}
+	}
+	dst.Security.Tools = append(dst.Security.Tools, tmp.Tools...)
+	dst.Security.Critical = min(dst.Security.Critical+tmp.Critical, ci.MaxReportCount)
+	dst.Security.High = min(dst.Security.High+tmp.High, ci.MaxReportCount)
+	dst.Security.Medium = min(dst.Security.Medium+tmp.Medium, ci.MaxReportCount)
+	dst.Security.Low = min(dst.Security.Low+tmp.Low, ci.MaxReportCount)
+	dst.Security.Info = min(dst.Security.Info+tmp.Info, ci.MaxReportCount)
+	for i := range buckets {
+		dst.Security.Findings = append(dst.Security.Findings, buckets[i]...)
+	}
+	dst.Security.Sanitize()
+	return nil
+}
+
+func sarifSuppressed(sups []sarifSuppression) bool {
+	for _, s := range sups {
+		if !strings.EqualFold(strings.TrimSpace(s.Status), "rejected") {
+			return true
+		}
+	}
+	return false
+}
+
+func mapSARIFSeverity(res *sarifResult, rule *sarifRule, kind string) string {
+	var score sarifScore
+	if res.Properties != nil && res.Properties.SecuritySeverity.set {
+		score = res.Properties.SecuritySeverity
+	} else if rule != nil && rule.Properties != nil && rule.Properties.SecuritySeverity.set {
+		score = rule.Properties.SecuritySeverity
+	}
+	if score.set {
+		switch {
+		case score.val >= 9.0:
+			return ci.SeverityCritical
+		case score.val >= 7.0:
+			return ci.SeverityHigh
+		case score.val >= 4.0:
+			return ci.SeverityMedium
+		case score.val > 0:
+			return ci.SeverityLow
+		}
+	}
+
+	level := strings.ToLower(strings.TrimSpace(res.Level))
+	if level == "" && rule != nil && rule.DefaultConfiguration != nil {
+		level = strings.ToLower(strings.TrimSpace(rule.DefaultConfiguration.Level))
+	}
+	switch level {
+	case "error":
+		return ci.SeverityHigh
+	case "warning":
+		return ci.SeverityMedium
+	case "note":
+		return ci.SeverityLow
+	case "none":
+		return ci.SeverityInfo
+	case "":
+		if kind == "informational" || (score.set && score.val == 0) {
+			return ci.SeverityInfo
+		}
+		return ci.SeverityMedium
+	default:
+		return ci.SeverityInfo
+	}
+}
+
+func sarifResultMessage(res *sarifResult, rule *sarifRule, ruleID string) string {
+	candidates := []string{}
+	if res.Message != nil {
+		candidates = append(candidates, res.Message.Text, res.Message.Markdown)
+	}
+	if rule != nil {
+		if rule.ShortDescription != nil {
+			candidates = append(candidates, rule.ShortDescription.Text, rule.ShortDescription.Markdown)
+		}
+		if rule.FullDescription != nil {
+			candidates = append(candidates, rule.FullDescription.Text, rule.FullDescription.Markdown)
+		}
+	}
+	for _, c := range candidates {
+		if s := ci.CleanText(c, ci.MaxSecurityMessage); s != "" {
+			return s
+		}
+	}
+	if ruleID != "" {
+		return ruleID
+	}
+	return "(no description)"
+}
+
+func cleanSARIFURI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(s, "file://"); ok {
+		s = rest
+	}
+	if unesc, err := url.PathUnescape(s); err == nil {
+		s = unesc
+	}
+	s = strings.TrimPrefix(s, "./")
+	return ci.CleanText(s, ci.MaxSecurityPath)
 }

@@ -24,9 +24,10 @@ func (f *Forge) SaveTestReport(ctx context.Context, job *store.Job, rep *ci.Test
 	}
 	rep.Sanitize()
 	details, err := json.Marshal(struct {
-		Failures []ci.TestFailure `json:"failures,omitempty"`
-		Problems []string         `json:"problems,omitempty"`
-	}{rep.Failures, rep.Problems})
+		Failures []ci.TestFailure   `json:"failures,omitempty"`
+		Security *ci.SecurityReport `json:"security,omitempty"`
+		Problems []string           `json:"problems,omitempty"`
+	}{rep.Failures, rep.Security, rep.Problems})
 	if err != nil {
 		return err
 	}
@@ -47,8 +48,28 @@ func (f *Forge) SaveTestReport(ctx context.Context, job *store.Job, rep *ci.Test
 	})
 }
 
-// JobReport is the display model for a single job's test and coverage report,
-// optionally paired with the corresponding base-branch coverage for delta display.
+// SecurityDelta compares a job's security findings against the target branch's
+// latest successful push baseline.
+type SecurityDelta struct {
+	BaseCritical  int `json:"base_critical"`
+	BaseHigh      int `json:"base_high"`
+	BaseMedium    int `json:"base_medium"`
+	BaseLow       int `json:"base_low"`
+	BaseInfo      int `json:"base_info"`
+	BaseTotal     int `json:"base_total"`
+	Critical      int `json:"critical"` // current - base
+	High          int `json:"high"`     // current - base
+	Medium        int `json:"medium"`   // current - base
+	Low           int `json:"low"`      // current - base
+	Info          int `json:"info"`     // current - base
+	Total         int `json:"total"`    // current - base
+	NewFindings   int `json:"new_findings,omitempty"`
+	FixedFindings int `json:"fixed_findings,omitempty"`
+}
+
+// JobReport is the display model for a single job's test, coverage, and security
+// report, optionally paired with base-branch coverage and security baselines for
+// delta display.
 type JobReport struct {
 	Run   *store.Run
 	JobID int64
@@ -58,6 +79,19 @@ type JobReport struct {
 	// BaseLines == 0 means no baseline coverage is available.
 	BaseCovered int64
 	BaseLines   int64
+	// BaseSecurity holds the security delta against the target branch's latest
+	// successful push run when both current and baseline have security reports.
+	BaseSecurity *SecurityDelta
+}
+
+// HasAlerts reports whether the report has failing tests or high/critical security findings.
+func (r *JobReport) HasAlerts() bool {
+	return r.Failed > 0 || (r.Security != nil && r.Security.HighOrCritical() > 0)
+}
+
+// HasWarnings reports whether the report has any non-critical/high security findings.
+func (r *JobReport) HasWarnings() bool {
+	return r.Security != nil && r.Security.Total() > 0 && !r.HasAlerts()
 }
 
 // CoverageChange returns the coverage difference in percentage points relative
@@ -72,10 +106,10 @@ func (r *JobReport) CoverageChange() (float64, bool) {
 }
 
 // Summary returns a concise single-line summary shared across API, CLI, TUI, and Web UI,
-// e.g. "12 tests, 1 failed · coverage 75.0% (-25.0 pp)".
+// e.g. "12 tests, 1 failed · coverage 75.0% (-25.0 pp) · security: 1 critical, 2 high (+1 critical)".
 func (r *JobReport) Summary() string {
 	var parts []string
-	if r.HasTests || r.Tests > 0 || (r.Lines == 0 && len(r.Problems) == 0) {
+	if r.HasTests || r.Tests > 0 || (r.Lines == 0 && r.Security == nil && len(r.Problems) == 0) {
 		unit := "tests"
 		if r.Tests == 1 {
 			unit = "test"
@@ -96,10 +130,111 @@ func (r *JobReport) Summary() string {
 		}
 		parts = append(parts, s)
 	}
+	if r.Security != nil {
+		parts = append(parts, formatSecuritySummary(r.Security, r.BaseSecurity))
+	}
 	if len(parts) == 0 && len(r.Problems) > 0 {
 		return "report error"
 	}
 	return strings.Join(parts, " · ")
+}
+
+func formatSecuritySummary(sec *ci.SecurityReport, delta *SecurityDelta) string {
+	var counts []string
+	for _, kv := range []struct {
+		n    int
+		name string
+	}{
+		{sec.Critical, ci.SeverityCritical},
+		{sec.High, ci.SeverityHigh},
+		{sec.Medium, ci.SeverityMedium},
+		{sec.Low, ci.SeverityLow},
+		{sec.Info, ci.SeverityInfo},
+	} {
+		if kv.n > 0 {
+			counts = append(counts, fmt.Sprintf("%d %s", kv.n, kv.name))
+		}
+	}
+	s := "security: 0 findings"
+	if len(counts) > 0 {
+		s = "security: " + strings.Join(counts, ", ")
+	}
+	if delta == nil {
+		return s
+	}
+	var diffs []string
+	for _, dv := range []struct {
+		n    int
+		name string
+	}{
+		{delta.Critical, ci.SeverityCritical},
+		{delta.High, ci.SeverityHigh},
+		{delta.Medium, ci.SeverityMedium},
+		{delta.Low, ci.SeverityLow},
+		{delta.Info, ci.SeverityInfo},
+	} {
+		if dv.n != 0 {
+			diffs = append(diffs, fmt.Sprintf("%+d %s", dv.n, dv.name))
+		}
+	}
+	switch {
+	case len(diffs) > 0:
+		s += " (" + strings.Join(diffs, ", ") + ")"
+	case delta.NewFindings > 0 || delta.FixedFindings > 0:
+		var nf []string
+		if delta.NewFindings > 0 {
+			nf = append(nf, fmt.Sprintf("+%d new", delta.NewFindings))
+		}
+		if delta.FixedFindings > 0 {
+			nf = append(nf, fmt.Sprintf("-%d fixed", delta.FixedFindings))
+		}
+		s += " (" + strings.Join(nf, ", ") + ")"
+	default:
+		s += " (no change)"
+	}
+	return s
+}
+
+func findingIdentity(f ci.SecurityFinding) string {
+	return f.Tool + "\x00" + f.RuleID + "\x00" + f.Severity + "\x00" + f.File + "\x00" + f.Message
+}
+
+func compareSecurity(cur, base *ci.SecurityReport) *SecurityDelta {
+	d := &SecurityDelta{
+		BaseCritical: base.Critical,
+		BaseHigh:     base.High,
+		BaseMedium:   base.Medium,
+		BaseLow:      base.Low,
+		BaseInfo:     base.Info,
+		BaseTotal:    base.Total(),
+		Critical:     cur.Critical - base.Critical,
+		High:         cur.High - base.High,
+		Medium:       cur.Medium - base.Medium,
+		Low:          cur.Low - base.Low,
+		Info:         cur.Info - base.Info,
+		Total:        cur.Total() - base.Total(),
+	}
+	if base.MoreFindings() == 0 {
+		baseCounts := make(map[string]int, len(base.Findings))
+		for _, bf := range base.Findings {
+			baseCounts[findingIdentity(bf)]++
+		}
+		for i := range cur.Findings {
+			key := findingIdentity(cur.Findings[i])
+			if baseCounts[key] > 0 {
+				baseCounts[key]--
+			} else {
+				cur.Findings[i].New = true
+				d.NewFindings++
+			}
+		}
+		if cur.MoreFindings() == 0 {
+			for _, rem := range baseCounts {
+				d.FixedFindings += rem
+			}
+		}
+	}
+	return d
 }
 
 const maxPRReports = 100
@@ -157,7 +292,16 @@ func decodeJobReport(run *store.Run, row *store.JobReport) *JobReport {
 			Lines:    row.Lines,
 		},
 	}
-	_ = json.Unmarshal([]byte(row.Details), &rep.TestReport)
+	var details struct {
+		Failures []ci.TestFailure   `json:"failures,omitempty"`
+		Security *ci.SecurityReport `json:"security,omitempty"`
+		Problems []string           `json:"problems,omitempty"`
+	}
+	if err := json.Unmarshal([]byte(row.Details), &details); err == nil {
+		rep.Failures = details.Failures
+		rep.Security = details.Security
+		rep.Problems = details.Problems
+	}
 	rep.Sanitize()
 	return rep
 }
@@ -177,18 +321,18 @@ func (f *Forge) prReports(ctx context.Context, r *store.Repo, baseBranch string,
 		return nil, err
 	}
 
-	// Lazily load base-branch coverage per pipeline file only when needed.
+	// Lazily load base-branch coverage and security baselines per pipeline file only when needed.
 	baseRef := "refs/heads/" + baseBranch
 	type baseMap struct {
-		byName map[string]*store.JobReport
-		byKey  map[string]*store.JobReport
+		byName map[string]*JobReport
+		byKey  map[string]*JobReport
 	}
 	baseByFile := map[string]*baseMap{}
 	loadBase := func(file string) (*baseMap, error) {
 		if m, ok := baseByFile[file]; ok {
 			return m, nil
 		}
-		m := &baseMap{byName: map[string]*store.JobReport{}, byKey: map[string]*store.JobReport{}}
+		m := &baseMap{byName: map[string]*JobReport{}, byKey: map[string]*JobReport{}}
 		baseByFile[file] = m
 		baseID, err := f.Store.BaseReportRun(ctx, r.ID, baseRef, file)
 		if err != nil || baseID == 0 {
@@ -200,12 +344,13 @@ func (f *Forge) prReports(ctx context.Context, r *store.Repo, baseBranch string,
 		}
 		keyCount := map[string]int{}
 		for _, br := range brows {
-			if br.Lines <= 0 {
+			dec := decodeJobReport(nil, br)
+			if dec.Lines <= 0 && dec.Security == nil {
 				continue
 			}
-			m.byName[br.Name] = br
+			m.byName[br.Name] = dec
 			keyCount[br.Key]++
-			m.byKey[br.Key] = br
+			m.byKey[br.Key] = dec
 		}
 		for k, n := range keyCount {
 			if n > 1 {
@@ -222,7 +367,7 @@ func (f *Forge) prReports(ctx context.Context, r *store.Repo, baseBranch string,
 		}
 		run := byID[row.RunID]
 		rep := decodeJobReport(run, row)
-		if rep.Lines > 0 && run != nil {
+		if (rep.Lines > 0 || rep.Security != nil) && run != nil {
 			bm, err := loadBase(run.File)
 			if err != nil {
 				return nil, err
@@ -232,7 +377,12 @@ func (f *Forge) prReports(ctx context.Context, r *store.Repo, baseBranch string,
 				base = bm.byKey[row.Key]
 			}
 			if base != nil {
-				rep.BaseCovered, rep.BaseLines = base.Covered, base.Lines
+				if rep.Lines > 0 && base.Lines > 0 {
+					rep.BaseCovered, rep.BaseLines = base.Covered, base.Lines
+				}
+				if rep.Security != nil && base.Security != nil {
+					rep.BaseSecurity = compareSecurity(rep.Security, base.Security)
+				}
 			}
 		}
 		out = append(out, rep)

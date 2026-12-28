@@ -397,8 +397,10 @@ func (s *issueState) mergeBox(w int) string {
 	}
 	for _, rep := range p.Reports {
 		icon := st.StatusOK.Render("✓")
-		if rep.Failed > 0 {
+		if rep.HasAlerts() {
 			icon = st.StatusFail.Render("✗")
+		} else if rep.HasWarnings() {
+			icon = st.StatusRun.Render("!")
 		}
 		b.WriteString(fmt.Sprintf("\n%s %s (%s): %s", icon, SanitizeLine(rep.Run.Pipeline), SanitizeLine(rep.Job), SanitizeLine(rep.Summary())))
 		for _, f := range rep.Failures {
@@ -410,6 +412,14 @@ func (s *issueState) mergeBox(w int) string {
 		}
 		if more := rep.Failed - len(rep.Failures); more > 0 {
 			b.WriteString("\n    " + st.Faint.Render(fmt.Sprintf("… and %d more failed test(s)", more)))
+		}
+		if rep.Security != nil {
+			for _, f := range rep.Security.Findings {
+				b.WriteString("\n    " + renderSecurityFindingLine(st, f))
+			}
+			if more := rep.Security.MoreFindings(); more > 0 {
+				b.WriteString("\n    " + st.Faint.Render(fmt.Sprintf("… and %d more security finding(s)", more)))
+			}
 		}
 		for _, prob := range rep.Problems {
 			b.WriteString("\n    " + st.Faint.Render("note: "+SanitizeLine(prob)))

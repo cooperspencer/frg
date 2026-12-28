@@ -21,6 +21,7 @@ jobs:
         - reports/*.xml
       cobertura: coverage/cobertura.xml
       go-coverage: coverage/${{ matrix.pkg }}.out
+      sarif: security/${{ matrix.pkg }}.sarif
 `))
 	if err != nil {
 		t.Fatalf("Parse failed: %v", err)
@@ -40,6 +41,9 @@ jobs:
 	}
 	if got := specs[1].Reports.GoCoverage[0]; got != "coverage/web.out" {
 		t.Errorf("go-coverage[0] = %q, want coverage/web.out", got)
+	}
+	if got := specs[1].Reports.SARIF[0]; got != "security/web.sarif" {
+		t.Errorf("sarif[0] = %q, want security/web.sarif", got)
 	}
 }
 
@@ -97,6 +101,11 @@ func TestParseReportsValidation(t *testing.T) {
 		{
 			name: "matrix injects traversal",
 			yaml: "jobs:\n  t:\n    image: alpine\n    matrix:\n      dir: ['..']\n    steps: [true]\n    reports:\n      junit: '${{ matrix.dir }}/out.xml'\n",
+			want: "inside the workspace",
+		},
+		{
+			name: "sarif traversal",
+			yaml: "jobs:\n  t:\n    image: alpine\n    steps: [true]\n    reports:\n      sarif: '../escape.sarif'\n",
 			want: "inside the workspace",
 		},
 	}
@@ -188,5 +197,66 @@ func TestCleanTextAndSanitize(t *testing.T) {
 	}
 	if strings.Contains(rep.Failures[0].Suite, "\x1b") {
 		t.Errorf("ANSI leaked in suite: %q", rep.Failures[0].Suite)
+	}
+}
+
+func TestSecurityReportSanitize(t *testing.T) {
+	sec := &SecurityReport{
+		Tools:    []string{"gosec\x1b[31m", "gosec", "", strings.Repeat("t", MaxSecurityToolName+20)},
+		Critical: -2,
+		High:     1,
+		Medium:   0,
+		Low:      0,
+		Info:     0,
+	}
+	// Add > MaxSecurityFindings low findings followed by 3 critical findings.
+	for i := range MaxSecurityFindings + 15 {
+		sec.Findings = append(sec.Findings, SecurityFinding{
+			Tool:     "tool\n1",
+			RuleID:   fmt.Sprintf("L%d", i),
+			Severity: "LOW",
+			Message:  strings.Repeat("m", MaxSecurityMessage+50),
+			File:     "src/\u202efile.go",
+			Line:     -5,
+			New:      true,
+		})
+	}
+	for i := range 3 {
+		sec.Findings = append(sec.Findings, SecurityFinding{
+			Tool:     "gosec",
+			RuleID:   fmt.Sprintf("C%d", i),
+			Severity: "critical",
+			Message:  "",
+			File:     "db.go",
+			Line:     10 + i,
+			New:      true,
+		})
+	}
+	rep := TestReport{Security: sec}
+	rep.Sanitize()
+
+	if len(sec.Tools) != 2 || sec.Tools[0] != "gosec" || len(sec.Tools[1]) > MaxSecurityToolName {
+		t.Errorf("sanitized tools = %+v", sec.Tools)
+	}
+	if sec.Critical != 3 || sec.High != 1 || sec.Low != MaxSecurityFindings+15 {
+		t.Errorf("counts = crit=%d high=%d low=%d", sec.Critical, sec.High, sec.Low)
+	}
+	if len(sec.Findings) != MaxSecurityFindings {
+		t.Fatalf("findings len = %d, want %d", len(sec.Findings), MaxSecurityFindings)
+	}
+	// Critical findings must be sorted first and New must be cleared.
+	for i := range 3 {
+		f := sec.Findings[i]
+		if f.Severity != SeverityCritical || f.New || f.Message != f.RuleID {
+			t.Errorf("finding[%d] = %+v", i, f)
+		}
+	}
+	// Remaining findings are sanitized low findings.
+	f3 := sec.Findings[3]
+	if f3.Severity != SeverityLow || f3.Line != 0 || strings.ContainsRune(f3.File, '\u202e') || len(f3.Message) > MaxSecurityMessage {
+		t.Errorf("finding[3] = %+v", f3)
+	}
+	if sec.MoreFindings() != sec.Total()-MaxSecurityFindings {
+		t.Errorf("MoreFindings = %d, total=%d", sec.MoreFindings(), sec.Total())
 	}
 }
