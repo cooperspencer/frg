@@ -83,6 +83,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | ListLFSLocks | GET .../lfs/locks | code:read | yes | yes | yes |
 | CreateLFSLock | POST .../lfs/locks | code:write | yes | — | — |
 | DeleteLFSLock | DELETE .../lfs/locks/{id} | code:write | yes | yes | yes |
+| RepoLanguages | GET .../languages | code:read | yes | yes | yes |
 | UpdateAccount | PATCH /api/v1/user | admin | yes | yes | yes |
 
 ## Code search
@@ -116,6 +117,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../commits/{sha}/cherry-pick        {branch, pull_request?}  apply a commit to branch
     GET    .../tree?ref=&path=
     GET    .../raw?ref=&path=                   file content
+    GET    .../languages?ref=                   programming language breakdown ({name, bytes, percent, color})
     GET    .../events                           activity
     GET    .../collaborators
     PUT    .../collaborators/{user}             {role: read|write|admin}

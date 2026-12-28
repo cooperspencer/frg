@@ -3,8 +3,10 @@ package webui
 import (
 	"bytes"
 	"cmp"
+	"fmt"
 	"html/template"
 	"io"
+	"math"
 	"net/http"
 	"path"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/heatmap"
 	"github.com/cooperspencer/frg/internal/protect"
@@ -252,6 +255,55 @@ func (u *UI) codePage(r *http.Request, view string) (codePage, *gitx.Repo, error
 	return c, g, nil
 }
 
+type langBarSeg struct {
+	Name  string
+	Color string
+	Pct   string
+	X, W  int // SVG coordinates in a 0..1000 viewBox
+}
+
+func langBarSegments(stats []forge.LanguageStat) []langBarSeg {
+	sum := forge.SummarizeLanguages(stats, 6)
+	if len(sum) == 0 {
+		return nil
+	}
+	const totalW = 1000
+	var totalBytes int64
+	for _, s := range sum {
+		totalBytes += s.Bytes
+	}
+	if totalBytes <= 0 {
+		return nil
+	}
+	widths := make([]int, len(sum))
+	used := 0
+	for i, s := range sum {
+		w := int(math.Round(float64(s.Bytes) * totalW / float64(totalBytes)))
+		if w < 6 {
+			w = 6 // keep very small languages visible on the bar
+		}
+		widths[i] = w
+		used += w
+	}
+	// Adjust the largest (first) segment so widths sum cleanly to totalW.
+	if diff := totalW - used; diff != 0 {
+		widths[0] = max(6, widths[0]+diff)
+	}
+	out := make([]langBarSeg, len(sum))
+	x := 0
+	for i, s := range sum {
+		out[i] = langBarSeg{
+			Name:  s.Name,
+			Color: s.Color,
+			Pct:   fmt.Sprintf("%.1f", s.Percent),
+			X:     x,
+			W:     widths[i],
+		}
+		x += widths[i]
+	}
+	return out
+}
+
 func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	if name, ok := strings.CutSuffix(r.PathValue("repo"), ".git"); ok { // a pasted clone URL
@@ -269,6 +321,7 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		ReadmeName string
 		Readme     template.HTML
 		Release    *store.Release
+		Langs      []langBarSeg
 	}{codePage: c}
 	if c.Ref.Name == "" {
 		return u.render(w, 200, "tree", data)
@@ -293,6 +346,9 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 	if c.Ref.Path == "" {
 		if rs, err := u.F.Store.Releases(ctx, c.Repo.ID); err == nil && len(rs) > 0 {
 			data.Release = rs[0]
+		}
+		if ls, err := u.F.RepoLanguages(ctx, viewer(r), c.Repo.Repo, c.Ref.Rev); err == nil {
+			data.Langs = langBarSegments(ls)
 		}
 	}
 	return u.render(w, 200, "tree", data)

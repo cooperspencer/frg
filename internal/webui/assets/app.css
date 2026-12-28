@@ -216,6 +216,11 @@ legend{font-size:14px;font-weight:600;padding:0 6px}
 .side>h2:first-child{margin-top:0}
 .facts{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:7px;font-size:14px}
 h2+.facts{margin-top:0}
+.langbar{display:block;width:100%;height:8px;border-radius:4px;overflow:hidden;margin:6px 0 10px;background:var(--bar)}
+.langs{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px}
+.langs li{display:inline-flex;align-items:center;gap:6px}
+.langs b{font-weight:600}
+.langdot{width:8px;height:8px;flex:none}
 .reports{margin-bottom:16px}
 .log>.reports{margin-bottom:0;border-bottom:1px solid var(--border)}
 .report-item+.report-item{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}

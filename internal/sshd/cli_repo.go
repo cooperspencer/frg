@@ -95,6 +95,14 @@ func (x *repoInfoCmd) Run(c *CLI) error {
 	fmt.Fprintf(w, "description\t%s\n", r.Description)
 	fmt.Fprintf(w, "visibility\t%s\n", vis)
 	fmt.Fprintf(w, "default branch\t%s\n", r.DefaultBranch)
+	if langs, err := c.F.RepoLanguages(c.Ctx, c.User, r, ""); err == nil && len(langs) > 0 {
+		sum := forge.SummarizeLanguages(langs, 5)
+		parts := make([]string, len(sum))
+		for i, l := range sum {
+			parts[i] = fmt.Sprintf("%s %.1f%%", l.Name, l.Percent)
+		}
+		fmt.Fprintf(w, "languages\t%s\n", strings.Join(parts, ", "))
+	}
 	if n, size, _ := c.F.Store.LFSUsage(c.Ctx, r.ID); r.LFS || n > 0 {
 		state := "on"
 		if !r.LFS {

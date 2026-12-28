@@ -26,6 +26,7 @@ type repoState struct {
 	prState    string
 
 	readme readmeCache // README of the directory shown in the Code tab
+	langs  []forge.LanguageStat
 }
 
 func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
@@ -76,7 +77,15 @@ func (s *repoState) summary() string {
 		line1 += "   " + mirrorStatus(st, s.ctx, r)
 	}
 	line2 := " " + st.Faint.Render("clone  ") + st.Accent.Render(s.ctx.F.Cfg.SSHCloneURL(r.FullName())) + st.Faint.Render("  or  ") + st.Accent.Render(s.ctx.F.Cfg.HTTPCloneURL(r.FullName()))
-	return line1 + "\n" + line2
+	if len(s.langs) == 0 {
+		return line1 + "\n" + line2
+	}
+	parts := make([]string, len(s.langs))
+	for i, l := range s.langs {
+		parts[i] = st.Bold.Render(l.Name) + " " + st.Subtle.Render(fmt.Sprintf("%.1f%%", l.Percent))
+	}
+	line3 := " " + st.Faint.Render("langs  ") + strings.Join(parts, dot)
+	return line1 + "\n" + line2 + "\n" + line3
 }
 
 func (s *repoState) globalKeys(k string) (tea.Cmd, bool) {
@@ -125,6 +134,7 @@ func (s *repoState) codeTab() *Tab {
 		ctx := s.ctx.Ctx
 		if s.git.IsEmpty(ctx) {
 			s.readme = readmeCache{}
+			s.langs = nil
 			t.List.Empty = "This repository is empty. Push your first commit:\n\n" +
 				"    git remote add origin " + s.ctx.F.Cfg.SSHCloneURL(s.repo.FullName()) + "\n" +
 				"    git push -u origin main\n\n" +
@@ -132,6 +142,9 @@ func (s *repoState) codeTab() *Tab {
 				"    jj git remote add origin " + s.ctx.F.Cfg.SSHCloneURL(s.repo.FullName()) + "\n" +
 				"    jj bookmark create main -r @- && jj git push --bookmark main"
 			return nil
+		}
+		if ls, err := s.ctx.F.RepoLanguages(ctx, s.ctx.User, s.repo, s.ref); err == nil {
+			s.langs = forge.SummarizeLanguages(ls, 5)
 		}
 		entries, err := s.git.Tree(ctx, s.ref, s.path)
 		if err != nil {
