@@ -18,7 +18,10 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-const maxFile = 1 << 20 // largest file shown
+const (
+	maxFile      = 1 << 20 // largest file shown
+	reposPerPage = 25
+)
 
 // ---------------------------------------------------------------- home & owners
 
@@ -44,17 +47,46 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	filtered := filterRepos(repos, filter)
+	from, to, pg := paginate(r, len(filtered), reposPerPage)
 	return u.render(w, 200, "home", struct {
 		page
-		Repos []*store.Repo
-		Mine  int // of them, the viewer's own
-		Feed  []store.Event
-		Graph *activityGraph
-	}{u.page(r, "Repositories"), repos, mine, feed, graph})
+		pager
+		Repos    []*store.Repo
+		Total    int
+		HasRepos bool
+		Filter   string
+		Mine     int // of all visible repos, the viewer's own
+		Feed     []store.Event
+		Graph    *activityGraph
+	}{u.page(r, "Repositories"), pg, filtered[from:to], len(filtered), len(repos) > 0, filter, mine, feed, graph})
 }
 
 func byUpdate(rs []*store.Repo) {
 	slices.SortStableFunc(rs, func(a, b *store.Repo) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
+}
+
+func filterRepos(rs []*store.Repo, query string) []*store.Repo {
+	words := strings.Fields(strings.ToLower(query))
+	if len(words) == 0 {
+		return rs
+	}
+	var out []*store.Repo
+	for _, rp := range rs {
+		text := strings.ToLower(rp.FullName() + " " + rp.Description)
+		ok := true
+		for _, w := range words {
+			if !strings.Contains(text, w) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			out = append(out, rp)
+		}
+	}
+	return out
 }
 
 // activityGraph is a user's contributions of the last year, as in the TUI:
@@ -115,19 +147,36 @@ func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	data := struct {
-		page
-		Owner *store.User
-		Repos []*store.Repo
-		Graph *activityGraph
-		Org   bool // the viewer is a member
-	}{page: u.page(r, o.Name), Owner: o, Org: o.IsOrg && u.F.CanViewOrg(ctx, viewer(r), o)}
+	var owned []*store.Repo
 	for _, rp := range all {
 		if rp.OwnerID == o.ID {
-			data.Repos = append(data.Repos, rp)
+			owned = append(owned, rp)
 		}
 	}
-	byUpdate(data.Repos)
+	byUpdate(owned)
+	filter := strings.TrimSpace(r.URL.Query().Get("q"))
+	filtered := filterRepos(owned, filter)
+	from, to, pg := paginate(r, len(filtered), reposPerPage)
+	data := struct {
+		page
+		pager
+		Owner    *store.User
+		Repos    []*store.Repo
+		Total    int
+		HasRepos bool
+		Filter   string
+		Graph    *activityGraph
+		Org      bool // the viewer is a member
+	}{
+		page:     u.page(r, o.Name),
+		pager:    pg,
+		Owner:    o,
+		Repos:    filtered[from:to],
+		Total:    len(filtered),
+		HasRepos: len(owned) > 0,
+		Filter:   filter,
+		Org:      o.IsOrg && u.F.CanViewOrg(ctx, viewer(r), o),
+	}
 	if !o.IsOrg {
 		if data.Graph, err = u.activityGraph(r, o); err != nil {
 			return err
@@ -409,9 +458,95 @@ func groupByDay(cs []gitx.Commit) []commitDay {
 	return out
 }
 
+type pageItem struct {
+	Num  int    // 0 = ellipsis
+	Href string // "" for current page or ellipsis
+}
+
+type pager struct {
+	Page  int
+	Pages int
+	Prev  string
+	Next  string
+	Items []pageItem
+}
+
 func pageNum(r *http.Request) int {
 	n, _ := strconv.Atoi(r.URL.Query().Get("page"))
 	return min(max(n, 1), 100000)
+}
+
+func paginate(r *http.Request, total, per int) (from, to int, pg pager) {
+	if total <= 0 {
+		return 0, 0, pager{}
+	}
+	pages := (total + per - 1) / per
+	n := min(pageNum(r), pages)
+	from = (n - 1) * per
+	to = min(from+per, total)
+	if pages <= 1 {
+		return from, to, pager{Page: 1, Pages: 1}
+	}
+	pg = pager{
+		Page:  n,
+		Pages: pages,
+		Prev:  pageLink(r, n-1),
+		Items: pageItems(r, n, pages),
+	}
+	if n < pages {
+		pg.Next = pageLink(r, n+1)
+	}
+	return from, to, pg
+}
+
+func pageItems(r *http.Request, cur, pages int) []pageItem {
+	var want []int
+	add := func(p int) {
+		if p >= 1 && p <= pages && !slices.Contains(want, p) {
+			want = append(want, p)
+		}
+	}
+	if pages <= 7 {
+		for p := 1; p <= pages; p++ {
+			add(p)
+		}
+	} else {
+		add(1)
+		if cur <= 3 {
+			for p := 2; p <= 4; p++ {
+				add(p)
+			}
+		} else if cur >= pages-2 {
+			for p := pages - 3; p < pages; p++ {
+				add(p)
+			}
+		} else {
+			add(cur - 1)
+			add(cur)
+			add(cur + 1)
+		}
+		add(pages)
+		slices.Sort(want)
+	}
+	var out []pageItem
+	prev := 0
+	for _, p := range want {
+		if prev > 0 {
+			if p-prev == 2 {
+				mid := prev + 1
+				out = append(out, pageItem{Num: mid, Href: pageLink(r, mid)})
+			} else if p-prev > 2 {
+				out = append(out, pageItem{})
+			}
+		}
+		href := ""
+		if p != cur {
+			href = pageLink(r, p)
+		}
+		out = append(out, pageItem{Num: p, Href: href})
+		prev = p
+	}
+	return out
 }
 
 func (u *UI) commits(w http.ResponseWriter, r *http.Request) error {
@@ -422,8 +557,8 @@ func (u *UI) commits(w http.ResponseWriter, r *http.Request) error {
 	}
 	data := struct {
 		codePage
-		Days       []commitDay
-		Prev, Next string
+		pager
+		Days []commitDay
 	}{codePage: c}
 	if c.Ref.Name != "" {
 		n := pageNum(r)

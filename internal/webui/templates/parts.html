@@ -36,9 +36,9 @@
 {{define "verified"}}{{with .Verification}}{{if .Verified}}<span class="ver" title="Signed{{with .Signer}} by {{.}}{{end}}">Verified</span>{{end}}{{end}}{{end}}
 
 {{define "repolist"}}
-<ul class="list repos" data-filter-list>
+<ul class="list repos">
 {{range .}}
-  <li data-filter-text="{{lower .FullName}} {{lower .Description}}">
+  <li>
     <a class="row" href="{{path (printf "/%s" .FullName)}}">
       <span class="grow">
         <span class="rn"><span class="own">{{.Owner}}/</span>{{.Name}}</span>
@@ -85,8 +85,14 @@
 
 {{define "pager"}}
 {{if or .Prev .Next}}<nav class="pager" aria-label="Pages">
-  {{if .Prev}}<a class="btn" rel="prev" href="{{.Prev}}">Newer</a>{{end}}
-  {{if .Next}}<a class="btn" rel="next" href="{{.Next}}">Older</a>{{end}}
+  {{if .Items}}
+    {{if .Prev}}<a class="btn" rel="prev" href="{{.Prev}}">Previous</a>{{else}}<span class="btn dis" aria-disabled="true">Previous</span>{{end}}
+    {{range .Items}}{{if not .Num}}<span class="gap" aria-hidden="true">…</span>{{else if .Href}}<a class="btn" href="{{.Href}}">{{.Num}}</a>{{else}}<span class="btn cur" aria-current="page">{{.Num}}</span>{{end}}{{end}}
+    {{if .Next}}<a class="btn" rel="next" href="{{.Next}}">Next</a>{{else}}<span class="btn dis" aria-disabled="true">Next</span>{{end}}
+  {{else}}
+    {{if .Prev}}<a class="btn" rel="prev" href="{{.Prev}}">Newer</a>{{end}}
+    {{if .Next}}<a class="btn" rel="next" href="{{.Next}}">Older</a>{{end}}
+  {{end}}
 </nav>{{end}}
 {{end}}
 

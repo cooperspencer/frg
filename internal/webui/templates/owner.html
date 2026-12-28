@@ -3,6 +3,10 @@
 <p class="meta">{{with .Owner.FullName}}{{.}} · {{end}}{{if .Owner.IsOrg}}organization{{else}}joined {{template "time" .Owner.CreatedAt}}{{end}}</p></div>
 <div class="own-acts">{{if .Org}}<a class="btn" href="{{path (printf "/-/orgs/%s" .Owner.Name)}}">Manage</a>{{end}}{{if .Pkgs}}<a class="btn" href="/-/packages?owner={{.Owner.Name}}">Packages</a>{{end}}</div></div>
 {{with .Graph}}{{template "graph" .}}{{end}}
-<h2>Repositories{{if .Repos}} <span class="reptotal">{{len .Repos}}</span>{{end}}</h2>
-{{if .Repos}}{{template "repolist" .Repos}}{{else}}<p class="empty">No public repositories.</p>{{end}}
+<div class="bar"><h2>Repositories{{if .HasRepos}} <span class="reptotal">{{.Total}}</span>{{end}}</h2><span class="grow"></span>
+  {{if .Filter}}<a class="meta" href="{{path (printf "/%s" .Owner.Name)}}">Clear</a>{{end}}
+  {{if .HasRepos}}<form><input type="search" class="filter" name="q" value="{{.Filter}}" placeholder="Filter" aria-label="Filter repositories"></form>{{end}}</div>
+{{if .Repos}}{{template "repolist" .Repos}}{{template "pager" .}}
+{{else if .Filter}}<p class="empty">No repositories match “{{.Filter}}”. <a href="{{path (printf "/%s" .Owner.Name)}}">Show all</a></p>
+{{else}}<p class="empty">No public repositories.</p>{{end}}
 {{end}}

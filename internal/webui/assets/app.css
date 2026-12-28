@@ -94,7 +94,11 @@ input::placeholder{color:var(--subtle);opacity:1}
 .seg a+a{border-left:1px solid var(--border)}
 .seg a[aria-current]{background:var(--sel);color:var(--text);font-weight:600}
 .filter{width:240px}
-.pager{display:flex;gap:10px;justify-content:center}
+.pager{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center}
+.pager .cur{background:var(--sel);border-color:var(--accent);font-weight:600;cursor:default}
+.pager .dis{opacity:.45;cursor:default}
+.pager .dis:hover{border-color:var(--border)}
+.pager .gap{padding:0 4px;color:var(--subtle)}
 .scroll{overflow-x:auto;container-type:inline-size}
 
 /* forms & account */

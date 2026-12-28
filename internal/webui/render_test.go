@@ -1,10 +1,13 @@
 package webui
 
 import (
+	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
 )
 
@@ -98,5 +101,79 @@ func TestThemeCSS(t *testing.T) {
 	}
 	if strings.Contains(css, "transparent") {
 		t.Error("a theme colour is missing")
+	}
+}
+
+func TestPaginate(t *testing.T) {
+	req := func(target string) (int, int, pager) {
+		return paginate(httptest.NewRequest("GET", target, nil), 250, 25)
+	}
+
+	// empty and single-page lists produce no pager controls
+	if f, to, pg := paginate(httptest.NewRequest("GET", "/", nil), 0, 25); f != 0 || to != 0 || pg.Prev != "" || pg.Next != "" || len(pg.Items) != 0 {
+		t.Fatalf("empty = (%d,%d,%+v)", f, to, pg)
+	}
+	if f, to, pg := paginate(httptest.NewRequest("GET", "/", nil), 25, 25); f != 0 || to != 25 || pg.Prev != "" || pg.Next != "" || len(pg.Items) != 0 {
+		t.Fatalf("single page = (%d,%d,%+v)", f, to, pg)
+	}
+
+	formatItems := func(items []pageItem) string {
+		var parts []string
+		for _, it := range items {
+			switch {
+			case it.Num == 0:
+				parts = append(parts, "...")
+			case it.Href == "":
+				parts = append(parts, fmt.Sprintf("[%d]", it.Num))
+			default:
+				parts = append(parts, fmt.Sprintf("%d", it.Num))
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+
+	// 10 pages of 25
+	for _, tc := range []struct {
+		url        string
+		from, to   int
+		prev, next string
+		items      string
+	}{
+		{"/", 0, 25, "", "?page=2", "[1] 2 3 4 ... 10"},
+		{"/?page=3", 50, 75, "?page=2", "?page=4", "1 2 [3] 4 ... 10"},
+		{"/?page=4", 75, 100, "?page=3", "?page=5", "1 2 3 [4] 5 ... 10"},
+		{"/?page=5", 100, 125, "?page=4", "?page=6", "1 ... 4 [5] 6 ... 10"},
+		{"/?page=7", 150, 175, "?page=6", "?page=8", "1 ... 6 [7] 8 9 10"},
+		{"/?page=10", 225, 250, "?page=9", "", "1 ... 7 8 9 [10]"},
+		{"/?page=99&q=go", 225, 250, "?page=9&q=go", "", "1 ... 7 8 9 [10]"},
+	} {
+		from, to, pg := req(tc.url)
+		if from != tc.from || to != tc.to || pg.Prev != tc.prev || pg.Next != tc.next {
+			t.Errorf("%s: got (%d,%d, prev=%q, next=%q), want (%d,%d, prev=%q, next=%q)",
+				tc.url, from, to, pg.Prev, pg.Next, tc.from, tc.to, tc.prev, tc.next)
+		}
+		if got := formatItems(pg.Items); got != tc.items {
+			t.Errorf("%s: items = %q, want %q", tc.url, got, tc.items)
+		}
+	}
+}
+
+func TestFilterRepos(t *testing.T) {
+	rs := []*store.Repo{
+		{Owner: "alice", Name: "nib", Description: "Fedora RPM tool"},
+		{Owner: "alice", Name: "frg", Description: "Lightweight git forge"},
+		{Owner: "bob", Name: "notes", Description: "Personal wiki"},
+	}
+	if got := filterRepos(rs, "  "); len(got) != 3 {
+		t.Fatalf("blank query returned %d repos, want 3", len(got))
+	}
+	if got := filterRepos(rs, "ALICE rpm"); len(got) != 1 || got[0].Name != "nib" {
+		t.Fatalf("multi-word query returned %v, want [alice/nib]", got)
+	}
+	if got := filterRepos(rs, "bob wiki"); len(got) != 1 || got[0].Name != "notes" {
+		t.Fatalf("owner+desc query returned %v, want [bob/notes]", got)
+	}
+	if got := filterRepos(rs, "missing"); len(got) != 0 {
+		t.Fatalf("missing query returned %d repos, want 0", len(got))
 	}
 }
