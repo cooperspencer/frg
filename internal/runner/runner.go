@@ -37,8 +37,14 @@ type Config struct {
 	Labels      []string
 	Concurrency int
 	WorkDir     string
-	Executor    string // docker | shell
-	Docker      string // docker binary (docker or podman)
+	// CacheDir holds runner-local dependency caches (default: <WorkDir>/cache).
+	CacheDir string
+	// CacheMaxBytes caps total disk usage of CacheDir (0 = default 1 GiB, <0 = disabled).
+	CacheMaxBytes int64
+	// CacheMaxCount caps the number of cached archives in CacheDir (0 = default 256).
+	CacheMaxCount int
+	Executor      string // docker | shell
+	Docker        string // docker binary (docker or podman)
 	// Registry overrides FRG_REGISTRY for jobs (host[:port]) when the
 	// --server address is not how job containers' Docker daemon reaches the
 	// registry, e.g. a compose service name.
@@ -108,6 +114,15 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	}
 	if cfg.WorkDir == "" {
 		cfg.WorkDir = filepath.Join(os.TempDir(), "frg-runner")
+	}
+	if cfg.CacheDir == "" {
+		cfg.CacheDir = filepath.Join(cfg.WorkDir, "cache")
+	}
+	if cfg.CacheMaxBytes == 0 {
+		cfg.CacheMaxBytes = defaultMaxCacheBytes
+	}
+	if cfg.CacheMaxCount <= 0 {
+		cfg.CacheMaxCount = defaultMaxCacheCount
 	}
 	// The executor, OS and architecture are always labels; --labels adds to them.
 	seen := map[string]bool{}
@@ -646,6 +661,22 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		}
 	}
 
+	if err := p.Spec.Cache.Validate(); err != nil {
+		out.Printf("%s[frg] invalid cache: %v%s\n", cRed, err, cReset)
+		return "error", -1
+	}
+	var cacheKey string
+	if p.Spec.Cache != nil {
+		out.Printf("\n%s%s▸ cache%s\n", cBold, cCyan, cReset)
+		key, err := resolveCacheKey(ws, p.Spec.Cache)
+		if err != nil {
+			out.Printf("%s[frg] cache key unavailable: %v%s\n", cYellow, err, cReset)
+		} else {
+			cacheKey = key
+			r.restoreCache(ctx, p, cacheKey, ws, out)
+		}
+	}
+
 	env := map[string]string{}
 	for k, v := range p.Env {
 		env[k] = v
@@ -792,12 +823,26 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		out.Printf("\n%s%s▸ artifacts%s\n", cBold, cCyan, cReset)
 		if !fixed {
 			ex.Fix(ctx) // make container-created files readable
+			fixed = true
 		}
 		if !r.uploadArtifacts(ctx, p, ws, out) && ctx.Err() == nil {
 			out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
 			if status == "success" {
 				status, exit = "failure", 1
 			}
+		}
+	}
+
+	if status == "success" && p.Spec.Cache != nil && cacheKey != "" && p.Cache != nil && p.Cache.Write != "" && r.cacheEnabled() && ctx.Err() == nil {
+		out.Printf("\n%s%s▸ cache save%s\n", cBold, cCyan, cReset)
+		if !fixed {
+			ex.Fix(ctx)
+			fixed = true
+		}
+		if err := r.saveCache(ctx, p, cacheKey, ws); err != nil {
+			out.Printf("[frg] cache not saved: %v\n", err)
+		} else {
+			out.Printf("[frg] cache saved %q\n", cacheKey)
 		}
 	}
 	return status, exit

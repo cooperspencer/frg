@@ -269,6 +269,10 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 - **Cleanup**: containers and workspaces are removed after each job. If a runner is killed, the next one to
   start with the same `--workdir` removes what it left; several runners can share the directory. What a
   shell job started keeps running if only the runner is killed (systemd stops both).
+- **Dependency cache**: runner-local dependency caches live under `--cache-dir` (`FRG_RUNNER_CACHE_DIR`,
+  default `<workdir>/cache`) and stay within `--cache-max-mb` (`FRG_RUNNER_CACHE_MAX_MB`, default `1024`
+  MiB; `0` disables caching on that runner), evicting least-recently-used archives when over limit.
+  Several runner processes can safely share the same cache directory.
 - Run as many runners as you like; each job goes to exactly one. `ssh host runner list` shows which
   are online, `runner disable NAME` stops new jobs going to one.
 - Use `https://` for `--server` when the runner is outside a trusted network: the runner token,
@@ -405,7 +409,50 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
 `FRG_JOB`, `FRG_JOB_ID`, `FRG_ATTEMPT`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
-values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages` and `run`.
+values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages`, `cache` and `run`.
+
+#### Runner-local dependency cache
+
+Jobs can cache dependency directories or files on the runner between runs:
+
+```yaml
+name: cached
+jobs:
+  test:
+    image: golang:1.26
+    env:
+      GOMODCACHE: /workspace/.gomodcache
+    cache:
+      key: go-mods
+      files: [go.sum]
+      restore_keys: [go-mods-]
+      paths: [.gomodcache]
+    steps:
+      - go test ./...
+```
+
+Before steps start, the runner restores the first valid cache archive matching `key` (plus a content
+hash of any matched `files` patterns), then each entry of `restore_keys` in order (exact match first,
+then the most-recently-used key with that prefix). On success, the job saves `paths` under the primary
+key. A missing, corrupt or unreadable cache archive is treated as a clean miss and evicted so it never
+fails a build.
+
+- **Limits and paths**: use up to 8 `restore_keys`, 16 `files` patterns and 16 non-overlapping
+  workspace-relative `paths` (no absolute paths, `..`, globs, symlinks or `.git`). Choose paths absent
+  from the checkout; existing checkout files are never overwritten. `${{ matrix.* }}` works in `key`,
+  `files`, `restore_keys` and `paths`. Each archive holds up to 256 MiB compressed, 1 GiB unpacked and
+  65,536 entries, within the runner's `--cache-max-mb` limit (default 1 GiB, up to 256 archives).
+- **Security scoping**: caches are isolated by server URL, a non-reusable per-repository scope token
+  (surviving renames, reset if a repository is deleted and recreated), path list and protection scope.
+  Protected branches and tags (by the rules of [protected secrets](#secrets)) share their own isolated
+  scope; unprotected branches, tags and same-repository pull requests share a separate unprotected
+  scope; pull requests from forks get an isolated per-PR scope. Forks and unprotected branches can
+  never read or poison a protected branch's cache. Never cache credentials, and use isolated or
+  protected runners for untrusted code (shell runners and jobs with the Docker socket control their
+  host, including cache files).
+- **Runner capabilities**: runners advertise `"cache"` in their claim `features`. A job using `cache:`
+  fails immediately on an older runner that does not support it instead of silently running without a
+  cache; upgrade runners together with the server.
 
 #### Artifacts between jobs
 
@@ -1223,8 +1270,7 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-Email notifications,
-service containers for jobs, caches between runs, LFS file locking, LFS in mirrors, OIDC/LDAP login.
+Email notifications, LFS file locking, LFS in mirrors, OIDC/LDAP login.
 
 ## Development
 

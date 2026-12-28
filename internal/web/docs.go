@@ -286,7 +286,7 @@ others are private to the owner.
 
 ## Runner protocol
 Runners authenticate with their own token (Bearer fgr_...). Send protocol 2 on
-claims, and the features the runner supports ("services"): a job that needs
+claims, and the features the runner supports ("services", "download", "cache"): a job that needs
 one the runner lacks fails at once. Include the returned attempt number on
 each job request.
 

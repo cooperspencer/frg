@@ -50,6 +50,13 @@ func TestCommandLine(t *testing.T) {
 	if _, _, err := parse(t, "runner", "--concurrency", "0"); err == nil {
 		t.Error("concurrency 0 accepted")
 	}
+	if _, _, err := parse(t, "runner", "--cache-max-mb", "-1"); err == nil {
+		t.Error("negative cache-max-mb accepted")
+	}
+	c, _, err = parse(t, "runner", "--cache-dir", "/var/cache/frg", "--cache-max-mb", "0")
+	if err != nil || c.Runner.CacheDir != "/var/cache/frg" || c.Runner.CacheMaxMB != 0 {
+		t.Errorf("runner cache flags: %v %+v", err, c.Runner)
+	}
 	// admin passes everything after its own flags to the SSH CLI untouched
 	c, cmd, err = parse(t, "admin", "-c", "f.yaml", "user", "create", "-admin", "alice", "ssh-ed25519 AAAA")
 	if err != nil || cmd != "admin <args>" || c.Admin.Config != "f.yaml" || !reflect.DeepEqual(c.Admin.Args, []string{"user", "create", "-admin", "alice", "ssh-ed25519 AAAA"}) {
@@ -83,9 +90,12 @@ func TestRunnerEnv(t *testing.T) {
 	t.Setenv("FRG_RUNNER_EXECUTOR", "shell")
 	t.Setenv("FRG_RUNNER_CAP_DROP", "ALL")
 	t.Setenv("FRG_RUNNER_CAP_ADD", "CHOWN,SETUID")
+	t.Setenv("FRG_RUNNER_CACHE_DIR", "/tmp/custom-cache")
+	t.Setenv("FRG_RUNNER_CACHE_MAX_MB", "512")
 	t.Setenv("FRG_LOG_FORMAT", "json")
 	c, _, err := parse(t, "runner", "--token", "fgr_x")
 	if err != nil || c.Runner.Server != "https://forge.example" || c.Runner.Concurrency != 3 || c.Runner.Executor != "shell" || c.Runner.LogFormat != "json" ||
+		c.Runner.CacheDir != "/tmp/custom-cache" || c.Runner.CacheMaxMB != 512 ||
 		!reflect.DeepEqual(c.Runner.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(c.Runner.CapAdd, []string{"CHOWN", "SETUID"}) {
 		t.Errorf("runner from env: %v %+v", err, c.Runner)
 	}
