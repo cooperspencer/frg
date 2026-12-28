@@ -252,6 +252,9 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		if err := f.removeAbandonedUploads(); err != nil {
 			f.Log.Warn().Err(err).Msg("deleting abandoned uploads")
 		}
+		if err := f.removeForkClones(); err != nil {
+			f.Log.Warn().Err(err).Msg("deleting interrupted forks")
+		}
 		logs, artifacts, err := f.ExpireJobFiles(ctx)
 		if err != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(err).Msg("deleting old logs and artifacts")

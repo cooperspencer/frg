@@ -22,12 +22,16 @@ type Orchestrator struct {
 	Template TemplateResolver
 	// Step is set by tests to stop at a point where the server could.
 	Step func(string)
-	// Serialize multi-step state transitions and publication of attempt files.
-	// Network reads (including uploads and long polling) stay outside this lock.
-	mu       sync.Mutex
-	Store    *store.Store
-	Logs     *LogStore
-	Broker   *Broker
+	// runs serializes the state transitions of a run and the publication of
+	// its attempt files. Runs don't wait for each other: concurrency groups are
+	// checked in the database. Network reads (uploads, long polling) stay
+	// outside these locks.
+	runs   runLocks
+	Store  *store.Store
+	Logs   *LogStore
+	Broker *Broker
+	// Runners wakes waiting runners when a job they may take is queued.
+	Runners  RunnerWaits
 	RepoPath func(*store.Repo) string
 	// ArtifactDir is where a job's artifacts are stored.
 	ArtifactDir func(jobID int64) string
@@ -190,13 +194,15 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 			return runs, err
 		}
 		if conditional && !t.Hold {
-			if err := o.Advance(ctx, r.ID); err != nil {
+			if err := o.Advance(ctx, r.ID); err != nil { // wakes runners
 				return runs, err
 			}
 			r, err = o.Store.RunByID(ctx, r.ID)
 			if err != nil {
 				return runs, err
 			}
+		} else if !t.Hold {
+			o.wakeRunners(ctx, r)
 		}
 		runs = append(runs, r)
 		if o.Step != nil {
@@ -247,15 +253,17 @@ func shortRef(ref string) string {
 	return ref
 }
 
-// Advance recomputes blocked jobs and the overall run status. It is
-// idempotent and safe to call after any job transition.
+// Advance recomputes blocked jobs and the overall run status after a job of
+// the run changed. It is idempotent.
 func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.advance(ctx, runID)
+	defer o.runs.lock(runID)()
+	return o.advance(ctx, runID, true)
 }
 
-func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
+// advance recomputes blocked jobs and the overall run status. If something
+// changed, it notifies subscribers and wakes runners that may take what is
+// queued now. changed indicates the caller already modified the run or its jobs.
+func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) error {
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
 		return err
@@ -269,7 +277,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 		for _, j := range jobs {
 			byKey[j.Key] = append(byKey[j.Key], j)
 		}
-		changed := false
+		progress := false
 		for key, cells := range byKey {
 			if len(cells) < 2 {
 				continue
@@ -286,7 +294,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 					if err := o.Store.StopMatrix(ctx, runID, key); err != nil {
 						return err
 					}
-					changed = true
+					progress = true
 				}
 				break
 			}
@@ -315,9 +323,10 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 			if err != nil {
 				return err
 			}
-			changed = changed || ok
+			progress = progress || ok
 		}
-		if !changed || pass >= len(jobs) {
+		changed = changed || progress
+		if !progress || pass >= len(jobs) {
 			break
 		}
 	}
@@ -337,11 +346,28 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64) error {
 				o.Finished(ctx, run)
 			}
 		}
+		changed = true
+	}
+	if !changed {
+		return nil
 	}
 	o.Logs.StatusChanged(jobs)
 	o.Broker.Publish(fmt.Sprintf("run:%d", runID))
 	o.Broker.Publish(fmt.Sprintf("runs:%d", run.RepoID))
+	run.Status = status
+	o.wakeRunners(ctx, run)
 	return nil
+}
+
+// wakeRunners wakes runners that may take queued jobs of run or of runs in its
+// concurrency group that may start once run has ended.
+func (o *Orchestrator) wakeRunners(ctx context.Context, run *store.Run) {
+	jobs, err := o.Store.QueuedJobsNear(ctx, run)
+	if err != nil {
+		o.Log.Error().Err(err).Int64("run", run.ID).Msg("waking runners")
+		return
+	}
+	o.Runners.Queued(jobs)
 }
 
 func aggregate(jobs []*store.Job) string {
@@ -392,16 +418,18 @@ func aggregate(jobs []*store.Job) string {
 // Assign gives a queued job to a runner. It excludes retries while the
 // previous attempt's files are removed.
 func (o *Orchestrator) Assign(ctx context.Context, runnerID, jobID int64) (*store.Job, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	j, err := o.Store.JobByID(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer o.runs.lock(j.RunID)()
 	return o.Store.AssignJob(ctx, runnerID, jobID)
 }
 
 // PublishJobFile checks the assignment again after the request body has
 // arrived. Only the short local publication step runs under the lock.
 func (o *Orchestrator) PublishJobFile(ctx context.Context, job *store.Job, publish func() error) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	defer o.runs.lock(job.RunID)()
 	j, err := o.Store.JobByID(ctx, job.ID)
 	if err != nil {
 		return err
@@ -412,11 +440,10 @@ func (o *Orchestrator) PublishJobFile(ctx context.Context, job *store.Job, publi
 	return publish()
 }
 
-// LogComplete waits until the log of a job that has ended has its last line:
-// finish adds one after it has saved the status.
-func (o *Orchestrator) LogComplete() {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+// LogComplete waits until the log of a job of run that has ended has its last
+// line: finish adds one after it has saved the status.
+func (o *Orchestrator) LogComplete(runID int64) {
+	o.runs.lock(runID)()
 }
 
 func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status string, exitCode int) error {
@@ -424,34 +451,31 @@ func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status str
 }
 
 func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, stale bool) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	defer o.runs.lock(j.RunID)()
 	if err := o.Store.FinishJob(ctx, j, status, exitCode, stale); err != nil {
 		return err
 	}
 	if stale {
 		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)))
 	}
-	return o.advance(ctx, j.RunID)
+	return o.advance(ctx, j.RunID, true)
 }
 
 // Approve releases a run that is waiting for approval.
 func (o *Orchestrator) Approve(ctx context.Context, runID int64) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	defer o.runs.lock(runID)()
 	if err := o.Store.ApproveRun(ctx, runID); err != nil {
 		return err
 	}
-	return o.advance(ctx, runID) // publishes, which also wakes waiting runners
+	return o.advance(ctx, runID, true) // also wakes waiting runners
 }
 
 func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	defer o.runs.lock(runID)()
 	if err := o.Store.CancelRun(ctx, runID); err != nil {
 		return err
 	}
-	return o.advance(ctx, runID)
+	return o.advance(ctx, runID, true)
 }
 
 // RemoveJobFiles deletes a job's log and artifacts from disk.
@@ -465,8 +489,7 @@ func (o *Orchestrator) RemoveJobFiles(jobID int64) {
 // Rerun re-queues jobs of a finished run. failedOnly re-runs only failed jobs
 // and their (skipped) dependents.
 func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	defer o.runs.lock(runID)()
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
 		return err
@@ -489,7 +512,7 @@ func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) 
 			o.RemoveJobFiles(j.ID)
 		}
 	}
-	return o.advance(ctx, runID)
+	return o.advance(ctx, runID, true)
 }
 
 // Reap fails running jobs whose runner stopped heartbeating. Run it periodically.
@@ -508,10 +531,15 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 			o.Log.Error().Err(err).Int64("job", j.ID).Msg("reap")
 		}
 	}
-	// Sweep runs whose jobs were cancelled while blocked etc.
+	// Sweep runs whose jobs were cancelled while blocked etc. Publish nothing
+	// unless a run actually changed.
 	ids, _ := o.Store.ActiveRunIDs(ctx)
 	for _, id := range ids {
-		o.Advance(ctx, id)
+		unlock := o.runs.lock(id)
+		if err := o.advance(ctx, id, false); err != nil && !errors.Is(err, store.ErrNotFound) {
+			o.Log.Error().Err(err).Int64("run", id).Msg("reap")
+		}
+		unlock()
 	}
 }
 
@@ -542,4 +570,47 @@ func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {
 		}
 	}
 	return nil
+}
+
+// runLocks holds a mutex per run, created on demand and removed when the last
+// holder or waiter leaves so memory stays bounded by active operations.
+type runLocks struct {
+	mu sync.Mutex
+	m  map[int64]*runLock
+}
+
+type runLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock locks run id and returns the unlock function.
+func (l *runLocks) lock(id int64) (unlock func()) {
+	l.mu.Lock()
+	if l.m == nil {
+		l.m = map[int64]*runLock{}
+	}
+	rl := l.m[id]
+	if rl == nil {
+		rl = &runLock{}
+		l.m[id] = rl
+	}
+	rl.users++
+	l.mu.Unlock()
+	rl.Lock()
+	return func() {
+		rl.Unlock()
+		l.mu.Lock()
+		if rl.users--; rl.users == 0 {
+			delete(l.m, id)
+		}
+		l.mu.Unlock()
+	}
+}
+
+// held returns the number of runs currently locked or waited on.
+func (l *runLocks) held() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.m)
 }

@@ -143,26 +143,18 @@ func (f *Forge) serves(rn *store.Runner, repo string) bool {
 // ones it reports (nil: as last time). The runner's settings are read again on
 // every call, because it waits for jobs for a while.
 func (f *Forge) ClaimJob(ctx context.Context, runnerID int64, labels []string) (*store.Job, error) {
-	rn, err := f.Store.RunnerByID(ctx, runnerID)
+	rn, err := f.claimer(ctx, runnerID, labels)
 	if err != nil {
 		return nil, err
 	}
-	if !rn.Enabled {
+	if rn == nil {
 		return nil, store.ErrNotFound
-	}
-	if labels != nil {
-		rn.Labels = store.MergeLabels(labels, rn.Extra)
-	}
-	if rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && needsRepos(rn.Labels) {
-		return nil, fmt.Errorf("shell and docker-socket runners need a list of repositories: `runner repos %s owner/name`, or ci.runner_repos in the server's config", rn.Name)
 	}
 	limit := 1
 	if rn.Protected {
 		limit = 0 // the first ones may turn out not to be on a protected branch any more
 	}
-	jobs, err := f.Store.QueuedJobs(ctx, limit, func(q *store.QueuedJob) bool {
-		return hasLabels(rn, q.Labels) && f.serves(rn, q.Repo) && (!rn.Protected || q.Protected && q.PRNumber == 0)
-	})
+	jobs, err := f.Store.QueuedJobs(ctx, limit, f.mayTake(rn))
 	if err != nil {
 		return nil, err
 	}
@@ -189,6 +181,47 @@ func (f *Forge) ClaimJob(ctx context.Context, runnerID int64, labels []string) (
 		return j, err
 	}
 	return nil, store.ErrNotFound
+}
+
+// claimer reads a runner asking for work, returning nil if it is disabled.
+func (f *Forge) claimer(ctx context.Context, runnerID int64, labels []string) (*store.Runner, error) {
+	rn, err := f.Store.RunnerByID(ctx, runnerID)
+	if err != nil {
+		return nil, err
+	}
+	if !rn.Enabled {
+		return nil, nil
+	}
+	if labels != nil {
+		rn.Labels = store.MergeLabels(labels, rn.Extra)
+	}
+	if rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && needsRepos(rn.Labels) {
+		return nil, fmt.Errorf("shell and docker-socket runners need a list of repositories: `runner repos %s owner/name`, or ci.runner_repos in the server's config", rn.Name)
+	}
+	return rn, nil
+}
+
+// mayTake reports which queued jobs rn may take. It does not touch the database.
+func (f *Forge) mayTake(rn *store.Runner) func(*store.QueuedJob) bool {
+	return func(q *store.QueuedJob) bool {
+		return hasLabels(rn, q.Labels) && f.serves(rn, q.Repo) && (!rn.Protected || q.Protected && q.PRNumber == 0)
+	}
+}
+
+// WaitForJob registers a runner waiting for work before it checks ClaimJob.
+// wake signals when a matching job is queued or the runner's settings change.
+// A disabled runner is woken only when its settings change. Call stop when done.
+func (f *Forge) WaitForJob(ctx context.Context, runnerID int64, labels []string) (wake <-chan struct{}, stop func(), err error) {
+	rn, err := f.claimer(ctx, runnerID, labels)
+	if err != nil {
+		return nil, nil, err
+	}
+	match := func(*store.QueuedJob) bool { return false }
+	if rn != nil {
+		match = f.mayTake(rn)
+	}
+	wake, stop = f.CI.Runners.Wait(runnerID, match)
+	return wake, stop, nil
 }
 
 func (f *Forge) runNotProtected(ctx context.Context, runID int64) (string, error) {

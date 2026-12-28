@@ -303,6 +303,10 @@ on a shell runner, protect it too: other jobs on the same machine could prepare 
 A job that no runner can take stays queued, and the run says why: no runner has its labels, serves the
 repository, is enabled or online, or the runner is protected.
 
+An idle runner waits up to 25 seconds for a matching job or a change to its settings.
+The server updates its last-seen time at most once every 30 seconds unless its version or reported
+labels change, and treats a runner as offline after 90 seconds without an update.
+
 The lists can also be in the server's config, by runner name:
 
 ```yaml
@@ -436,6 +440,8 @@ these options: an upgrade deletes nothing. What applies is decided when the data
 To keep a build for good, publish it as a [package](#packages).
 
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
+Schedules are parsed and stored whenever the default branch changes (and once on startup after an
+upgrade), so the scheduler sleeps until the next due time instead of polling repositories.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
 **Conditions.** A job waits for all its direct dependencies. By default all must succeed.

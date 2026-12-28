@@ -166,33 +166,61 @@ func signal(ch chan struct{}) {
 }
 
 // Broker is a tiny pub/sub for "something changed" notifications so UIs can
-// refresh without polling the database aggressively.
+// refresh without polling the database. A message goes only to those who
+// subscribed to its topic, and to those who subscribed to all of them.
 type Broker struct {
-	mu   sync.Mutex
-	subs map[chan string]struct{}
+	mu     sync.Mutex
+	all    map[chan string]struct{}
+	topics map[string]map[chan string]struct{}
 }
 
-func NewBroker() *Broker { return &Broker{subs: map[chan string]struct{}{}} }
+func NewBroker() *Broker {
+	return &Broker{all: map[chan string]struct{}{}, topics: map[string]map[chan string]struct{}{}}
+}
 
 func (b *Broker) Publish(topic string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for ch := range b.subs {
-		select {
-		case ch <- topic:
-		default:
-		}
+	for ch := range b.topics[topic] {
+		sendTopic(ch, topic)
+	}
+	for ch := range b.all {
+		sendTopic(ch, topic)
 	}
 }
 
-func (b *Broker) Subscribe() (<-chan string, func()) {
+func sendTopic(ch chan string, topic string) {
+	select {
+	case ch <- topic:
+	default: // the subscriber is behind: it refreshes anyway
+	}
+}
+
+// Subscribe receives messages for topics, or for all topics if none is given.
+// Call the returned function to stop; calling it more than once is safe.
+func (b *Broker) Subscribe(topics ...string) (<-chan string, func()) {
 	ch := make(chan string, 64)
 	b.mu.Lock()
-	b.subs[ch] = struct{}{}
-	b.mu.Unlock()
-	return ch, func() {
-		b.mu.Lock()
-		delete(b.subs, ch)
-		b.mu.Unlock()
+	if len(topics) == 0 {
+		b.all[ch] = struct{}{}
 	}
+	for _, t := range topics {
+		if b.topics[t] == nil {
+			b.topics[t] = map[chan string]struct{}{}
+		}
+		b.topics[t][ch] = struct{}{}
+	}
+	b.mu.Unlock()
+	return ch, sync.OnceFunc(func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.all, ch)
+		for _, t := range topics {
+			delete(b.topics[t], ch)
+			if len(b.topics[t]) == 0 {
+				delete(b.topics, t)
+			}
+		}
+		close(ch)
+	})
 }

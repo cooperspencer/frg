@@ -103,7 +103,7 @@ func (s *LogStream) check() error {
 		return ErrLogRemoved
 	}
 	if s.ended = store.IsTerminal(j.Status); s.ended {
-		s.f.CI.LogComplete()
+		s.f.CI.LogComplete(j.RunID)
 	}
 	return nil
 }

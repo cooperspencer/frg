@@ -77,6 +77,14 @@ func (f *Forge) applyChanges(ctx context.Context, r *store.Repo, cs []store.RefC
 			}
 		}
 		f.queuePushMirrors(ctx, r)
+		for _, c := range cs {
+			if c.Ref == "refs/heads/"+r.DefaultBranch {
+				if err := f.indexSchedules(ctx, r); err != nil {
+					f.Log.Error().Err(err).Str("repo", r.FullName()).Msg("reading pipeline schedules")
+				}
+				break
+			}
+		}
 	}
 	who := f.actorName(ctx, cs[0].ActorID, cs[0].Who)
 	for _, c := range cs {
@@ -206,8 +214,9 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 // If a later push has moved the branch on, that push updates them instead, so
 // that one finishing late can't set a pull request back to an older commit.
 func (f *Forge) syncPRs(ctx context.Context, r *store.Repo, c store.RefChange) error {
-	f.prSyncMu.Lock()
-	defer f.prSyncMu.Unlock()
+	mu := &f.prSyncMu[uint64(r.ID)%uint64(len(f.prSyncMu))]
+	mu.Lock()
+	defer mu.Unlock()
 	if tip, err := f.Git(r).ResolveRef(ctx, c.Ref); err != nil || tip != c.New {
 		return nil
 	}

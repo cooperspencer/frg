@@ -268,6 +268,9 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.toast, a.toastE, a.toastT = SanitizeLine(msg.text), msg.err, time.Now()
 		return a, nil
 	case refreshMsg:
+		if msg.topic == "local" || msg.topic == "pop" {
+			return a, a.forward(msg)
+		}
 		a.refreshUnread()
 		return a, tea.Batch(a.forward(msg), a.waitBroker())
 	case tickMsg:

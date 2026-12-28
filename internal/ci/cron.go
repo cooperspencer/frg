@@ -100,6 +100,9 @@ func cronField(s string, lo, hi int, names map[string]int) (uint64, error) {
 		}
 		for v := a; v <= b; v += step {
 			bits |= 1 << v
+			if step > b-v {
+				break
+			}
 		}
 	}
 	return bits, nil
@@ -118,7 +121,14 @@ func cronValue(s string, names map[string]int) (int, error) {
 
 // Matches reports whether t (to the minute, in t's location) is a firing time.
 func (c *Cron) Matches(t time.Time) bool {
-	if c.min&(1<<t.Minute()) == 0 || c.hour&(1<<t.Hour()) == 0 || c.month&(1<<int(t.Month())) == 0 {
+	if c.min&(1<<t.Minute()) == 0 || c.hour&(1<<t.Hour()) == 0 {
+		return false
+	}
+	return c.matchesDay(t)
+}
+
+func (c *Cron) matchesDay(t time.Time) bool {
+	if c.month&(1<<int(t.Month())) == 0 {
 		return false
 	}
 	dom := c.dom&(1<<t.Day()) != 0
@@ -127,4 +137,32 @@ func (c *Cron) Matches(t time.Time) bool {
 		return dom && dow
 	}
 	return dom || dow
+}
+
+// Next returns the first firing time after the minute containing t, in t's
+// location, or the zero time if there is none within eight years. It advances
+// in absolute time so repeated local hours fire twice and missing hours are
+// skipped, stopping at timezone transitions so half-hour or 45-minute DST
+// shifts are never stepped over.
+func (c *Cron) Next(t time.Time) time.Time {
+	t = t.Add(time.Minute - time.Duration(t.Second())*time.Second - time.Duration(t.Nanosecond()))
+	// Eight years covers the longest gap between leap days (e.g. 2096 to 2104).
+	end := t.AddDate(8, 0, 1)
+	for t.Before(end) {
+		step := 1
+		switch {
+		case !c.matchesDay(t):
+			step = 1440 - 60*t.Hour() - t.Minute()
+		case c.hour&(1<<t.Hour()) == 0:
+			step = 60 - t.Minute()
+		case c.min&(1<<t.Minute()) != 0:
+			return t
+		}
+		next := t.Add(time.Duration(step) * time.Minute)
+		if _, change := t.ZoneBounds(); change.After(t) && change.Before(next) {
+			next = change
+		}
+		t = next
+	}
+	return time.Time{} // e.g. February 30 or 31
 }
