@@ -994,6 +994,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
+| `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
 Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
@@ -1065,6 +1066,39 @@ Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile).
 
 `GET /readyz` answers 200 if the server can read its database, write files and run git hooks, and 503 otherwise. It is
 for monitoring and load balancers; `/healthz` only checks the hooks.
+
+### Metrics
+
+`GET /metrics` serves Prometheus metrics when enabled (`metrics.enabled: true`). It is off by default,
+and nothing is counted or allocated while disabled.
+
+```yaml
+metrics:
+  enabled: true
+  token_file: /etc/frg/metrics.token   # openssl rand -hex 32 > /etc/frg/metrics.token; at least 16 characters
+```
+
+A scraper sends the token as `Authorization: Bearer <token>` (or set `FRG_METRICS_TOKEN` directly).
+The metrics token grants access only to `/metrics`, not to repositories or the REST API. A site admin's
+API token with the `site-admin` scope works too, so the token file is optional. Everyone else receives
+401 or 403.
+
+```yaml
+# prometheus.yml
+scrape_configs:
+  - job_name: frg
+    authorization:
+      credentials_file: /etc/prometheus/frg-metrics.token
+    static_configs:
+      - targets: ["git.example.com:23232"]
+```
+
+All exported metrics are server-wide totals and expose no repository or user names: build info and
+start time, HTTP requests by status class and open connections by state, runner claim outcomes, counts
+of users, organizations, repositories, and runners (registered, enabled, seen in the last two minutes),
+unfinished CI jobs and pipeline runs by status, database pool connections and waits, Go runtime stats
+(read via `runtime/metrics` without stop-the-world pauses), and resident memory on Linux. Database
+counts are read on demand in a single read-only snapshot transaction using indexed queries.
 
 ### Backup and restore
 
@@ -1170,4 +1204,9 @@ make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executo
 FRG_TEST_DOCKER=docker go test ./internal/e2e -run 'TestDocker|TestKilledRunner'   # jobs in real containers
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
+make measure  # startup time, idle memory and idle CPU of a minimal server (Linux; RUNS, IDLE, REPOS, WEB, METRICS)
+scripts/measure-clones.sh   # simultaneous HTTP clone latency, peak RSS and git process count (Linux; CLONES, SOURCE)
+go test ./internal/forge ./internal/store -run '^$' -bench . -benchtime 3x   # claims, orchestrator, scheduling, PR views, DB reads
 ```
+
+See [`docs/performance.md`](docs/performance.md) for benchmark methodology and reference measurements.

@@ -1,4 +1,4 @@
-.PHONY: build dist test run vet lint clean
+.PHONY: build dist test run vet lint clean measure
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -29,6 +29,11 @@ vet:
 lint: vet
 	@out=$$(gofmt -l cmd internal); [ -z "$$out" ] || { echo "not formatted (run gofmt -w):"; echo "$$out"; exit 1; }
 	go run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK) ./...
+
+# Startup time, idle memory and idle CPU of a minimal server (Linux).
+# Settings: RUNS, IDLE, REPOS, WEB, METRICS (see scripts/measure-idle.sh).
+measure:
+	scripts/measure-idle.sh
 
 run: build
 	./bin/frg serve

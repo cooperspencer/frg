@@ -105,6 +105,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			}
 			s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[2m[frg] job picked up by runner %s at %s\x1b[0m\n", rn.Name, time.Now().Format(time.RFC3339))))
 			s.F.CI.Advance(r.Context(), j.RunID)
+			if s.metrics != nil {
+				s.metrics.claims.job.Add(1)
+			}
 			writeJSON(w, 200, p)
 			return nil
 		}
@@ -112,11 +115,13 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			return err
 		}
 		if deadline == nil {
+			s.countEmptyClaim()
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		}
 		select {
 		case <-deadline:
+			s.countEmptyClaim()
 			w.WriteHeader(http.StatusNoContent)
 			return nil
 		case <-r.Context().Done():
@@ -297,6 +302,12 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, rn *stor
 	}
 	writeJSON(w, 201, map[string]int64{"id": a.ID})
 	return nil
+}
+
+func (s *Server) countEmptyClaim() {
+	if s.metrics != nil {
+		s.metrics.claims.empty.Add(1)
+	}
 }
 
 // downloadArtifact streams an artifact of the same run to a job that
