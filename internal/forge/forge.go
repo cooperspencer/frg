@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/secretbox"
+	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
 	gossh "golang.org/x/crypto/ssh"
@@ -66,6 +69,13 @@ type Forge struct {
 	readiness    readiness
 	debug        debugHub  // interactive job debug rendezvous (zero goroutines when idle)
 	langs        langCache // bounded (repoID, commitSHA) -> language stats cache
+	prDiffs      prDiffCache
+	keyringMu    sync.RWMutex
+	keyring      *sigverify.Keyring
+	keyringGen   uint64
+	gitSlotOnce  sync.Once
+	gitSlotSem   chan struct{} // global concurrency cap for heavy git pack transport
+	claiming     sync.Map      // jobID -> struct{}; avoids duplicate Assign tx contention across runners
 
 	// Optional overrides for tests (0 uses configured defaults).
 	DebugMaxDuration       time.Duration
@@ -475,6 +485,14 @@ func (f *Forge) Feed(ctx context.Context, viewer *store.User, limit int) ([]stor
 	return f.Store.FeedIn(ctx, repos, limit)
 }
 
+// FeedIn returns recent events within repos already authorized via VisibleRepos.
+func (f *Forge) FeedIn(ctx context.Context, repos []*store.Repo, limit int) ([]store.Event, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	return f.Store.FeedIn(ctx, repos, limit)
+}
+
 func (f *Forge) notificationRepos(ctx context.Context, actor *store.User) ([]*store.Repo, error) {
 	if actor == nil {
 		return nil, nil
@@ -508,6 +526,12 @@ func (f *Forge) Notifications(ctx context.Context, actor *store.User, limit int)
 // UnreadCount returns actor's unread notification count for currently readable
 // repositories.
 func (f *Forge) UnreadCount(ctx context.Context, actor *store.User) int {
+	if actor == nil {
+		return 0
+	}
+	if actor.Grant == nil || len(actor.Grant.Repos) == 0 {
+		return f.Store.UnreadCount(ctx, actor.ID)
+	}
 	repos, err := f.notificationRepos(ctx, actor)
 	if err != nil || len(repos) == 0 {
 		return 0
@@ -522,6 +546,32 @@ func (f *Forge) Contributions(ctx context.Context, viewer *store.User, actorID i
 		return nil, err
 	}
 	return f.Store.ContributionsIn(ctx, repos, actorID, since)
+}
+
+// ContributionsIn returns actorID's contributions within repos already
+// authorized via VisibleRepos.
+func (f *Forge) ContributionsIn(ctx context.Context, repos []*store.Repo, actorID int64, since time.Time) ([]store.Contribution, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	return f.Store.ContributionsIn(ctx, repos, actorID, since)
+}
+
+// AcquireGitSlot acquires a slot from the global Git transport concurrency cap
+// (max(4, NumCPU*2)) so concurrent pack-objects processes cannot exhaust memory
+// on small hosts. Call the returned release function when done.
+func (f *Forge) AcquireGitSlot(ctx context.Context) (func(), error) {
+	f.gitSlotOnce.Do(func() {
+		n := max(4, runtime.NumCPU()*2)
+		f.gitSlotSem = make(chan struct{}, n)
+	})
+	select {
+	case f.gitSlotSem <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-f.gitSlotSem }) }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // ResolveRepo finds owner/name and checks that actor has at least `need`.
@@ -1094,20 +1144,49 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		return st, err
 	}
 	st.MergeResult = hasRule && rule.MergeResult
-	mb, err := g.MergeBase(ctx, baseRef, headSHA)
-	if err != nil {
-		return st, err
+	cacheKey := prDiffKey{repoID: r.ID, baseSHA: baseSHA, headSHA: headSHA, open: i.State == "open"}
+	if baseSHA != "" {
+		if cached, ok := f.prDiffs.get(cacheKey); ok {
+			st.Commits = slices.Clone(cached.commits)
+			st.Files = cached.files
+			st.Conflicts = cached.conflicts
+			st.Mergeable = cached.mergeable
+			f.VerifyCommits(ctx, st.Commits)
+			goto afterGit
+		}
 	}
-	// errors here must not look like "all signed" or "no changes requested"
-	if st.Commits, err = g.CommitsBetween(ctx, mb, headSHA); err != nil {
-		return st, err
+	{
+		mb, err := g.MergeBase(ctx, baseRef, headSHA)
+		if err != nil {
+			return st, err
+		}
+		// errors here must not look like "all signed" or "no changes requested"
+		rawCommits, err := g.CommitsBetween(ctx, mb, headSHA)
+		if err != nil {
+			return st, err
+		}
+		files, _ := g.Diff(ctx, mb, headSHA)
+		var conflicts []string
+		var mergeable bool
+		if i.State == "open" {
+			conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
+			mergeable = err == nil
+		}
+		if baseSHA != "" {
+			f.prDiffs.put(cacheKey, prDiffEntry{
+				commits:   rawCommits,
+				files:     files,
+				conflicts: conflicts,
+				mergeable: mergeable,
+			})
+		}
+		st.Commits = slices.Clone(rawCommits)
+		st.Files = files
+		st.Conflicts = conflicts
+		st.Mergeable = mergeable
+		f.VerifyCommits(ctx, st.Commits)
 	}
-	f.VerifyCommits(ctx, st.Commits)
-	st.Files, _ = g.Diff(ctx, mb, headSHA)
-	if i.State == "open" {
-		st.Conflicts, err = g.MergeCheck(ctx, baseSHA, headSHA)
-		st.Mergeable = err == nil
-	}
+afterGit:
 	revs, err := f.Store.PRRevisions(ctx, i.ID)
 	if err != nil {
 		return st, err

@@ -483,6 +483,19 @@ func (c *langCache) put(k langCacheKey, v []LanguageStat) {
 	c.order = append(c.order, k)
 }
 
+func isFullSHA(s string) bool {
+	if len(s) != 40 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 // RepoLanguages returns the programming language breakdown of r at ref
 // (defaulting to r.DefaultBranch). Results are cached per immutable commit SHA.
 func (f *Forge) RepoLanguages(ctx context.Context, actor *store.User, r *store.Repo, ref string) ([]LanguageStat, error) {
@@ -494,6 +507,11 @@ func (f *Forge) RepoLanguages(ctx context.Context, actor *store.User, r *store.R
 	}
 	if ref == "" {
 		ref = r.DefaultBranch
+	}
+	if isFullSHA(ref) {
+		if cached, ok := f.langs.get(langCacheKey{repoID: r.ID, sha: ref}); ok {
+			return cached, nil
+		}
 	}
 	g := f.Git(r)
 	sha, err := g.ResolveRef(ctx, ref)

@@ -94,25 +94,34 @@ type Trigger struct {
 func (o *Orchestrator) LoadPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
 	pipes := map[string]*Pipeline{}
 	errs := map[string]error{}
-	var files []string
-	for _, root := range []string{RootFile, LegacyRootFile} {
-		if _, _, err := g.Blob(ctx, sha, root, 1); err == nil {
-			files = append(files, root)
-			break
+	found, err := g.ListPaths(ctx, sha, RootFile, LegacyRootFile, PipelineDir, LegacyPipelineDir)
+	if err != nil || len(found) == 0 {
+		return pipes, errs
+	}
+	var hasRoot, hasLegacyRoot bool
+	var dirFiles, legacyDirFiles []string
+	for _, f := range found {
+		switch {
+		case f == RootFile:
+			hasRoot = true
+		case f == LegacyRootFile:
+			hasLegacyRoot = true
+		case strings.HasPrefix(f, PipelineDir+"/") && IsPipelineFile(f):
+			dirFiles = append(dirFiles, f)
+		case strings.HasPrefix(f, LegacyPipelineDir+"/") && IsPipelineFile(f):
+			legacyDirFiles = append(legacyDirFiles, f)
 		}
 	}
-	for _, dir := range []string{PipelineDir, LegacyPipelineDir} {
-		n := len(files)
-		if list, err := g.ListFiles(ctx, sha, dir); err == nil {
-			for _, f := range list {
-				if IsPipelineFile(f) {
-					files = append(files, f)
-				}
-			}
-		}
-		if len(files) > n {
-			break
-		}
+	var files []string
+	if hasRoot {
+		files = append(files, RootFile)
+	} else if hasLegacyRoot {
+		files = append(files, LegacyRootFile)
+	}
+	if len(dirFiles) > 0 {
+		files = append(files, dirFiles...)
+	} else if len(legacyDirFiles) > 0 {
+		files = append(files, legacyDirFiles...)
 	}
 	if len(files) > MaxPipelineFiles {
 		errs[PipelineDir] = fmt.Errorf("too many pipeline files (%d, max %d)", len(files), MaxPipelineFiles)

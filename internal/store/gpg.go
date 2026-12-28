@@ -43,6 +43,7 @@ func (s *Store) AddGPGKey(ctx context.Context, k *GPGKey) (*GPGKey, error) {
 	cp := *k
 	cp.ID = id
 	cp.CreatedAt = time.Unix(ts, 0)
+	s.bumpKeyring()
 	return &cp, nil
 }
 
@@ -82,6 +83,7 @@ func (s *Store) DeleteGPGKey(ctx context.Context, userID, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.bumpKeyring()
 	return nil
 }
 

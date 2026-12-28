@@ -21,8 +21,13 @@ const logTruncatedNotice = "\n[frg] log truncated at size limit\n"
 type LogStore struct {
 	dir      string
 	MaxBytes int64 // maximum bytes persisted per job (0 = unlimited)
+	fileMu   [64]sync.Mutex
 	mu       sync.Mutex
 	watches  map[int64]map[*LogWatch]struct{}
+}
+
+func (l *LogStore) jobLock(jobID int64) *sync.Mutex {
+	return &l.fileMu[uint64(jobID)%uint64(len(l.fileMu))]
 }
 
 func NewLogStore(dir string) (*LogStore, error) {
@@ -40,10 +45,11 @@ func (l *LogStore) Append(jobID int64, b []byte) error {
 	if len(b) == 0 {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	fmu := l.jobLock(jobID)
+	fmu.Lock()
 	f, err := os.OpenFile(l.path(jobID), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
+		fmu.Unlock()
 		return err
 	}
 	if l.MaxBytes > 0 {
@@ -51,6 +57,7 @@ func (l *LogStore) Append(jobID int64, b []byte) error {
 			cur := st.Size()
 			if cur >= l.MaxBytes {
 				f.Close()
+				fmu.Unlock()
 				return nil
 			}
 			if cur+int64(len(b)) > l.MaxBytes {
@@ -61,21 +68,29 @@ func (l *LogStore) Append(jobID int64, b []byte) error {
 	}
 	_, err = f.Write(b)
 	f.Close()
+	fmu.Unlock()
+
+	l.mu.Lock()
 	for w := range l.watches[jobID] {
 		signal(w.grown)
 	}
+	l.mu.Unlock()
 	return err
 }
 
 // Reset deletes a log.
 func (l *LogStore) Reset(jobID int64) {
+	fmu := l.jobLock(jobID)
+	fmu.Lock()
+	os.Remove(l.path(jobID))
+	fmu.Unlock()
+
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	for w := range l.watches[jobID] {
 		w.removed.Store(true) // before a new file can appear
 		signal(w.changed)
 	}
-	os.Remove(l.path(jobID))
+	l.mu.Unlock()
 }
 
 func (l *LogStore) Read(jobID int64) ([]byte, error) {
@@ -84,6 +99,45 @@ func (l *LogStore) Read(jobID int64) ([]byte, error) {
 		return nil, nil
 	}
 	return b, err
+}
+
+// ReadTail reads at most the last maxBytes of jobID's log file without loading
+// earlier bytes into memory. truncated is true when the file is larger than
+// maxBytes.
+func (l *LogStore) ReadTail(jobID int64, maxBytes int64) ([]byte, bool, error) {
+	if maxBytes <= 0 {
+		b, err := l.Read(jobID)
+		return b, false, err
+	}
+	f, err := os.Open(l.path(jobID))
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, false, err
+	}
+	size := fi.Size()
+	if size == 0 {
+		return nil, false, nil
+	}
+	off := int64(0)
+	truncated := false
+	if size > maxBytes {
+		off = size - maxBytes
+		size = maxBytes
+		truncated = true
+	}
+	buf := make([]byte, size)
+	n, err := f.ReadAt(buf, off)
+	if err != nil && err != io.EOF {
+		return nil, false, err
+	}
+	return buf[:n], truncated, nil
 }
 
 // ReadAt reads a log from off on. Like any io.ReaderAt it returns io.EOF when

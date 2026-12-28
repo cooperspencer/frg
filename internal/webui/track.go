@@ -1,6 +1,7 @@
 package webui
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"html/template"
@@ -318,13 +319,13 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 				data.Deployment = dep
 			}
 		}
-		b, err := u.F.Logs.Read(data.Job.ID)
+		b, cut, err := u.F.Logs.ReadTail(data.Job.ID, maxLogShown)
 		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-		if len(b) > maxLogShown {
-			b, data.Cut = b[len(b)-maxLogShown:], true
-			if i := strings.IndexByte(string(b), '\n'); i >= 0 {
+		if cut {
+			data.Cut = true
+			if i := bytes.IndexByte(b, '\n'); i >= 0 {
 				b = b[i+1:]
 			}
 		}

@@ -43,10 +43,10 @@ func (u *UI) home(w http.ResponseWriter, r *http.Request) error {
 				mine++
 			}
 		}
-		if feed, err = u.F.Feed(r.Context(), me, 20); err != nil {
+		if feed, err = u.F.FeedIn(r.Context(), repos, 20); err != nil {
 			return err
 		}
-		if graph, err = u.activityGraph(r, me); err != nil {
+		if graph, err = u.activityGraphIn(r, me, repos); err != nil {
 			return err
 		}
 	}
@@ -111,11 +111,11 @@ type heatDay struct {
 	Title string
 }
 
-// activityGraph counts only what the viewer may see.
-func (u *UI) activityGraph(r *http.Request, who *store.User) (*activityGraph, error) {
+// activityGraphIn counts contributions within repos already authorized for viewer.
+func (u *UI) activityGraphIn(r *http.Request, who *store.User, repos []*store.Repo) (*activityGraph, error) {
 	now := time.Now()
 	since := heatmap.Since(now, time.Local, heatmap.MaxWeeks)
-	cs, err := u.F.Contributions(r.Context(), viewer(r), who.ID, since)
+	cs, err := u.F.ContributionsIn(r.Context(), repos, who.ID, since)
 	if err != nil {
 		return nil, err
 	}
@@ -181,7 +181,7 @@ func (u *UI) owner(w http.ResponseWriter, r *http.Request) error {
 		Org:      o.IsOrg && u.F.CanViewOrg(ctx, viewer(r), o),
 	}
 	if !o.IsOrg {
-		if data.Graph, err = u.activityGraph(r, o); err != nil {
+		if data.Graph, err = u.activityGraphIn(r, o, all); err != nil {
 			return err
 		}
 	}
@@ -347,7 +347,11 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		if rs, err := u.F.Store.Releases(ctx, c.Repo.ID); err == nil && len(rs) > 0 {
 			data.Release = rs[0]
 		}
-		if ls, err := u.F.RepoLanguages(ctx, viewer(r), c.Repo.Repo, c.Ref.Rev); err == nil {
+		langRef := c.Ref.SHA
+		if langRef == "" {
+			langRef = c.Ref.Rev
+		}
+		if ls, err := u.F.RepoLanguages(ctx, viewer(r), c.Repo.Repo, langRef); err == nil {
 			data.Langs = langBarSegments(ls)
 		}
 	}
@@ -418,7 +422,18 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 		data.Doc = u.document(c, path.Dir("/" + c.Ref.Path)[1:], c.Ref.Path, b)
 	default:
 		data.Kind = "text"
-		data.Lines = highlightFile(c.Ref.Path, strings.ToValidUTF8(string(b), "\uFFFD"))
+		hk := hlKey{repoID: c.Repo.ID, sha: c.Ref.SHA, path: c.Ref.Path}
+		if c.Ref.SHA != "" {
+			if cached, ok := u.hl.get(hk); ok {
+				data.Lines = cached
+				break
+			}
+		}
+		lines := highlightFile(c.Ref.Path, strings.ToValidUTF8(string(b), "\uFFFD"))
+		if c.Ref.SHA != "" {
+			u.hl.put(hk, lines)
+		}
+		data.Lines = lines
 	}
 	return u.render(w, 200, "blob", data)
 }
@@ -651,7 +666,11 @@ func (u *UI) commit(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	u.F.VerifyCommit(ctx, c)
-	files, err := g.Diff(ctx, "", c.SHA)
+	parent := gitx.EmptyTree
+	if len(c.Parents) > 0 {
+		parent = c.Parents[0]
+	}
+	files, err := g.Diff(ctx, parent, c.SHA)
 	if err != nil {
 		return err
 	}

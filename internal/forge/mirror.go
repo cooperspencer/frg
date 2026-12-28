@@ -511,7 +511,9 @@ func (f *Forge) wakeMirrors() {
 	}
 }
 
-// MirrorLoop syncs due mirrors until ctx ends (two at a time).
+// MirrorLoop syncs due mirrors until ctx ends (two at a time). It sleeps
+// until the next scheduled mirror sync (or indefinitely until woken when no
+// mirrors are configured) rather than polling on a fixed timer.
 func (f *Forge) MirrorLoop(ctx context.Context) {
 	st := f.mirrorState()
 	sem := make(chan struct{}, 2)
@@ -530,15 +532,41 @@ func (f *Forge) MirrorLoop(ctx context.Context) {
 			}
 			sem <- struct{}{}
 			go func(id int64) {
-				defer func() { <-sem; st.mu.Lock(); delete(st.running, id); st.mu.Unlock() }()
+				defer func() {
+					<-sem
+					st.mu.Lock()
+					delete(st.running, id)
+					st.mu.Unlock()
+					f.wakeMirrors()
+				}()
 				f.SyncMirror(ctx, id)
 			}(m.ID)
 		}
+		var timer *time.Timer
+		var timerCh <-chan time.Time
+		if next, ok, nerr := f.Store.NextMirrorAt(ctx); nerr != nil {
+			f.Log.Error().Err(nerr).Msg("mirrors next")
+			timer = time.NewTimer(30 * time.Second)
+			timerCh = timer.C
+		} else if ok {
+			wait := time.Until(next)
+			if wait <= 0 {
+				wait = time.Second // due mirror is currently running; re-check briefly
+			}
+			timer = time.NewTimer(wait)
+			timerCh = timer.C
+		}
 		select {
 		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
 			return
 		case <-st.wake:
-		case <-time.After(30 * time.Second):
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-timerCh:
 		}
 	}
 }

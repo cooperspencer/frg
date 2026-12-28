@@ -39,19 +39,31 @@ func (w *RunnerWaits) Wait(runnerID int64, match func(*store.QueuedJob) bool) (w
 	})
 }
 
-// Queued wakes every waiting runner that may take at least one of jobs.
+// Queued wakes at most one waiting matching runner per newly queued job so a
+// single queued job does not cause a thundering herd of idle runners to wake.
 func (w *RunnerWaits) Queued(jobs []store.QueuedJob) {
 	if len(jobs) == 0 {
 		return
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for rw := range w.ws {
-		for i := range jobs {
+	if len(w.ws) == 0 {
+		return
+	}
+	woken := make(map[*runnerWait]struct{}, min(len(jobs), len(w.ws)))
+	for i := range jobs {
+		for rw := range w.ws {
+			if _, already := woken[rw]; already {
+				continue
+			}
 			if rw.match(&jobs[i]) {
 				signal(rw.ch)
+				woken[rw] = struct{}{}
 				break
 			}
+		}
+		if len(woken) == len(w.ws) {
+			break
 		}
 	}
 }

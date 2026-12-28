@@ -2,7 +2,7 @@ package store
 
 import (
 	"context"
-
+	"database/sql"
 	"time"
 )
 
@@ -111,6 +111,17 @@ func (s *Store) PullMirror(ctx context.Context, repoID int64) (*Mirror, error) {
 // DueMirrors lists mirrors whose next sync is at or before t.
 func (s *Store) DueMirrors(ctx context.Context, t time.Time) ([]*Mirror, error) {
 	return s.queryMirrors(ctx, `next_sync > 0 AND next_sync <= ? ORDER BY next_sync`, t.Unix())
+}
+
+// NextMirrorAt returns the earliest scheduled mirror sync time, or ok=false
+// when no mirrors are scheduled.
+func (s *Store) NextMirrorAt(ctx context.Context) (time.Time, bool, error) {
+	var next sql.NullInt64
+	err := s.read.QueryRowContext(ctx, `SELECT MIN(next_sync) FROM mirrors WHERE next_sync > 0`).Scan(&next)
+	if err != nil || !next.Valid || next.Int64 <= 0 {
+		return time.Time{}, false, err
+	}
+	return time.Unix(next.Int64, 0), true, nil
 }
 
 // MirrorResult records a sync attempt; ok updates last_sync.

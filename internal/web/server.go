@@ -54,7 +54,7 @@ func New(f *forge.Forge) *Server {
 	// No ReadTimeout or WriteTimeout: pushes, clones and followed logs can
 	// take long. IdleTimeout closes kept-alive connections that wait for a
 	// next request; without it they stay open as long as the client wants.
-	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(mux), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(s.compress(mux)), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
 	if s.metrics != nil {
 		s.srv.ConnState = s.metrics.connState
 	}
@@ -342,6 +342,14 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	h.Stderr = logWriter{glog, zerolog.WarnLevel}
 	if p := r.Header.Get("Git-Protocol"); p != "" {
 		h.Env = append(h.Env, "GIT_PROTOCOL="+p)
+	}
+	if rest == "/git-upload-pack" || rest == "/git-receive-pack" {
+		release, serr := s.F.AcquireGitSlot(ctx)
+		if serr != nil {
+			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
 	}
 	if pu != nil {
 		h.ServeHTTP(w, r)
