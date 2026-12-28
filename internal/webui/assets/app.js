@@ -51,19 +51,6 @@
     $("[data-hotkey]")?.focus();
   });
 
-  // filter the repository list
-  const filter = $("[data-filter]");
-  filter?.addEventListener("input", () => {
-    const words = filter.value.toLowerCase().split(/\s+/).filter(Boolean);
-    let shown = 0;
-    for (const li of document.querySelectorAll("[data-filter-text]")) {
-      li.hidden = !words.every((w) => li.dataset.filterText.includes(w));
-      if (!li.hidden) shown++;
-    }
-    const none = $("[data-filter-empty]");
-    if (none) none.hidden = shown > 0;
-  });
-
   // the account menu closes on a click elsewhere and on Escape
   const menu = $(".menu");
   document.addEventListener("click", (e) => { if (menu?.open && !menu.contains(e.target)) menu.open = false; });

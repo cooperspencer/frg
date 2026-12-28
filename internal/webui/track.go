@@ -50,22 +50,18 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	n, total := pageNum(r), len(list)
-	from := min((n-1)*per, total)
-	to := min(from+per, total)
+	total := len(list)
+	from, to, pg := paginate(r, total, per)
 	data := struct {
 		page
-		PRs        bool
-		State      string
-		States     []string
-		Filter     string
-		List       []*store.Issue
-		Total      int
-		Prev, Next string
-	}{page: p, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list[from:to], Total: total, Prev: pageLink(r, n-1)}
-	if to < total {
-		data.Next = pageLink(r, n+1)
-	}
+		pager
+		PRs    bool
+		State  string
+		States []string
+		Filter string
+		List   []*store.Issue
+		Total  int
+	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list[from:to], Total: total}
 	return u.render(w, 200, "issues", data)
 }
 
