@@ -186,7 +186,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## Pull requests
     GET    .../pulls?state=
     POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
-    GET    .../pulls/{n}                        includes mergeability, files, reviews, checks
+    GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports
+    GET    .../pulls/{n}/reports                bounded test summaries, failing tests and coverage delta
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body}
@@ -210,12 +211,13 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## CI/CD
     GET    .../runs?limit=
     POST   .../runs                             {ref?, pipeline?}   manual trigger
-    GET    .../runs/{n}                         run + jobs + previous_attempts; "warnings" lists parts of the pipeline file that have no effect
+    GET    .../runs/{n}                         run + jobs + previous_attempts + reports; "warnings" lists parts of the pipeline file that have no effect
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)
     POST   .../runs/{n}/cancel
     POST   .../runs/{n}/rerun?failed=true
     POST   .../runs/{n}/jobs/{id}/retry         retry one current finished job (and its skipped dependents)
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
+    GET    .../runs/{n}/reports                 bounded test and coverage report summaries for the run
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
                                                 breaks if you lose access meanwhile (works for previous attempts too)
@@ -295,6 +297,7 @@ each job request.
     POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
     POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}
     POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
+    POST /api/v1/runner/jobs/{id}/report?attempt=N      bounded JSON test/coverage summary
 
 ## Git
     git clone http(s)://<host>/<owner>/<repo>.git

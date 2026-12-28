@@ -1040,6 +1040,7 @@ type PRStatus struct {
 	Checks     []*store.Run
 	ChecksOK   bool
 	ChecksDone bool
+	Reports    []*JobReport
 }
 
 func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*PRStatus, error) {
@@ -1135,6 +1136,9 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		}
 	}
 	st.Checks = latestRuns
+	if st.Reports, err = f.prReports(ctx, r, i.PR.BaseBranch, st.Checks); err != nil {
+		return st, err
+	}
 	st.ChecksOK, st.ChecksDone = true, true
 	for _, run := range st.Checks {
 		if !store.IsTerminal(run.Status) {

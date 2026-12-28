@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/heatmap"
@@ -144,22 +145,78 @@ func toIssue(i *store.Issue) issueDTO {
 }
 
 type runDTO struct {
-	Number   int64      `json:"number"`
-	Pipeline string     `json:"pipeline"`
-	File     string     `json:"file"`
-	Trigger  string     `json:"trigger"`
-	Ref      string     `json:"ref"`
-	SHA      string     `json:"sha"`
-	PR       int64      `json:"pr_number,omitempty"`
-	Actor    string     `json:"actor,omitempty"`
-	Status   string     `json:"status"`
-	Error    string     `json:"error,omitempty"`
-	Warnings []string   `json:"warnings,omitempty"`
-	Created  time.Time  `json:"created_at"`
-	Started  *time.Time `json:"started_at,omitempty"`
-	Finished *time.Time `json:"finished_at,omitempty"`
-	History  []jobDTO   `json:"previous_attempts,omitempty"`
-	Jobs     []jobDTO   `json:"jobs,omitempty"`
+	Number   int64          `json:"number"`
+	Pipeline string         `json:"pipeline"`
+	File     string         `json:"file"`
+	Trigger  string         `json:"trigger"`
+	Ref      string         `json:"ref"`
+	SHA      string         `json:"sha"`
+	PR       int64          `json:"pr_number,omitempty"`
+	Actor    string         `json:"actor,omitempty"`
+	Status   string         `json:"status"`
+	Error    string         `json:"error,omitempty"`
+	Warnings []string       `json:"warnings,omitempty"`
+	Created  time.Time      `json:"created_at"`
+	Started  *time.Time     `json:"started_at,omitempty"`
+	Finished *time.Time     `json:"finished_at,omitempty"`
+	History  []jobDTO       `json:"previous_attempts,omitempty"`
+	Jobs     []jobDTO       `json:"jobs,omitempty"`
+	Reports  []jobReportDTO `json:"reports,omitempty"`
+}
+
+type jobReportDTO struct {
+	Run           int64            `json:"run"`
+	Pipeline      string           `json:"pipeline"`
+	JobID         int64            `json:"job_id"`
+	Job           string           `json:"job"`
+	HasTests      bool             `json:"has_tests,omitempty"`
+	Tests         int              `json:"tests"`
+	Passed        int              `json:"passed"`
+	Failed        int              `json:"failed"`
+	Skipped       int              `json:"skipped"`
+	Coverage      *float64         `json:"coverage,omitempty"`
+	CoverageDelta *float64         `json:"coverage_delta,omitempty"`
+	Covered       int64            `json:"covered,omitempty"`
+	Lines         int64            `json:"lines,omitempty"`
+	BaseCovered   int64            `json:"base_covered,omitempty"`
+	BaseLines     int64            `json:"base_lines,omitempty"`
+	Failures      []ci.TestFailure `json:"failures,omitempty"`
+	Problems      []string         `json:"problems,omitempty"`
+	Summary       string           `json:"summary"`
+}
+
+func toJobReports(in []*forge.JobReport) []jobReportDTO {
+	out := make([]jobReportDTO, 0, len(in))
+	for _, r := range in {
+		dto := jobReportDTO{
+			JobID:       r.JobID,
+			Job:         r.Job,
+			HasTests:    r.HasTests,
+			Tests:       r.Tests,
+			Passed:      r.Passed(),
+			Failed:      r.Failed,
+			Skipped:     r.Skipped,
+			Covered:     r.Covered,
+			Lines:       r.Lines,
+			BaseCovered: r.BaseCovered,
+			BaseLines:   r.BaseLines,
+			Failures:    r.Failures,
+			Problems:    r.Problems,
+			Summary:     r.Summary(),
+		}
+		if r.Run != nil {
+			dto.Run = r.Run.Number
+			dto.Pipeline = r.Run.Pipeline
+		}
+		if cov, ok := r.Coverage(); ok {
+			dto.Coverage = &cov
+		}
+		if delta, ok := r.CoverageChange(); ok {
+			dto.CoverageDelta = &delta
+		}
+		out = append(out, dto)
+	}
+	return out
 }
 
 type jobDTO struct {
@@ -274,6 +331,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/pulls", "issues:read", s.listIssues(true))
 	h("POST "+R+"/pulls", "issues:write", s.createPR)
 	h("GET "+R+"/pulls/{n}", "issues:read", s.getPR)
+	h("GET "+R+"/pulls/{n}/reports", "issues:read", s.listPRReports)
 	h("PATCH "+R+"/pulls/{n}", "issues:write", s.patchIssue)
 	h("GET "+R+"/pulls/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
@@ -296,6 +354,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
+	h("GET "+R+"/runs/{n}/reports", "ci:read", s.listRunReports)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
 
 	h("GET "+R+"/mirrors", "admin", s.listMirrors)
@@ -1197,8 +1256,22 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	writeJSON(w, 200, map[string]any{
 		"pull": toIssue(i), "mergeable": st.Mergeable, "conflicts": st.Conflicts, "commits": len(st.Commits), "files": files,
 		"approvals": st.Approvals, "changes_requested": st.Changes, "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
+		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
 	})
+	return nil
+}
+
+func (s *Server) listPRReports(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	reps, err := s.F.PRReports(r.Context(), u, rp, i)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, toJobReports(reps))
 	return nil
 }
 
@@ -1461,7 +1534,23 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 		x.Waiting = waiting[j.ID]
 		d.Jobs = append(d.Jobs, x)
 	}
+	if reps, err := s.F.RunReports(r.Context(), u, rp, run); err == nil && len(reps) > 0 {
+		d.Reports = toJobReports(reps)
+	}
 	writeJSON(w, 200, d)
+	return nil
+}
+
+func (s *Server) listRunReports(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, run, err := s.run(r, u)
+	if err != nil {
+		return err
+	}
+	reps, err := s.F.RunReports(r.Context(), u, rp, run)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, toJobReports(reps))
 	return nil
 }
 

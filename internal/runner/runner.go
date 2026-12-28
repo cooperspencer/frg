@@ -819,6 +819,20 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		}
 	}
 
+	if p.Spec.Reports != nil && ctx.Err() == nil {
+		out.Printf("\n%s%s▸ reports%s\n", cBold, cCyan, cReset)
+		if !fixed {
+			ex.Fix(ctx)
+			fixed = true
+		}
+		if err := r.collectReports(ctx, p, ws, out); err != nil && ctx.Err() == nil {
+			out.Printf("%s%s✗ reports upload failed: %v%s\n", cBold, cRed, err, cReset)
+			if status == "success" {
+				status, exit = "failure", 1
+			}
+		}
+	}
+
 	if len(p.Spec.Artifacts) > 0 && ctx.Err() == nil {
 		out.Printf("\n%s%s▸ artifacts%s\n", cBold, cCyan, cReset)
 		if !fixed {

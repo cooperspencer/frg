@@ -388,6 +388,26 @@ func (s *issueState) mergeBox(w int) string {
 	for _, r := range p.Checks {
 		b.WriteString(fmt.Sprintf("\n%s %s #%d %s", st.StatusIcon(r.Status), r.Pipeline, r.Number, st.Faint.Render(r.Status)))
 	}
+	for _, rep := range p.Reports {
+		icon := st.StatusOK.Render("✓")
+		if rep.Failed > 0 {
+			icon = st.StatusFail.Render("✗")
+		}
+		b.WriteString(fmt.Sprintf("\n%s %s (%s): %s", icon, SanitizeLine(rep.Run.Pipeline), SanitizeLine(rep.Job), SanitizeLine(rep.Summary())))
+		for _, f := range rep.Failures {
+			line := "✗ " + f.Title()
+			if f.Message != "" {
+				line += ": " + f.Message
+			}
+			b.WriteString("\n    " + st.StatusFail.Render(SanitizeLine(line)))
+		}
+		if more := rep.Failed - len(rep.Failures); more > 0 {
+			b.WriteString("\n    " + st.Faint.Render(fmt.Sprintf("… and %d more failed test(s)", more)))
+		}
+		for _, prob := range rep.Problems {
+			b.WriteString("\n    " + st.Faint.Render("note: "+SanitizeLine(prob)))
+		}
+	}
 	if len(p.Approvals) > 0 {
 		b.WriteString("\n" + st.StatusOK.Render("✓ approved by "+strings.Join(p.Approvals, ", ")))
 	}

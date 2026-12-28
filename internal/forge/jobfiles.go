@@ -259,8 +259,12 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(err).Msg("deleting old logs and artifacts")
 		}
-		if logs+artifacts > 0 {
-			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Msg("deleted old logs and artifacts")
+		reports, rerr := f.ExpireJobReports(ctx)
+		if rerr != nil && ctx.Err() == nil {
+			f.Log.Warn().Err(rerr).Msg("deleting old test reports")
+		}
+		if logs+artifacts+reports > 0 {
+			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("reports", reports).Msg("deleted old logs, artifacts and reports")
 		}
 		select {
 		case <-ctx.Done():

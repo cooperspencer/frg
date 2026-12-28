@@ -781,4 +781,21 @@ CREATE TABLE cache_scopes (
 	scope   TEXT NOT NULL
 );
 `,
+
+	// 34: bounded test and coverage report summaries per job, parsed on the runner.
+	`
+CREATE TABLE job_reports (
+	job_id     INTEGER PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+	attempt    INTEGER NOT NULL DEFAULT 1,
+	has_tests  INTEGER NOT NULL DEFAULT 0,
+	tests      INTEGER NOT NULL DEFAULT 0,
+	failed     INTEGER NOT NULL DEFAULT 0,
+	skipped    INTEGER NOT NULL DEFAULT 0,
+	covered    INTEGER NOT NULL DEFAULT 0,
+	lines      INTEGER NOT NULL DEFAULT 0,
+	details    TEXT    NOT NULL DEFAULT '{}',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX pipeline_runs_base_cov ON pipeline_runs(repo_id,ref,pr_number,file,id) WHERE trigger='push' AND status='success';
+`,
 }

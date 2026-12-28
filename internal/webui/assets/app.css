@@ -211,6 +211,10 @@ legend{font-size:14px;font-weight:600;padding:0 6px}
 .side>h2:first-child{margin-top:0}
 .facts{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:7px;font-size:14px}
 h2+.facts{margin-top:0}
+.reports{margin-bottom:16px}
+.log>.reports{margin-bottom:0;border-bottom:1px solid var(--border)}
+.report-item+.report-item{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.report-fails{list-style:none;margin:6px 0 0;padding:0;display:grid;gap:4px;font-size:13.5px;overflow-wrap:anywhere}
 .clone{display:flex;gap:6px;margin-bottom:8px}
 .clone code{flex:1;min-width:0;overflow-x:auto;white-space:nowrap;scrollbar-width:none;background:var(--bar);border:1px solid var(--border);border-radius:var(--r);padding:0 10px;line-height:28px}
 

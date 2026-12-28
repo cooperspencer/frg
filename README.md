@@ -367,7 +367,10 @@ jobs:
       go: ["1.22", "1.23"]       # cartesian product of all keys
     steps:
       - name: unit tests
-        run: go test ./...
+        run: go test -coverprofile=cover.out ./...
+    reports:                     # parsed on the runner even when steps fail
+      junit: reports/*.xml       # JUnit XML test results
+      go-coverage: cover.out     # or cobertura: coverage.xml
 
   build:
     image: golang:1.23
@@ -409,7 +412,7 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
 `FRG_JOB`, `FRG_JOB_ID`, `FRG_ATTEMPT`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
-values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `packages`, `cache` and `run`.
+values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `reports`, `packages`, `cache` and `run`.
 
 #### Runner-local dependency cache
 
@@ -491,6 +494,17 @@ it failed) with `ssh host ci retry owner/repo 42 <job>` (or `ci rerun --job <id>
 the **Retry job** button, `r` in the TUI, or `POST .../runs/42/jobs/<id>/retry`.
 Other completed jobs keep their results. Each job is bounded to 32 attempts per
 run; start a fresh run after that.
+
+#### Test and coverage reports
+
+Declare `reports` on a job with `junit` (JUnit XML), `cobertura`
+(Cobertura XML) or `go-coverage` (`go test -coverprofile`) using relative workspace glob patterns.
+The runner parses matching files after the job's steps finish—including when tests fail—and uploads
+a bounded JSON summary (counts, coverage, and up to 50 failing test names with truncated details) to
+the server. Pull requests display the test summary, failing tests, and coverage percentage with
+change against the target branch's latest successful push run across the REST API, SSH CLI, TUI and
+web UI. Report summaries follow artifact retention (keeping the latest push baseline per branch and
+reports for open pull requests) and are included in database backups.
 
 #### How long logs and artifacts are kept
 
