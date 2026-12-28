@@ -28,8 +28,13 @@ var ErrNotFound = errors.New("not found")
 // the changes of a transaction in progress: inside one, use the transaction.
 // To write something that depends on a read, do both in a transaction of db.
 type Store struct {
-	db   *writer
-	read *sql.DB // can't write
+	db          *writer
+	read        *sql.DB // can't write
+	legacyUsers bool    // true only when tests open a schema before migration 39
+
+	// OnNotify is an optional hook called after RecordChangeEvent commits a new
+	// event (used by optional outbound email notifications). Nil when unused.
+	OnNotify func(ev Event, recipients []EmailRecipient)
 }
 
 // pragmas are for every connection to the database.
@@ -87,6 +92,7 @@ func (s *Store) migrate(path string) (err error) {
 		return fmt.Errorf("%s has schema version %d, but this version of frg only knows %d: it was used by a newer frg. Start that one again, or restore a copy from before the upgrade", path, cur, len(migrations))
 	}
 	if cur == len(migrations) {
+		s.legacyUsers = len(migrations) < 39
 		return nil
 	}
 	if cur > 0 {
@@ -138,6 +144,7 @@ func (s *Store) migrate(path string) (err error) {
 	if rows.Next() {
 		return fmt.Errorf("foreign key check failed after migration")
 	}
+	s.legacyUsers = len(migrations) < 39
 	return rows.Err()
 }
 
@@ -206,24 +213,35 @@ func b2i(b bool) int {
 // ------------------------------------------------------------------ users
 
 type User struct {
-	ID        int64
-	Name      string
-	FullName  string
-	Email     string
-	IsAdmin   bool
-	IsOrg     bool
-	CreatedAt time.Time
+	ID                 int64
+	Name               string
+	FullName           string
+	Email              string
+	EmailNotifications bool
+	IsAdmin            bool
+	IsOrg              bool
+	CreatedAt          time.Time
 	// Grant limits what this user may do when they authenticated with an
 	// access token; nil (SSH, the TUI) means the user's own permissions.
 	Grant *Grant
 }
 
-const userCols = `id, name, full_name, email, is_admin, is_org, created_at`
+const (
+	userCols       = `id, name, full_name, email, email_notifications, is_admin, is_org, created_at`
+	userColsLegacy = `id, name, full_name, email, 0, is_admin, is_org, created_at`
+)
+
+func (s *Store) userSelectCols() string {
+	if s.legacyUsers {
+		return userColsLegacy
+	}
+	return userCols
+}
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
 	var ts int64
-	if err := sc.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.IsAdmin, &u.IsOrg, &ts); err != nil {
+	if err := sc.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &ts); err != nil {
 		return nil, notFound(err)
 	}
 	u.CreatedAt = time.Unix(ts, 0)
@@ -311,15 +329,15 @@ func (s *Store) RegisterUser(ctx context.Context, name string, keys []SSHKey, al
 }
 
 func (s *Store) UserByID(ctx context.Context, id int64) (*User, error) {
-	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=?`, id))
+	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+s.userSelectCols()+` FROM users WHERE id=?`, id))
 }
 
 func (s *Store) UserByName(ctx context.Context, name string) (*User, error) {
-	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE name=?`, name))
+	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+s.userSelectCols()+` FROM users WHERE name=?`, name))
 }
 
 func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT `+userCols+` FROM users ORDER BY is_org, name`)
+	rows, err := s.read.QueryContext(ctx, `SELECT `+s.userSelectCols()+` FROM users ORDER BY is_org, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -337,6 +355,11 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 
 func (s *Store) SetProfile(ctx context.Context, userID int64, fullName, email string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE users SET full_name=?, email=? WHERE id=?`, fullName, email, userID)
+	return err
+}
+
+func (s *Store) SetEmailNotifications(ctx context.Context, userID int64, on bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE users SET email_notifications=? WHERE id=?`, b2i(on), userID)
 	return err
 }
 
@@ -495,7 +518,7 @@ type OrgMembership struct {
 
 // UserOrgs lists the organizations userID belongs to.
 func (s *Store) UserOrgs(ctx context.Context, userID int64) ([]OrgMembership, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.created_at, m.role
 		FROM org_members m JOIN users u ON u.id=m.org_id WHERE m.user_id=? ORDER BY u.name`, userID)
 	if err != nil {
 		return nil, err
@@ -506,7 +529,7 @@ func (s *Store) UserOrgs(ctx context.Context, userID int64) ([]OrgMembership, er
 		var u User
 		var ts int64
 		var m OrgMembership
-		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.IsAdmin, &u.IsOrg, &ts, &m.Role); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &ts, &m.Role); err != nil {
 			return nil, err
 		}
 		u.CreatedAt = time.Unix(ts, 0)
@@ -517,7 +540,7 @@ func (s *Store) UserOrgs(ctx context.Context, userID int64) ([]OrgMembership, er
 }
 
 func (s *Store) OrgMembers(ctx context.Context, orgID int64) ([]OrgMember, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, m.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.created_at, m.role
 		FROM org_members m JOIN users u ON u.id=m.user_id WHERE m.org_id=? ORDER BY u.name`, orgID)
 	if err != nil {
 		return nil, err
@@ -528,7 +551,7 @@ func (s *Store) OrgMembers(ctx context.Context, orgID int64) ([]OrgMember, error
 		var u User
 		var ts int64
 		var m OrgMember
-		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.IsAdmin, &u.IsOrg, &ts, &m.Role); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &ts, &m.Role); err != nil {
 			return nil, err
 		}
 		u.CreatedAt = time.Unix(ts, 0)
@@ -681,12 +704,12 @@ func (s *Store) UserByFingerprint(ctx context.Context, fp string) (*User, error)
 func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, *SSHKey, error) {
 	var u User
 	var k SSHKey
-	var adm, org int
+	var emailNotif, adm, org int
 	var uts, kts int64
-	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at,
+	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.created_at,
 		k.id, k.user_id, k.title, k.fingerprint, k.public_key, k.access, k.created_at
 		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp).
-		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &adm, &org, &uts,
+		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &emailNotif, &adm, &org, &uts,
 			&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &kts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
@@ -694,7 +717,7 @@ func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, 
 	if err != nil {
 		return nil, nil, err
 	}
-	u.IsAdmin, u.IsOrg, u.CreatedAt = adm != 0, org != 0, time.Unix(uts, 0)
+	u.EmailNotifications, u.IsAdmin, u.IsOrg, u.CreatedAt = emailNotif != 0, adm != 0, org != 0, time.Unix(uts, 0)
 	k.CreatedAt = time.Unix(kts, 0)
 	return &u, &k, nil
 }

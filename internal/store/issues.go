@@ -347,6 +347,13 @@ type Event struct {
 	Read      bool
 }
 
+// EmailRecipient is a user opted into email notifications for an event.
+type EmailRecipient struct {
+	UserID int64
+	Name   string
+	Email  string
+}
+
 // RecordEvent stores an activity entry and fans out notifications to watchers
 // (excluding the actor).
 func (s *Store) RecordEvent(ctx context.Context, repoID, actorID int64, kind, summary string) error {
@@ -378,7 +385,48 @@ func (s *Store) RecordChangeEvent(ctx context.Context, changeID, repoID, actorID
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if s.OnNotify != nil {
+		if ev, rcpts, err := s.notificationEmailData(ctx, id); err == nil && len(rcpts) > 0 {
+			s.OnNotify(ev, rcpts)
+		}
+	}
+	return nil
+}
+
+// notificationEmailData loads the opted-in email recipients and event metadata
+// for one newly created event. Only invoked when OnNotify is configured.
+func (s *Store) notificationEmailData(ctx context.Context, eventID int64) (Event, []EmailRecipient, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.email
+		FROM notifications n
+		JOIN users u ON u.id=n.user_id
+		WHERE n.event_id=? AND u.is_org=0 AND u.email_notifications=1 AND trim(u.email)<>''`, eventID)
+	if err != nil {
+		return Event{}, nil, err
+	}
+	defer rows.Close()
+	var rcpts []EmailRecipient
+	for rows.Next() {
+		var r EmailRecipient
+		if err := rows.Scan(&r.UserID, &r.Name, &r.Email); err != nil {
+			return Event{}, nil, err
+		}
+		rcpts = append(rcpts, r)
+	}
+	if err := rows.Err(); err != nil || len(rcpts) == 0 {
+		return Event{}, nil, err
+	}
+	var ev Event
+	var ts int64
+	err = s.read.QueryRowContext(ctx, eventSelect+` WHERE e.id=?`, eventID).
+		Scan(&ev.ID, &ev.RepoID, &ev.Repo, &ev.Actor, &ev.Kind, &ev.Summary, &ts)
+	if err != nil {
+		return Event{}, nil, notFound(err)
+	}
+	ev.CreatedAt = time.Unix(ts, 0)
+	return ev, rcpts, nil
 }
 
 // orNull is NULL for the ID 0.

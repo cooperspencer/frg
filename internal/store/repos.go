@@ -229,7 +229,7 @@ func (s *Store) RemoveCollaborator(ctx context.Context, repoID, userID int64) er
 }
 
 func (s *Store) Collaborators(ctx context.Context, repoID int64) ([]Collaborator, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at, c.role
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.created_at, c.role
 		FROM collaborators c JOIN users u ON u.id=c.user_id WHERE c.repo_id=? ORDER BY u.name`, repoID)
 	if err != nil {
 		return nil, err
@@ -240,7 +240,7 @@ func (s *Store) Collaborators(ctx context.Context, repoID int64) ([]Collaborator
 		var u User
 		var ts int64
 		var c Collaborator
-		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.IsAdmin, &u.IsOrg, &ts, &c.Role); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &ts, &c.Role); err != nil {
 			return nil, err
 		}
 		u.CreatedAt = time.Unix(ts, 0)

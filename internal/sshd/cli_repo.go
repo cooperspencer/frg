@@ -29,6 +29,7 @@ type repoCmds struct {
 	Tag      repoTagCmd      `cmd:"" help:"Create a tag (annotated with -m)."`
 	Revert   repoRevertCmd   `cmd:"" help:"Undo a commit with a new commit."`
 	Pick     repoPickCmd     `cmd:"" help:"Cherry-pick a commit onto a branch."`
+	LFS      repoLFSCmds     `cmd:"" name:"lfs" help:"Git LFS file locks."`
 }
 
 type repoListCmd struct{}
@@ -524,4 +525,86 @@ func atoi64(s, what string) (int64, error) {
 		return 0, fmt.Errorf("invalid %s %q", what, s)
 	}
 	return n, nil
+}
+
+// ------------------------------------------------------------------ LFS locks
+
+type repoLFSCmds struct {
+	Locks  repoLFSLocksCmd  `cmd:"" help:"List active Git LFS file locks."`
+	Lock   repoLFSLockCmd   `cmd:"" help:"Lock a file with Git LFS."`
+	Unlock repoLFSUnlockCmd `cmd:"" help:"Release a Git LFS file lock."`
+}
+
+type repoLFSLocksCmd struct {
+	Path  string `help:"Filter by exact file path."`
+	Limit int    `default:"100" help:"Maximum number of locks to return (1..100)."`
+	Repo  string `arg:"" help:"owner/name"`
+}
+
+func (x *repoLFSLocksCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	locks, _, err := c.F.ListLFSLocks(c.Ctx, c.User, r, x.Path, "", "", x.Limit)
+	if err != nil {
+		return err
+	}
+	if len(locks) == 0 {
+		fmt.Fprintln(c.Out, "no active LFS locks")
+		return nil
+	}
+	w := c.table()
+	fmt.Fprintln(w, "ID\tPATH\tOWNER\tLOCKED AT")
+	for _, l := range locks {
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", l.ID, l.Path, l.Owner, ts(l.LockedAt))
+	}
+	return w.Flush()
+}
+
+type repoLFSLockCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Path string `arg:"" help:"Repository-relative path to lock."`
+}
+
+func (x *repoLFSLockCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	lock, err := c.F.CreateLFSLock(c.Ctx, c.User, r, x.Path, "")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "locked %s (#%d)\n", lock.Path, lock.ID)
+	return nil
+}
+
+type repoLFSUnlockCmd struct {
+	Force bool   `short:"f" help:"Force unlock another user's lock (repo admin only)."`
+	Repo  string `arg:"" help:"owner/name"`
+	ID    string `arg:"" name:"id" help:"Lock id (see repo lfs locks)."`
+}
+
+func (x *repoLFSUnlockCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "lock id")
+	if err != nil {
+		return err
+	}
+	lock, err := c.F.DeleteLFSLock(c.Ctx, c.User, r, id, x.Force)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "unlocked %s (#%d)\n", lock.Path, lock.ID)
+	return nil
 }

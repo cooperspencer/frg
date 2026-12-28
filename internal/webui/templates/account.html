@@ -7,6 +7,8 @@
   <label>Full name<input name="full_name" value="{{.Me.FullName}}" autocomplete="name"></label>
   <label>Email<input name="email" value="{{.Me.Email}}" autocomplete="email"></label>
   <p class="meta">Commits by this address are shown as yours, so use the one from <code>git config user.email</code>. Merges and other commits made here get it too.</p>
+  <label class="check"><input type="checkbox" name="email_notifications" value="1"{{if .Me.EmailNotifications}} checked{{end}}> Email notifications for watched repositories</label>
+  {{if not .SMTPEnabled}}<p class="meta">Email delivery is currently disabled on this server; this setting applies once an administrator enables SMTP.</p>{{end}}
   <div class="acts"><button class="btn primary">Save</button></div></form>
 <form method="post" class="form card pad"><h2>Theme</h2><input type="hidden" name="do" value="theme">
   <label>For your account<select name="theme"><option value="">Server default ({{.Default}})</option>{{range .Themes}}<option{{if eq . $.Current}} selected{{end}}>{{.}}</option>{{end}}</select></label>

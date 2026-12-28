@@ -10,6 +10,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,6 +145,23 @@ type Config struct {
 		TokenFile string `yaml:"token_file"`
 		Token     string `yaml:"-"`
 	} `yaml:"metrics"`
+
+	SMTP struct {
+		// Enabled sends email notifications to users who opt in (default false).
+		// When disabled, no background workers or connections are started.
+		Enabled bool `yaml:"enabled"`
+		// Host is the SMTP server hostname or IP address.
+		Host string `yaml:"host"`
+		// Port is the SMTP server port (default 587).
+		Port int `yaml:"port"`
+		// Username and Password are optional SMTP PLAIN authentication credentials.
+		Username string `yaml:"username"`
+		Password string `yaml:"password"`
+		// From is the sender email address (e.g. "frg@example.com" or "frg <frg@example.com>").
+		From string `yaml:"from"`
+		// TLS mode: "starttls" (default), "tls" (implicit TLS), or "none".
+		TLS string `yaml:"tls"`
+	} `yaml:"smtp"`
 }
 
 // ByInstallation is the value of settings that aren't given and whose default
@@ -174,6 +192,8 @@ func Default() *Config {
 	c.CI.MaxArtifactMB = 256
 	c.CI.MaxLogMB = 16
 	c.LFS.MaxObjectMB = 5120
+	c.SMTP.Port = 587
+	c.SMTP.TLS = "starttls"
 	for _, v := range c.ByInstallation() {
 		*v = ByInstallation
 	}
@@ -215,6 +235,11 @@ func Load(path string) (*Config, error) {
 	env("FRG_INITIAL_ADMIN_NAME", &c.InitialAdminName)
 	env("FRG_METRICS_TOKEN_FILE", &c.Metrics.TokenFile)
 	env("FRG_METRICS_TOKEN", &c.Metrics.Token)
+	env("FRG_SMTP_HOST", &c.SMTP.Host)
+	env("FRG_SMTP_USERNAME", &c.SMTP.Username)
+	env("FRG_SMTP_PASSWORD", &c.SMTP.Password)
+	env("FRG_SMTP_FROM", &c.SMTP.From)
+	env("FRG_SMTP_TLS", &c.SMTP.TLS)
 	var bad []string
 	envBool := func(k string, dst *bool) {
 		if v := os.Getenv(k); v != "" {
@@ -290,6 +315,8 @@ func Load(path string) (*Config, error) {
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
 	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
+	envBool("FRG_SMTP_ENABLED", &c.SMTP.Enabled)
+	envInt("FRG_SMTP_PORT", &c.SMTP.Port)
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("environment: %s", strings.Join(bad, "; "))
 	}
@@ -317,6 +344,9 @@ func Load(path string) (*Config, error) {
 	if err := c.loadMetricsToken(); err != nil {
 		return nil, err
 	}
+	if err := c.validateSMTP(); err != nil {
+		return nil, err
+	}
 	if err := (logging.Options{Format: c.Log.Format, Level: c.Log.Level}).Validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
@@ -340,6 +370,42 @@ func (c *Config) loadMetricsToken() error {
 	}
 	if c.Metrics.Token != "" && len(c.Metrics.Token) < 16 {
 		return errors.New("config: the metrics token needs at least 16 characters")
+	}
+	return nil
+}
+
+func (c *Config) validateSMTP() error {
+	c.SMTP.Host = strings.TrimSpace(c.SMTP.Host)
+	c.SMTP.From = strings.TrimSpace(c.SMTP.From)
+	c.SMTP.TLS = strings.ToLower(strings.TrimSpace(c.SMTP.TLS))
+	if c.SMTP.TLS == "" {
+		c.SMTP.TLS = "starttls"
+	}
+	switch c.SMTP.TLS {
+	case "starttls", "tls", "none":
+	default:
+		return fmt.Errorf("config: smtp.tls must be starttls, tls, or none, got %q", c.SMTP.TLS)
+	}
+	if !c.SMTP.Enabled {
+		return nil
+	}
+	if c.SMTP.Host == "" {
+		return errors.New("config: smtp.host is required when smtp.enabled is true")
+	}
+	if strings.ContainsAny(c.SMTP.Host, " \t\r\n") {
+		return fmt.Errorf("config: invalid smtp.host %q", c.SMTP.Host)
+	}
+	if c.SMTP.Port < 1 || c.SMTP.Port > 65535 {
+		return fmt.Errorf("config: smtp.port must be 1..65535, got %d", c.SMTP.Port)
+	}
+	if c.SMTP.From == "" {
+		return errors.New("config: smtp.from is required when smtp.enabled is true")
+	}
+	if strings.ContainsAny(c.SMTP.From, "\r\n\x00") {
+		return errors.New("config: invalid smtp.from")
+	}
+	if _, err := mail.ParseAddress(c.SMTP.From); err != nil {
+		return fmt.Errorf("config: invalid smtp.from %q: %w", c.SMTP.From, err)
 	}
 	return nil
 }
@@ -449,6 +515,15 @@ metrics:
   # Create with: openssl rand -hex 32 > /etc/frg/metrics.token && chmod 600 /etc/frg/metrics.token
   # FRG_METRICS_TOKEN overrides with the token itself.
   # token_file: /etc/frg/metrics.token
+smtp:
+  # Optional outbound email notifications for users who enable them in account settings.
+  enabled: false
+  # host: smtp.example.com
+  port: 587
+  # username: ""
+  # password: ""
+  # from: "frg <noreply@example.com>"
+  tls: starttls          # starttls | tls | none
 `
 
 // RegistryHost is the host[:port] of the container registry (the HTTP public

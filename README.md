@@ -22,7 +22,7 @@ and secrets — without a browser.
 - **Git-native** — plain bare repositories on disk, standard git over SSH and smart HTTP. No proprietary format.
 - **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman runners, streaming logs, artifacts, secrets.
 - **Package registry** — container images (`docker push`), generic files, and signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), with repository permissions.
-- **Git LFS** — per repository, over HTTP and SSH, fetched automatically in CI.
+- **Git LFS** — per repository, over HTTP and SSH, including file locking (`git lfs lock`), fetched automatically in CI.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
@@ -1154,8 +1154,44 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
   the `shell` executor install git-lfs on the host).
 - **TUI.** The code view shows the real content of an LFS file, marked with "◆ Git LFS", instead
   of the pointer file.
-- Limits: objects up to `lfs.max_object_mb` (default 5120). File locking (`git lfs lock`) is not
-  supported yet.
+- **File locking.** `git lfs lock`, `git lfs locks`, `git lfs unlock`, and lock verification
+  (`POST …/info/lfs/locks`, `GET …/info/lfs/locks`, `POST …/info/lfs/locks/verify`,
+  `POST …/info/lfs/locks/{id}/unlock`) work over both HTTPS and SSH (`git-lfs-authenticate`).
+  Writers can lock files when LFS is enabled and unlock their own locks; repository admins can
+  force-unlock locks held by others (`git lfs unlock --force`, `ssh host repo lfs unlock --force`,
+  the REST API `/api/v1/repos/{owner}/{repo}/lfs/locks`, TUI Settings, or Web UI repo Settings).
+- Limits: objects up to `lfs.max_object_mb` (default 5120).
+
+## Email notifications
+
+Optional and **disabled by default** (`smtp.enabled: false`). When disabled, frg starts no SMTP
+workers and uses no extra resources.
+
+To enable outbound email notifications for watched repositories, configure `smtp:` in `frg.yaml`
+(or the `FRG_SMTP_*` environment variables):
+
+```yaml
+smtp:
+  enabled: true
+  host: smtp.example.com
+  port: 587
+  username: frg
+  password: secret
+  from: "frg <noreply@example.com>"
+  tls: starttls   # starttls (default) | tls (implicit TLS, e.g. port 465) | none (local relay)
+```
+
+Users opt in per account (off by default) once they have an email address configured:
+
+- **Web UI**: *Settings → Profile* → **Email notifications for watched repositories**
+- **TUI**: *Home → Account* → `e` (Edit profile) → **Email notifications**
+- **SSH CLI**: `ssh host user profile --email you@example.com --email-notifications on` or
+  `ssh host notifications email on|off`
+- **REST API**: `PATCH /api/v1/user` with `{"email": "you@example.com", "email_notifications": true}`
+
+Deliveries run through a bounded asynchronous queue (fixed worker pool, per-send timeout, drained
+on shutdown) and include direct links to the repository, issue, pull request, or pipeline run when
+`http.public_url` is set.
 
 ## Architecture
 
@@ -1220,6 +1256,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
+| `FRG_SMTP_ENABLED`, `FRG_SMTP_HOST`, `FRG_SMTP_PORT`, `FRG_SMTP_USERNAME`, `FRG_SMTP_PASSWORD`, `FRG_SMTP_FROM`, `FRG_SMTP_TLS` | `smtp.*` (default `enabled: false`, `port: 587`, `tls: starttls`) — see [Email notifications](#email-notifications) |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
 Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
@@ -1417,7 +1454,7 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-Email notifications, LFS file locking, LFS in mirrors, OIDC/LDAP login.
+LFS in mirrors, OIDC/LDAP login.
 
 ## Development
 

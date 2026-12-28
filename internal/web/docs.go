@@ -18,11 +18,12 @@ Lists that accept ?page= (from 1) and ?limit= (1…1000) return everything
 without them and always set X-Total-Count. All bodies are JSON. Errors are {"error": "..."} with a 4xx/5xx status.
 
 ## Users
-    GET    /api/v1/user                         current user
+    GET    /api/v1/user                         current user (includes email and email_notifications)
+    PATCH  /api/v1/user                         update your profile: {full_name?, email?, email_notifications?, name?} (admin scope)
     GET    /api/v1/user/gpg-keys                list your GPG keys
     POST   /api/v1/user/gpg-keys                {armored_public_key}  add a GPG key (admin scope)
     DELETE /api/v1/user/gpg-keys/{id}           remove a GPG key (admin scope)
-    PATCH  /api/v1/users/{name}                 rename a user or org: {"name": "new"}
+    PATCH  /api/v1/users/{name}                 update a user or org: {name?, full_name?, email?, email_notifications?}
     GET    /api/v1/users/{name}
     GET    /api/v1/users/{name}/gpg-keys        list a user's GPG public keys
     GET    /api/v1/users/{name}/heatmap         contributions of the last year in 15-minute buckets:
@@ -78,6 +79,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RejectDeployment | POST .../runs/{n}/jobs/{id}/reject | ci:write | yes | yes | yes |
 | Deployments | GET .../environments/{env}/deployments | ci:read | yes | yes | yes |
 | RollbackDeployment | POST .../environments/{env}/deployments/{id}/rollback | ci:write | yes | yes | yes |
+| ListLFSLocks | GET .../lfs/locks | code:read | yes | yes | yes |
+| CreateLFSLock | POST .../lfs/locks | code:write | yes | — | — |
+| DeleteLFSLock | DELETE .../lfs/locks/{id} | code:write | yes | yes | yes |
+| UpdateAccount | PATCH /api/v1/user | admin | yes | yes | yes |
 
 ## Code search
     GET    /api/v1/search/code?q=&repo=owner/name&limit=
@@ -212,8 +217,13 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../pulls/{n}/cherry-pick            {branch, pull_request?}  backport a merged PR
 
 ## Git LFS
-    Standard Git LFS batch API at <repo>.git/info/lfs (basic transfer). Enable it per
+    Standard Git LFS batch and file locking APIs at <repo>.git/info/lfs (basic transfer,
+    POST /locks, GET /locks, POST /locks/verify, POST /locks/{id}/unlock). Enable LFS per
     repository ({"lfs": true}); see the README. Authenticate like git over HTTP.
+
+    GET    .../lfs/locks                        list active LFS file locks (?path=&id=&cursor=&limit=)
+    POST   .../lfs/locks                        {path, ref?}  lock a file (409 with existing lock if locked)
+    DELETE .../lfs/locks/{id}                   release a lock (?force=true or {"force": true} for admins)
 
 ## Releases
     GET    .../releases

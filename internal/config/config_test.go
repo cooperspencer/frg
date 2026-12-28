@@ -216,3 +216,61 @@ func TestPackageQuotaAndRetentionConfig(t *testing.T) {
 		t.Error("accepted negative packages.keep_days in yaml")
 	}
 }
+
+func TestSMTPConfig(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SMTP.Enabled || cfg.SMTP.Port != 587 || cfg.SMTP.TLS != "starttls" {
+		t.Fatalf("unexpected defaults: %+v", cfg.SMTP)
+	}
+
+	dir := t.TempDir()
+	load := func(y string) (*Config, error) {
+		p := filepath.Join(dir, "frg.yaml")
+		if err := os.WriteFile(p, []byte(y), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return Load(p)
+	}
+
+	// Enabled without host or from fails
+	if _, err := load("smtp:\n  enabled: true\n"); err == nil || !strings.Contains(err.Error(), "smtp.host") {
+		t.Errorf("missing host: %v", err)
+	}
+	if _, err := load("smtp:\n  enabled: true\n  host: smtp.example.com\n"); err == nil || !strings.Contains(err.Error(), "smtp.from") {
+		t.Errorf("missing from: %v", err)
+	}
+	if _, err := load("smtp:\n  enabled: true\n  host: smtp.example.com\n  from: not-an-email\n"); err == nil || !strings.Contains(err.Error(), "smtp.from") {
+		t.Errorf("invalid from: %v", err)
+	}
+	if _, err := load("smtp:\n  enabled: true\n  host: smtp.example.com\n  from: a@example.com\n  port: 70000\n"); err == nil || !strings.Contains(err.Error(), "smtp.port") {
+		t.Errorf("invalid port: %v", err)
+	}
+	if _, err := load("smtp:\n  tls: bogus\n"); err == nil || !strings.Contains(err.Error(), "smtp.tls") {
+		t.Errorf("invalid tls: %v", err)
+	}
+
+	// Valid YAML + env overrides
+	cfg, err = load("smtp:\n  enabled: true\n  host: mail.example.com\n  port: 465\n  username: u\n  password: p\n  from: \"FRG <noreply@example.com>\"\n  tls: tls\n")
+	if err != nil {
+		t.Fatalf("valid smtp config: %v", err)
+	}
+	if !cfg.SMTP.Enabled || cfg.SMTP.Host != "mail.example.com" || cfg.SMTP.Port != 465 || cfg.SMTP.Username != "u" || cfg.SMTP.Password != "p" || cfg.SMTP.From != "FRG <noreply@example.com>" || cfg.SMTP.TLS != "tls" {
+		t.Fatalf("parsed smtp: %+v", cfg.SMTP)
+	}
+
+	t.Setenv("FRG_SMTP_ENABLED", "true")
+	t.Setenv("FRG_SMTP_HOST", "127.0.0.1")
+	t.Setenv("FRG_SMTP_PORT", "2525")
+	t.Setenv("FRG_SMTP_FROM", "bot@example.com")
+	t.Setenv("FRG_SMTP_TLS", "none")
+	cfg, err = Load("")
+	if err != nil {
+		t.Fatalf("env smtp config: %v", err)
+	}
+	if !cfg.SMTP.Enabled || cfg.SMTP.Host != "127.0.0.1" || cfg.SMTP.Port != 2525 || cfg.SMTP.From != "bot@example.com" || cfg.SMTP.TLS != "none" {
+		t.Fatalf("env smtp: %+v", cfg.SMTP)
+	}
+}

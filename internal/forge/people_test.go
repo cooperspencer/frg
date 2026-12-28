@@ -18,7 +18,7 @@ import (
 // people, access, keys, runners or repositories in the store by themselves.
 // The checks and the audit log are in this package.
 func TestInterfacesUseTheService(t *testing.T) {
-	direct := regexp.MustCompile(`Store\.((Set|Remove)(Collaborator|OrgMember)|Set(Profile|Admin)|(Create|Register|Delete)User|(Create|Delete)Runner|SetRunner(Labels|Enabled)|` +
+	direct := regexp.MustCompile(`Store\.((Set|Remove)(Collaborator|OrgMember)|Set(Profile|Admin|EmailNotifications)|(Create|Register|Delete)User|(Create|Delete)Runner|SetRunner(Labels|Enabled)|` +
 		`AddSSHKey\w*|SetSSHKeyAccess|DeleteSSHKey|ChangeOwnKey|(Add|Delete)GPGKey|(Save|Delete)Protection|(Create|Update|Rename|Delete)Repo)\(`)
 	hidden := regexp.MustCompile(`=\s*[\w.]+\.Store\s*$`) // an alias would get past the check above
 	n := 0

@@ -22,18 +22,23 @@ import (
 // ---------------------------------------------------------------- DTOs
 
 type userDTO struct {
-	Name     string    `json:"name"`
-	FullName string    `json:"full_name"`
-	Email    string    `json:"email,omitempty"`
-	Admin    bool      `json:"admin"`
-	Org      bool      `json:"org"`
-	Created  time.Time `json:"created_at"`
+	Name               string    `json:"name"`
+	FullName           string    `json:"full_name"`
+	Email              string    `json:"email,omitempty"`
+	EmailNotifications *bool     `json:"email_notifications,omitempty"`
+	Admin              bool      `json:"admin"`
+	Org                bool      `json:"org"`
+	Created            time.Time `json:"created_at"`
 }
 
 func toUser(u *store.User, self bool) userDTO {
 	d := userDTO{Name: u.Name, FullName: u.FullName, Admin: u.IsAdmin, Org: u.IsOrg, Created: u.CreatedAt}
 	if self {
 		d.Email = u.Email
+		if !u.IsOrg {
+			v := u.EmailNotifications
+			d.EmailNotifications = &v
+		}
 	}
 	return d
 }
@@ -288,6 +293,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("DELETE /api/v1/user/ssh-keys/{id}", "admin", s.sshKeys)
 
 	h("GET /api/v1/user", "", s.getSelf)
+	h("PATCH /api/v1/user", "admin", s.patchSelf)
 	h("GET /api/v1/user/gpg-keys", "", s.listSelfGPGKeys)
 	h("POST /api/v1/user/gpg-keys", "admin", s.addSelfGPGKey)
 	h("DELETE /api/v1/user/gpg-keys/{id}", "admin", s.deleteSelfGPGKey)
@@ -356,6 +362,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	h("GET "+R+"/releases", "code:read", s.listReleases)
 	h("POST "+R+"/releases", "code:write", s.createRelease)
+
+	h("GET "+R+"/lfs/locks", "code:read", s.listLFSLocksAPI)
+	h("POST "+R+"/lfs/locks", "code:write", s.createLFSLockAPI)
+	h("DELETE "+R+"/lfs/locks/{id}", "code:write", s.deleteLFSLockAPI)
 
 	h("GET "+R+"/runs", "ci:read", s.listRuns)
 	h("POST "+R+"/runs", "ci:write", s.triggerRun)
@@ -444,24 +454,51 @@ func (s *Server) getSelf(w http.ResponseWriter, r *http.Request, u *store.User) 
 	return nil
 }
 
-// patchUser renames a user or organization: {"name": "new-name"}.
+func (s *Server) patchSelf(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if err := needUser(u); err != nil {
+		return err
+	}
+	return s.patchAccount(w, r, u, u)
+}
+
+// patchUser updates a user or organization's profile, email notifications, or name.
 func (s *Server) patchUser(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	o, err := s.secretOwner(r, u)
 	if err != nil {
 		return err
 	}
+	return s.patchAccount(w, r, u, o)
+}
+
+func (s *Server) patchAccount(w http.ResponseWriter, r *http.Request, actor, target *store.User) error {
 	var req struct {
-		Name *string `json:"name"`
+		Name               *string `json:"name"`
+		FullName           *string `json:"full_name"`
+		Email              *string `json:"email"`
+		EmailNotifications *bool   `json:"email_notifications"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if req.Name != nil {
-		if err := s.F.RenameUser(r.Context(), u, o, *req.Name); err != nil {
+	if req.FullName != nil || req.Email != nil || req.EmailNotifications != nil {
+		fullName := target.FullName
+		if req.FullName != nil {
+			fullName = *req.FullName
+		}
+		email := target.Email
+		if req.Email != nil {
+			email = *req.Email
+		}
+		if err := s.F.UpdateAccount(r.Context(), actor, target, fullName, email, req.EmailNotifications); err != nil {
 			return err
 		}
 	}
-	writeJSON(w, 200, toUser(o, o.ID == u.ID))
+	if req.Name != nil {
+		if err := s.F.RenameUser(r.Context(), actor, target, *req.Name); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, 200, toUser(target, target.ID == actor.ID || actor.SiteAdmin()))
 	return nil
 }
 

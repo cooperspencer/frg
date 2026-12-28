@@ -84,6 +84,11 @@ func (s *repoState) settingsTab() *Tab {
 		for _, cb := range cs {
 			rows = append(rows, Row{Cols: []string{st.Accent.Render("collaborator"), cb.User.Name, cb.Role}, Data: settingItem{"collab", cb.User.Name, cb.User.ID}})
 		}
+		locks, _, _ := f.ListLFSLocks(c, s.ctx.User, s.repo, "", "", "", forge.DefaultLFSLockLimit)
+		for _, l := range locks {
+			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("lfs lock"), st.Bold.Render(l.Path), st.Subtle.Render(fmt.Sprintf("#%d · %s · %s", l.ID, l.Owner, ago(l.LockedAt)))},
+				Data: settingItem{kind: "lfs-lock", name: l.Path, id: l.ID}})
+		}
 		envs, _ := f.Environments(c, s.ctx.User, s.repo)
 		for _, env := range envs {
 			summary := strings.Join(env.Refs, ", ")
@@ -293,6 +298,9 @@ func (s *repoState) settingsTab() *Tab {
 						return err
 					case "webhook":
 						return f.RemoveWebhook(c, s.ctx.User, forge.WebhookScope{Repo: r}, it.id)
+					case "lfs-lock":
+						_, err := f.DeleteLFSLock(c, s.ctx.User, r, it.id, true)
+						return err
 					}
 					return f.RemoveCollaborator(c, s.ctx.User, r, it.id)
 				}, "removed", refreshCmd)

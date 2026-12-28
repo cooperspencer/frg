@@ -13,6 +13,10 @@
   <label>Keep artifacts for (days)<input name="keep_artifacts" inputmode="numeric" autocomplete="off" value="{{if .Repo.KeepArtifactDays}}{{.Repo.KeepArtifactDays}}{{end}}" placeholder="{{template "serverdays" .CI.KeepArtifactDays}}"></label></div>
   <p class="meta">Counted from the end of a run. Leave empty to keep them as long as this server does. The artifacts of the latest successful runs stay. {{if .Use.Count}}{{plural .Use.Count "artifact"}}, {{bytes .Use.Bytes}}{{else}}No artifacts{{end}}{{if .Use.Limit}} of at most {{bytes .Use.Limit}}{{end}}.</p>
   <div class="acts"><button class="btn primary">Save</button></div></form>
+{{if or .Repo.LFS .LFSLocks}}<section class="card pad"><h2>Git LFS locks</h2>
+  {{if .LFSLocks}}<ul class="list">{{range .LFSLocks}}<li class="row"><span class="grow"><span class="rn">{{.Path}}</span><span class="meta">#{{.ID}} · locked by {{.Owner}} {{template "time" .LockedAt}}</span></span>
+    {{template "confirm" dict "Key" (printf "lfs%d" .ID) "To" $to "Do" "lfs-unlock" "ID" .ID "Label" "Unlock" "Yes" "Unlock" "Ask" (printf "Release the LFS lock on %s held by %s?" .Path .Owner)}}</li>{{end}}</ul>
+  {{else}}<p class="empty">No active LFS file locks.</p>{{end}}</section>{{end}}
 <form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
   <p class="meta">Clone addresses and image names change with it, and the old ones stop working.</p>
   <label>New name<input name="name" value="{{.Repo.Name}}" required maxlength="64" autocomplete="off"></label>

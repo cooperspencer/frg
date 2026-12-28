@@ -239,8 +239,12 @@ func accountTab(ctx *Ctx) *Tab {
 	t := &Tab{Name: "Account", List: NewList(st, Column{Title: "TYPE", Width: 8}, Column{Title: "NAME", Flex: 1}, Column{Title: "DETAIL", Flex: 2}, Column{Title: "CREATED", Width: 10, Right: true})}
 	t.Header = func() string {
 		u := ctx.User
+		email := orDash(u.Email)
+		if u.EmailNotifications {
+			email += " " + st.StatusOK.Render("(notifications on)")
+		}
 		return fmt.Sprintf(" %s %s  %s %s  %s %s\n", st.Subtle.Render("user"), st.Bold.Render(u.Name),
-			st.Subtle.Render("name"), orDash(u.FullName), st.Subtle.Render("email"), orDash(u.Email))
+			st.Subtle.Render("name"), orDash(u.FullName), st.Subtle.Render("email"), email)
 	}
 	t.Load = func() []Row {
 		var rows []Row
@@ -334,13 +338,17 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(renameForm(ctx, ctx.User, pop)), true
 		case "e":
 			u := ctx.User
-			return push(NewForm(ctx, "Edit profile", []*Field{{Label: "Full name", Value: u.FullName}, {Label: "Email", Value: u.Email, Hint: "used for merge commits and SSH signature verification"}},
-				func(v map[string]string) (tea.Cmd, error) {
-					if err := f.UpdateProfile(c, u, u, v["Full name"], v["Email"]); err != nil {
-						return nil, err
-					}
-					return tea.Sequence(pop, toast("profile updated")), nil
-				})), true
+			return push(NewForm(ctx, "Edit profile", []*Field{
+				{Label: "Full name", Value: u.FullName},
+				{Label: "Email", Value: u.Email, Hint: "used for merge commits, SSH signature verification and email notifications"},
+				{Label: "Email notifications", Checkbox: true, Value: fmt.Sprint(u.EmailNotifications), Placeholder: "Send email for watched repository notifications", Hint: "requires an email address above"},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				on := v["Email notifications"] == "true"
+				if err := f.UpdateAccount(c, u, u, v["Full name"], v["Email"], &on); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("profile updated")), nil
+			})), true
 		case "d":
 			if row == nil {
 				return nil, true

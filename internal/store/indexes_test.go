@@ -160,6 +160,11 @@ func TestNoTableScans(t *testing.T) {
 		"owner pkg bytes":     func() { s.OwnerPackageBytes(ctx, 1) },
 		"owner has blob":      func() { s.OwnerHasBlob(ctx, 1, "sha256:0") },
 		"owner blob refcount": func() { s.OwnerBlobRefCount(ctx, 1, "sha256:0") },
+		"lfs locks list":      func() { s.ListLFSLocks(ctx, 1, "", 0, 0, 50) },
+		"lfs lock by path":    func() { s.LFSLockByPath(ctx, 1, "a.bin") },
+		"lfs lock by id":      func() { s.LFSLockByID(ctx, 1, 1) },
+		"lfs lock delete":     func() { s.DeleteLFSLock(ctx, 1, 1) },
+		"notif email rcpts":   func() { s.notificationEmailData(ctx, 1) },
 	}
 	// a repository to have an event in, or that stops half way
 	if _, err := s.db.Exec(`INSERT INTO users(id,name,created_at) VALUES (1,'u',0); INSERT INTO repos(id,owner_id,name,created_at,updated_at) VALUES (1,1,'r',0,0)`); err != nil {
