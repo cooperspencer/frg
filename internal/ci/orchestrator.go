@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,9 @@ type DeploymentPlan struct {
 type Orchestrator struct {
 	Template          TemplateResolver
 	PrepareDeployment func(ctx context.Context, run *store.Run, job *store.Job, spec JobSpec) (*DeploymentPlan, error)
+	// ExecuteTrigger launches child or cross-project pipeline run(s) for a
+	// trigger job. Called without holding any run lock.
+	ExecuteTrigger func(ctx context.Context, parent *store.Run, job *store.Job, spec JobSpec) ([]*store.Run, error)
 	// Step is set by tests to stop at a point where the server could.
 	Step func(string)
 	// runs serializes the state transitions of a run and the publication of
@@ -76,9 +81,13 @@ type Trigger struct {
 	Hold         bool
 	ActorID      int64
 	ChangedFiles []string
-	Only         string // manual: restrict to a single pipeline name (optional)
+	Only         string // manual/pipeline: restrict to a single pipeline name or file (optional)
 	ChangeID     int64  // the ref change that starts the runs; each starts once
 	Protected    bool   // SHA is on a protected branch or tag: jobs may get protected secrets
+	ParentRunID  int64  // parent pipeline run for child/cross-project runs
+	ParentJobID  int64  // trigger job in parent run
+	Depth        int    // nesting depth (0 = root run)
+	Inputs       map[string]string
 }
 
 // LoadPipelines reads all pipeline definitions at sha.
@@ -110,13 +119,54 @@ func (o *Orchestrator) LoadPipelines(ctx context.Context, g *gitx.Repo, sha stri
 		files = files[:MaxPipelineFiles]
 	}
 	for _, f := range files {
-		loader := pipelineLoader{resolve: o.Template, stack: map[string]bool{}}
-		p, err := loader.load(ctx, g, sha, Include{File: f}, false)
+		p, err := o.LoadPipelineFile(ctx, g, sha, f)
 		if err != nil {
 			errs[f] = err
 			continue
 		}
 		pipes[f] = p
+	}
+	return pipes, errs
+}
+
+// LoadPipelineFile loads and validates a single pipeline file at sha.
+func (o *Orchestrator) LoadPipelineFile(ctx context.Context, g *gitx.Repo, sha, file string) (*Pipeline, error) {
+	loader := pipelineLoader{resolve: o.Template, stack: map[string]bool{}}
+	return loader.load(ctx, g, sha, Include{File: file}, false)
+}
+
+// LintPipelines validates all standard pipeline files at sha and also checks
+// local trigger.include targets that exist in the commit.
+func (o *Orchestrator) LintPipelines(ctx context.Context, g *gitx.Repo, sha string) (map[string]*Pipeline, map[string]error) {
+	pipes, errs := o.LoadPipelines(ctx, g, sha)
+	visited := make(map[string]bool, len(pipes))
+	for f := range pipes {
+		visited[f] = true
+	}
+	var check func(source string, p *Pipeline)
+	check = func(source string, p *Pipeline) {
+		for _, spec := range p.Expand("") {
+			if spec.Trigger == nil || spec.Trigger.Include == "" {
+				continue
+			}
+			target := spec.Trigger.Include
+			if visited[target] {
+				continue
+			}
+			if _, _, err := g.Blob(ctx, sha, target, 1); err != nil {
+				continue
+			}
+			visited[target] = true
+			cp, err := o.LoadPipelineFile(ctx, g, sha, target)
+			if err != nil {
+				errs[target] = fmt.Errorf("triggered by %s: %w", source, err)
+				continue
+			}
+			check(target, cp)
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(pipes)) {
+		check(f, pipes[f])
 	}
 	return pipes, errs
 }
@@ -132,14 +182,43 @@ func pipelineName(file string, p *Pipeline) string {
 	return strings.TrimSuffix(strings.TrimSuffix(base, ".yml"), ".yaml")
 }
 
+func matchPipelineOnly(only, file, name string) bool {
+	if only == "" {
+		return true
+	}
+	return only == file || only == name || only == path.Base(file)
+}
+
+// DispatchFile loads and starts a single pipeline file at t.SHA (used for
+// local child pipelines).
+func (o *Orchestrator) DispatchFile(ctx context.Context, repo *store.Repo, file string, t Trigger) (*store.Run, error) {
+	g := gitx.Open(o.RepoPath(repo))
+	p, err := o.LoadPipelineFile(ctx, g, t.SHA, file)
+	if err != nil {
+		return nil, err
+	}
+	r, err := o.createPipelineRun(ctx, repo, t, file, p)
+	if err != nil {
+		return nil, err
+	}
+	o.Broker.Publish(fmt.Sprintf("runs:%d", repo.ID))
+	return r, nil
+}
+
 // Dispatch creates runs for every pipeline matching t. It returns the runs created.
 func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger) ([]*store.Run, error) {
 	g := gitx.Open(o.RepoPath(repo))
 	pipes, errs := o.LoadPipelines(ctx, g, t.SHA)
 	ev := Event{Kind: t.Kind, Ref: t.Ref, BaseBranch: t.BaseBranch, ChangedFiles: t.ChangedFiles}
 	var runs []*store.Run
+	var inputsJSON string
+	if len(t.Inputs) > 0 {
+		if b, err := json.Marshal(t.Inputs); err == nil {
+			inputsJSON = string(b)
+		}
+	}
 	for file, perr := range errs {
-		if t.Only != "" && t.Only != file && t.Only != pipelineName(file, nil) {
+		if !matchPipelineOnly(t.Only, file, pipelineName(file, nil)) {
 			continue
 		}
 		if _, err := o.started(ctx, repo, t, file); err == nil {
@@ -147,7 +226,8 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		// Surface broken definitions as errored runs so authors notice.
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: pipelineName(file, nil), File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(), ChangeID: t.ChangeID}, t.ActorID, nil)
+			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(),
+			IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON}, t.ActorID, nil)
 		if err != nil {
 			return runs, err
 		}
@@ -160,11 +240,11 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 	}
 	for file, p := range pipes {
 		name := pipelineName(file, p)
-		if t.Only != "" && t.Only != name && t.Only != file {
+		if !matchPipelineOnly(t.Only, file, name) {
 			continue
 		}
-		if t.Kind == "manual" && t.Only != "" {
-			// explicit manual trigger of a named pipeline always runs
+		if (t.Kind == "manual" || t.Kind == "pipeline") && t.Only != "" {
+			// explicit manual or cross-project trigger of a named pipeline always runs
 		} else if !p.Matches(ev) {
 			continue
 		}
@@ -181,63 +261,95 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		} else if !errors.Is(err, store.ErrNotFound) {
 			return runs, err
 		}
-		specs := p.Expand(name)
-		var jobs []store.NewJob
-		gated := false
-		for _, s := range specs {
-			if t.FromFork {
-				s.Secrets, s.Fork = nil, true
-			}
-			b, _ := json.Marshal(s)
-			blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != ""
-			gated = gated || blocked
-			jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels, Environment: s.Environment, EnvironmentURL: s.EnvironmentURL})
-		}
-		status := ""
-		if t.Hold {
-			status = store.StatusApproval
-			// a newer push supersedes runs still waiting for approval
-			if old, _ := o.Store.HeldRuns(ctx, repo.ID, t.PRNumber, name); len(old) > 0 {
-				for _, id := range old {
-					o.Cancel(ctx, id)
-				}
-			}
-		}
-		var group Concurrency
-		if p.Concurrency != nil {
-			group = *p.Concurrency
-		}
-		r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
-			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings, Protected: t.Protected, ChangeID: t.ChangeID}, t.ActorID, jobs)
+		r, err := o.createPipelineRun(ctx, repo, t, file, p)
 		if err != nil {
 			return runs, err
 		}
-		if gated && !t.Hold {
-			if err := o.Advance(ctx, r.ID); err != nil { // wakes runners
-				return runs, err
-			}
-			r, err = o.Store.RunByID(ctx, r.ID)
-			if err != nil {
-				return runs, err
-			}
-		} else if !t.Hold {
-			o.wakeRunners(ctx, r)
-		}
 		runs = append(runs, r)
-		if o.Step != nil {
-			o.Step("run created")
-		}
-		if err := o.supersede(ctx, r); err != nil {
-			return runs, err
-		}
-		if err := o.recordStart(ctx, repo, t, r); err != nil {
-			return runs, err
-		}
 	}
 	if len(runs) > 0 {
 		o.Broker.Publish(fmt.Sprintf("runs:%d", repo.ID))
 	}
 	return runs, nil
+}
+
+func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, t Trigger, file string, p *Pipeline) (*store.Run, error) {
+	name := pipelineName(file, p)
+	var inputsJSON string
+	if len(t.Inputs) > 0 {
+		if b, err := json.Marshal(t.Inputs); err == nil {
+			inputsJSON = string(b)
+		}
+	}
+	specs := p.Expand(name)
+	var jobs []store.NewJob
+	gated := false
+	for _, s := range specs {
+		if t.FromFork {
+			s.Secrets, s.Fork = nil, true
+		}
+		if len(t.Inputs) > 0 && s.Trigger == nil {
+			if s.Env == nil {
+				s.Env = map[string]string{}
+			}
+			for k, v := range t.Inputs {
+				ek := "INPUT_" + strings.ToUpper(k)
+				if ValidEnvName(ek) == nil && strings.IndexByte(v, 0) < 0 {
+					s.Env[ek] = v
+				}
+			}
+		}
+		var triggerJSON string
+		if s.Trigger != nil {
+			tb, _ := json.Marshal(s.Trigger)
+			triggerJSON = string(tb)
+		}
+		b, _ := json.Marshal(s)
+		blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != "" || s.Trigger != nil
+		gated = gated || blocked
+		jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels, Environment: s.Environment, EnvironmentURL: s.EnvironmentURL, TriggerJSON: triggerJSON})
+	}
+	status := ""
+	if t.Hold {
+		status = store.StatusApproval
+		// a newer push supersedes runs still waiting for approval
+		if old, _ := o.Store.HeldRuns(ctx, repo.ID, t.PRNumber, name); len(old) > 0 {
+			for _, id := range old {
+				o.Cancel(ctx, id)
+			}
+		}
+	}
+	var group Concurrency
+	if p.Concurrency != nil {
+		group = *p.Concurrency
+	}
+	r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
+		Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings,
+		Protected: t.Protected, IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON}, t.ActorID, jobs)
+	if err != nil {
+		return nil, err
+	}
+	if gated && !t.Hold {
+		if err := o.Advance(ctx, r.ID); err != nil { // wakes runners & executes triggers
+			return nil, err
+		}
+		r, err = o.Store.RunByID(ctx, r.ID)
+		if err != nil {
+			return nil, err
+		}
+	} else if !t.Hold {
+		o.wakeRunners(ctx, r)
+	}
+	if o.Step != nil {
+		o.Step("run created")
+	}
+	if err := o.supersede(ctx, r); err != nil {
+		return nil, err
+	}
+	if err := o.recordStart(ctx, repo, t, r); err != nil {
+		return nil, err
+	}
+	return r, nil
 }
 
 // started returns the run of file that t's ref change started before.
@@ -275,31 +387,190 @@ func shortRef(ref string) string {
 	return ref
 }
 
+type pendingTrigger struct {
+	run  *store.Run
+	job  *store.Job
+	spec JobSpec
+}
+
+type advanceFollowUp struct {
+	triggers     []pendingTrigger
+	notifyParent int64
+	cancelChilds []int64
+}
+
 // Advance recomputes blocked jobs and the overall run status after a job of
 // the run changed. It is idempotent.
 func (o *Orchestrator) Advance(ctx context.Context, runID int64) error {
-	defer o.runs.lock(runID)()
-	return o.advance(ctx, runID, true)
+	unlock := o.runs.lock(runID)
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
+		return err
+	}
+	o.doFollowUp(ctx, fu)
+	return nil
+}
+
+func (o *Orchestrator) doFollowUp(ctx context.Context, fu advanceFollowUp) {
+	for _, childID := range fu.cancelChilds {
+		if err := o.Cancel(ctx, childID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			o.Log.Error().Err(err).Int64("child_run", childID).Msg("cancelling child run")
+		}
+	}
+	for _, pt := range fu.triggers {
+		o.runTriggerJob(ctx, pt)
+	}
+	if fu.notifyParent > 0 {
+		if err := o.Advance(ctx, fu.notifyParent); err != nil && !errors.Is(err, store.ErrNotFound) {
+			o.Log.Error().Err(err).Int64("parent_run", fu.notifyParent).Msg("advancing parent run")
+		}
+	}
+}
+
+func (o *Orchestrator) runTriggerJob(ctx context.Context, pt pendingTrigger) {
+	j := pt.job
+	cur, err := o.Store.JobByID(ctx, j.ID)
+	if err != nil || cur.Archived || cur.Status != store.StatusRunning {
+		return
+	}
+	if cur.CancelReq {
+		o.Logs.Append(j.ID, []byte("[frg] trigger cancelled before starting downstream pipeline\n"))
+		o.finishTriggerAndAdvance(ctx, cur, store.StatusCancelled)
+		return
+	}
+	if o.ExecuteTrigger == nil {
+		o.Logs.Append(j.ID, []byte("[frg] pipeline triggers are not configured\n"))
+		o.finishTriggerAndAdvance(ctx, cur, store.StatusFailure)
+		return
+	}
+	runs, err := o.ExecuteTrigger(ctx, pt.run, cur, pt.spec)
+	if err != nil {
+		o.Logs.Append(j.ID, []byte("\x1b[31m[frg] "+err.Error()+"\x1b[0m\n"))
+		o.finishTriggerAndAdvance(ctx, cur, store.StatusFailure)
+		return
+	}
+	if len(runs) == 0 {
+		o.Logs.Append(j.ID, []byte("\x1b[31m[frg] trigger matched no pipelines\x1b[0m\n"))
+		o.finishTriggerAndAdvance(ctx, cur, store.StatusFailure)
+		return
+	}
+	if err := o.Store.SetJobChildRun(ctx, cur.ID, runs[0].ID); err != nil {
+		o.Log.Error().Err(err).Int64("job", cur.ID).Msg("linking child run")
+	}
+	if !pt.spec.Trigger.Depend() {
+		o.finishTriggerAndAdvance(ctx, cur, store.StatusSuccess)
+		return
+	}
+	// strategy: depend — child may already be terminal, or parent may have been
+	// cancelled while we were creating it.
+	var cancelChilds []int64
+	unlock := o.runs.lock(cur.RunID)
+	if fresh, err := o.Store.JobByID(ctx, cur.ID); err == nil && fresh.CancelReq && !store.IsTerminal(fresh.Status) {
+		for _, cr := range runs {
+			if !store.IsTerminal(cr.Status) {
+				cancelChilds = append(cancelChilds, cr.ID)
+			}
+		}
+	}
+	fu, err := o.advance(ctx, cur.RunID, true)
+	unlock()
+	if err != nil {
+		o.Log.Error().Err(err).Int64("run", cur.RunID).Msg("advancing parent after trigger")
+		return
+	}
+	fu.cancelChilds = append(fu.cancelChilds, cancelChilds...)
+	o.doFollowUp(ctx, fu)
+}
+
+func (o *Orchestrator) finishTriggerAndAdvance(ctx context.Context, j *store.Job, status string) {
+	unlock := o.runs.lock(j.RunID)
+	ok, err := o.Store.FinishTriggerJob(ctx, j, status)
+	var fu advanceFollowUp
+	if err == nil {
+		fu, err = o.advance(ctx, j.RunID, ok)
+	}
+	unlock()
+	if err != nil {
+		o.Log.Error().Err(err).Int64("run", j.RunID).Int64("job", j.ID).Msg("finishing trigger job")
+		return
+	}
+	o.doFollowUp(ctx, fu)
 }
 
 // advance recomputes blocked jobs and the overall run status. If something
 // changed, it notifies subscribers and wakes runners that may take what is
 // queued now. changed indicates the caller already modified the run or its jobs.
-func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) error {
+// Caller must hold o.runs.lock(runID) and execute the returned followUp after
+// releasing the lock.
+func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) (advanceFollowUp, error) {
+	var fu advanceFollowUp
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
-		return err
+		return fu, err
 	}
 	for pass := 0; ; pass++ { // unblocking/skipping can cascade through arbitrary DAG depths
 		jobs, err := o.Store.Jobs(ctx, runID)
 		if err != nil {
-			return err
+			return fu, err
 		}
 		byKey := map[string][]*store.Job{}
 		for _, j := range jobs {
 			byKey[j.Key] = append(byKey[j.Key], j)
 		}
 		progress := false
+		// Reconcile running strategy: depend trigger jobs whose child run(s)
+		// have reached a terminal state.
+		for _, j := range jobs {
+			if j.TriggerJSON == "" || j.Status != store.StatusRunning || j.ChildRunID == 0 {
+				continue
+			}
+			children, err := o.Store.ChildRunsByParentJob(ctx, j.ID)
+			if err != nil {
+				return fu, err
+			}
+			if len(children) == 0 {
+				next := store.StatusFailure
+				if j.CancelReq {
+					next = store.StatusCancelled
+				}
+				ok, err := o.Store.FinishTriggerJob(ctx, j, next)
+				if err != nil {
+					return fu, err
+				}
+				if ok {
+					o.Logs.Append(j.ID, []byte("[frg] downstream pipeline run no longer exists\n"))
+					progress = true
+				}
+				continue
+			}
+			allDone := true
+			mirrored := store.StatusSuccess
+			for _, cr := range children {
+				if !store.IsTerminal(cr.Status) {
+					allDone = false
+					break
+				}
+				if cr.Status != store.StatusSuccess {
+					mirrored = store.StatusFailure
+				}
+			}
+			if !allDone {
+				continue
+			}
+			ok, err := o.Store.FinishTriggerJob(ctx, j, mirrored)
+			if err != nil {
+				return fu, err
+			}
+			if ok {
+				if len(children) == 1 {
+					o.Logs.Append(j.ID, []byte(fmt.Sprintf("[frg] downstream pipeline #%d finished with status %s\n", children[0].Number, children[0].Status)))
+				} else {
+					o.Logs.Append(j.ID, []byte(fmt.Sprintf("[frg] %d downstream pipelines finished (%s)\n", len(children), mirrored)))
+				}
+				progress = true
+			}
+		}
 		for key, cells := range byKey {
 			if len(cells) < 2 {
 				continue
@@ -310,11 +581,11 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 				}
 				var spec JobSpec
 				if err := json.Unmarshal([]byte(cell.Spec), &spec); err != nil {
-					return err
+					return fu, err
 				}
 				if spec.FailFast && slices.ContainsFunc(cells, func(j *store.Job) bool { return !store.IsTerminal(j.Status) && !j.CancelReq }) {
 					if err := o.Store.StopMatrix(ctx, runID, key); err != nil {
-						return err
+						return fu, err
 					}
 					o.wakeTimer()
 					progress = true
@@ -328,7 +599,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 			}
 			var spec JobSpec
 			if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
-				return err
+				return fu, err
 			}
 			res, ready := dependencyResults(run, j.Needs, byKey)
 			if !ready {
@@ -337,7 +608,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 			next := store.StatusQueued
 			match, err := res.matches(spec.Condition, j.Needs)
 			if err != nil {
-				return err
+				return fu, err
 			}
 			if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
 				next = store.StatusSkipped
@@ -349,11 +620,23 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 				case spec.Delay > 0 && j.DueAt.IsZero():
 					ok, err := o.Store.DelayJob(ctx, j.ID, time.Now().Add(spec.Delay))
 					if err != nil {
-						return err
+						return fu, err
 					}
 					if ok {
 						progress = true
 						o.wakeTimer()
+					}
+					continue
+				case spec.Trigger != nil:
+					ok, err := o.Store.StartTriggerJob(ctx, j)
+					if err != nil {
+						return fu, err
+					}
+					if ok {
+						jCopy := *j
+						jCopy.Status = store.StatusRunning
+						fu.triggers = append(fu.triggers, pendingTrigger{run: run, job: &jCopy, spec: spec})
+						progress = true
 					}
 					continue
 				case spec.Environment != "":
@@ -364,7 +647,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 					}
 					plan, err := o.PrepareDeployment(ctx, run, j, spec)
 					if err != nil {
-						return err
+						return fu, err
 					}
 					if plan.Refuse != "" {
 						o.Logs.Append(j.ID, []byte("[frg] "+plan.Refuse+"\n"))
@@ -375,12 +658,12 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 						if plan.Deployment != nil {
 							plan.Deployment.Status = "waiting"
 							if err := o.Store.RecordWaitingDeployment(ctx, plan.Deployment); err != nil {
-								return err
+								return fu, err
 							}
 						}
 						ok, err := o.Store.DelayEnvJob(ctx, j.ID, time.Now().Add(plan.Wait))
 						if err != nil {
-							return err
+							return fu, err
 						}
 						if ok {
 							changed = true
@@ -394,7 +677,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 					}
 					ok, err := o.Store.StageDeployment(ctx, j, plan.Environment, run.SHA, stageNext, plan.Deployment)
 					if err != nil {
-						return err
+						return fu, err
 					}
 					changed = changed || ok
 					continue
@@ -402,7 +685,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 			}
 			ok, err := o.Store.UnblockJob(ctx, j, next)
 			if err != nil {
-				return err
+				return fu, err
 			}
 			progress = progress || ok
 		}
@@ -413,12 +696,12 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 	}
 	jobs, err := o.Store.Jobs(ctx, runID)
 	if err != nil {
-		return err
+		return fu, err
 	}
 	status := aggregate(jobs)
 	if status != run.Status {
 		if err := o.Store.SetRunStatus(ctx, runID, status, ""); err != nil {
-			return err
+			return fu, err
 		}
 		if store.IsTerminal(status) {
 			o.Store.RecordEvent(ctx, run.RepoID, 0, "pipeline", fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status))
@@ -426,18 +709,21 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 				run.Status = status
 				o.Finished(ctx, run)
 			}
+			if run.ParentRunID > 0 {
+				fu.notifyParent = run.ParentRunID
+			}
 		}
 		changed = true
 	}
 	if !changed {
-		return nil
+		return fu, nil
 	}
 	o.Logs.StatusChanged(jobs)
 	o.Broker.Publish(fmt.Sprintf("run:%d", runID))
 	o.Broker.Publish(fmt.Sprintf("runs:%d", run.RepoID))
 	run.Status = status
 	o.wakeRunners(ctx, run)
-	return nil
+	return fu, nil
 }
 
 // wakeRunners wakes runners that may take queued jobs of run or of runs in its
@@ -531,7 +817,7 @@ func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status str
 }
 
 func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, stale bool) error {
-	defer o.runs.lock(j.RunID)()
+	unlock := o.runs.lock(j.RunID)
 	var spec JobSpec
 	retryReason := ""
 	if (status == store.StatusFailure || status == store.StatusError) && j.Attempt < store.MaxAttempts &&
@@ -544,6 +830,7 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 	}
 	nextID, err := o.Store.FinishAttempt(ctx, j, status, exitCode, stale, retryReason)
 	if err != nil {
+		unlock()
 		return err
 	}
 	if o.JobEnded != nil {
@@ -567,20 +854,33 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 		// log followers explicitly.
 		o.Logs.StatusChanged([]*store.Job{j})
 	}
-	return o.advance(ctx, j.RunID, true)
+	fu, err := o.advance(ctx, j.RunID, true)
+	unlock()
+	if err != nil {
+		return err
+	}
+	o.doFollowUp(ctx, fu)
+	return nil
 }
 
 // Approve releases a run that is waiting for approval.
 func (o *Orchestrator) Approve(ctx context.Context, runID int64) error {
-	defer o.runs.lock(runID)()
+	unlock := o.runs.lock(runID)
 	if err := o.Store.ApproveRun(ctx, runID); err != nil {
+		unlock()
 		return err
 	}
-	return o.advance(ctx, runID, true) // also wakes waiting runners
+	fu, err := o.advance(ctx, runID, true) // also wakes waiting runners
+	unlock()
+	if err != nil {
+		return err
+	}
+	o.doFollowUp(ctx, fu)
+	return nil
 }
 
 func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
-	defer o.runs.lock(runID)()
+	unlock := o.runs.lock(runID)
 	var jobIDs []int64
 	if o.JobEnded != nil {
 		if jobs, err := o.Store.Jobs(ctx, runID); err == nil {
@@ -590,13 +890,26 @@ func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 		}
 	}
 	if err := o.Store.CancelRun(ctx, runID); err != nil {
+		unlock()
+		return err
+	}
+	cancelChilds, err := o.Store.ActiveDependChildRunIDs(ctx, runID)
+	if err != nil {
+		unlock()
 		return err
 	}
 	for _, id := range jobIDs {
 		o.JobEnded(id)
 	}
 	o.wakeTimer()
-	return o.advance(ctx, runID, true)
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
+		return err
+	}
+	fu.cancelChilds = append(fu.cancelChilds, cancelChilds...)
+	o.doFollowUp(ctx, fu)
+	return nil
 }
 
 // RemoveJobFiles deletes a job's log and artifacts from disk.
@@ -640,19 +953,23 @@ func (o *Orchestrator) RetryJobAs(ctx context.Context, runID, jobID, actorID int
 }
 
 func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, jobID, actorID int64, customReason string, rollbackOf int64) (int64, error) {
-	defer o.runs.lock(runID)()
+	unlock := o.runs.lock(runID)
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
+		unlock()
 		return 0, err
 	}
 	if jobID == 0 && !store.IsTerminal(run.Status) {
+		unlock()
 		return 0, fmt.Errorf("run is still in progress")
 	}
 	jobs, err := o.Store.Jobs(ctx, runID)
 	if err != nil {
+		unlock()
 		return 0, err
 	}
 	if len(jobs) == 0 {
+		unlock()
 		return 0, fmt.Errorf("run has no jobs (definition error?)")
 	}
 	var ids []int64
@@ -671,12 +988,15 @@ func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, 
 	reason := store.RetryRerun
 	if jobID != 0 {
 		if target == nil {
+			unlock()
 			return 0, store.ErrNotFound
 		}
 		if !store.IsTerminal(target.Status) {
+			unlock()
 			return 0, fmt.Errorf("job %s is %s: only a finished job can be retried", target.Name, target.Status)
 		}
 		if target.Status == store.StatusSkipped {
+			unlock()
 			return 0, fmt.Errorf("job %s was skipped: retry the job it depends on", target.Name)
 		}
 		reason = store.RetryManual
@@ -708,11 +1028,15 @@ func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, 
 	}
 	newIDs, err := o.Store.RetryJobsAs(ctx, runID, ids, reason, actorID, rollbackOf)
 	if err != nil {
+		unlock()
 		return 0, err
 	}
-	if err := o.advance(ctx, runID, true); err != nil {
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
 		return 0, err
 	}
+	o.doFollowUp(ctx, fu)
 	return newIDs[0], nil
 }
 
@@ -732,15 +1056,29 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 			o.Log.Error().Err(err).Int64("job", j.ID).Msg("reap")
 		}
 	}
+	// Recover any trigger jobs stranded by a server crash before linking their child run.
+	if stranded, err := o.Store.StaleUnlinkedTriggerJobs(ctx, d); err == nil {
+		for _, j := range stranded {
+			if children, err := o.Store.ChildRunsByParentJob(ctx, j.ID); err == nil && len(children) > 0 {
+				_ = o.Store.SetJobChildRun(ctx, j.ID, children[0].ID)
+				continue
+			}
+			o.Logs.Append(j.ID, []byte("\x1b[31m[frg] trigger did not complete before server restart\x1b[0m\n"))
+			o.finishTriggerAndAdvance(ctx, j, store.StatusError)
+		}
+	}
 	// Sweep runs whose jobs were cancelled while blocked etc. Publish nothing
 	// unless a run actually changed.
 	ids, _ := o.Store.ActiveRunIDs(ctx)
 	for _, id := range ids {
 		unlock := o.runs.lock(id)
-		if err := o.advance(ctx, id, false); err != nil && !errors.Is(err, store.ErrNotFound) {
-			o.Log.Error().Err(err).Int64("run", id).Msg("reap")
-		}
+		fu, err := o.advance(ctx, id, false)
 		unlock()
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			o.Log.Error().Err(err).Int64("run", id).Msg("reap")
+			continue
+		}
+		o.doFollowUp(ctx, fu)
 	}
 }
 
@@ -814,45 +1152,62 @@ func (o *Orchestrator) StartManual(ctx context.Context, runID, id int64, actor s
 	if actor == "" || id <= 0 {
 		return nil, store.ErrNotFound
 	}
-	defer o.runs.lock(runID)()
+	unlock := o.runs.lock(runID)
 	j, err := o.Store.JobByID(ctx, id)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
 	if j.RunID != runID || j.Archived {
+		unlock()
 		return nil, store.ErrNotFound
 	}
 	if j.Status == store.StatusApproval {
+		unlock()
 		return nil, fmt.Errorf("job %s is waiting for pull request approval", j.Name)
 	}
 	if j.Status == store.StatusReview {
+		unlock()
 		return nil, fmt.Errorf("job %s is waiting for deployment approval for %s", j.Name, j.Environment)
 	}
 	if j.Status == store.StatusDelayed && j.EnvWaited {
+		unlock()
 		return nil, fmt.Errorf("job %s is waiting for environment %s wait timer until %s", j.Name, j.Environment, j.DueAt.UTC().Format(time.RFC3339))
 	}
 	if j.Status != store.StatusManual && j.Status != store.StatusDelayed {
+		unlock()
 		return nil, fmt.Errorf("job %s is %s: only a waiting manual or delayed job can be started", j.Name, j.Status)
 	}
 	wasDelayed := j.Status == store.StatusDelayed
 	if err := o.Store.ReleaseJob(ctx, runID, id, actor); err != nil {
+		unlock()
 		return nil, err
 	}
-	if err := o.advance(ctx, runID, true); err != nil {
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
 		return nil, err
 	}
 	if wasDelayed {
 		o.wakeTimer()
 	}
+	o.doFollowUp(ctx, fu)
 	return o.Store.JobByID(ctx, id)
 }
 
 func (o *Orchestrator) releaseDelayed(ctx context.Context, runID, id int64) error {
-	defer o.runs.lock(runID)()
+	unlock := o.runs.lock(runID)
 	if err := o.Store.ReleaseJob(ctx, runID, id, ""); err != nil {
+		unlock()
 		return err
 	}
-	return o.advance(ctx, runID, true)
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
+		return err
+	}
+	o.doFollowUp(ctx, fu)
+	return nil
 }
 
 func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {

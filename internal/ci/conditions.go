@@ -55,7 +55,7 @@ func (r results) evaluate(expr string, needs []string, step bool) (bool, error) 
 			case "ref":
 				actual = r.run.Ref
 			case "event":
-				if !slices.Contains([]string{"push", "pull_request", "manual", "tag", "schedule"}, value) {
+				if !slices.Contains([]string{"push", "pull_request", "manual", "tag", "schedule", "child", "pipeline"}, value) {
 					return false, fmt.Errorf("unknown event %q", clip(value))
 				}
 				actual = r.run.Trigger

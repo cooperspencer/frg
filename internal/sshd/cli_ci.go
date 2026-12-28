@@ -77,6 +77,9 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "%s #%d: %s (%s %s @ %s)\n", run.Pipeline, run.Number, run.Status, run.Trigger, run.Ref, short(run.SHA, 8))
+	if parent := c.F.ParentRunLink(c.Ctx, c.User, run); parent != nil {
+		fmt.Fprintf(c.Out, "parent: %s #%d (%s, %s)\n", parent.Repo, parent.Number, parent.Pipeline, parent.Status)
+	}
 	if run.Error != "" {
 		if run.File != "" {
 			fmt.Fprintf(c.Out, "error (%s): %s\n", run.File, run.Error)
@@ -89,6 +92,7 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	children := c.F.ChildRunLinks(c.Ctx, c.User, jobs)
 	w := c.table()
 	fmt.Fprintln(w, "ID\tJOB\tENV\tATTEMPT\tSTATUS\tRUNNER\tDURATION")
 	for _, j := range jobs {
@@ -99,7 +103,15 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		if j.Archived {
 			attempt += " (previous)"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Environment, attempt, j.Status, j.Runner, j.Duration())
+		runner := j.Runner
+		if runner == "" && j.TriggerJSON != "" {
+			if links := children[j.ID]; len(links) > 0 {
+				runner = fmt.Sprintf("-> %s #%d (%s)", links[0].Repo, links[0].Number, links[0].Status)
+			} else {
+				runner = "trigger"
+			}
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Environment, attempt, j.Status, runner, j.Duration())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -113,6 +125,9 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	}
 	waiting := c.F.WaitingFor(c.Ctx, r, run, jobs)
 	for _, j := range jobs {
+		for _, ch := range children[j.ID] {
+			fmt.Fprintf(c.Out, "%s (#%d): triggered %s #%d (%s, %s)\n", j.Name, j.ID, ch.Repo, ch.Number, ch.Pipeline, ch.Status)
+		}
 		if j.ManualBy != "" {
 			fmt.Fprintf(c.Out, "%s (#%d): started by %s\n", j.Name, j.ID, j.ManualBy)
 		}
@@ -512,14 +527,22 @@ func (x *ciLintCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	pipes, errs := c.F.CI.LoadPipelines(c.Ctx, g, sha)
+	pipes, errs := c.F.CI.LintPipelines(c.Ctx, g, sha)
 	for _, f := range slices.Sorted(maps.Keys(pipes)) {
 		p := pipes[f]
 		jobs := p.Expand("")
 		fmt.Fprintf(c.Out, "ok    %s (%d job(s) after matrix expansion)\n", f, len(jobs))
 		for _, j := range jobs {
 			if len(p.Include) > 0 {
-				fmt.Fprintf(c.Out, "      %s (%s)\n", j.Name, j.Image)
+				if j.Trigger != nil {
+					target := j.Trigger.Include
+					if target == "" {
+						target = j.Trigger.Project
+					}
+					fmt.Fprintf(c.Out, "      %s (trigger: %s)\n", j.Name, target)
+				} else {
+					fmt.Fprintf(c.Out, "      %s (%s)\n", j.Name, j.Image)
+				}
 			}
 			if needs := j.RunnerNeeds(); needs != "" {
 				fmt.Fprintf(c.Out, "      note: %s: %s\n", j.Name, needs)

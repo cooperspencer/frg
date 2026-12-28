@@ -234,6 +234,26 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 			env["FRG_ENVIRONMENT_URL"] = spec.EnvironmentURL
 		}
 	}
+	if run.ParentRunID > 0 {
+		if parent, err := s.F.Store.RunByID(ctx, run.ParentRunID); err == nil {
+			if prepo, err := s.F.Store.RepoByID(ctx, parent.RepoID); err == nil {
+				env["FRG_UPSTREAM_REPO"] = prepo.FullName()
+				env["FRG_UPSTREAM_RUN"] = strconv.FormatInt(parent.Number, 10)
+				env["FRG_UPSTREAM_SHA"] = parent.SHA
+			}
+		}
+	}
+	if run.InputsJSON != "" {
+		var inputs map[string]string
+		if json.Unmarshal([]byte(run.InputsJSON), &inputs) == nil {
+			for k, v := range inputs {
+				ek := "INPUT_" + strings.ToUpper(k)
+				if ci.ValidEnvName(ek) == nil && strings.IndexByte(v, 0) < 0 {
+					env[ek] = v
+				}
+			}
+		}
+	}
 	// the variable names from before the rename to frg
 	for k, v := range env {
 		if rest, ok := strings.CutPrefix(k, "FRG_"); ok {

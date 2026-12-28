@@ -678,6 +678,53 @@ repository, so external templates must be readable anonymously and cannot reques
 Only include trusted code. It runs with the job's ordinary workspace and token permissions.
 Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.
 
+**Child and cross-project pipelines.** A job can launch another pipeline run with a `trigger:`
+block instead of running on a runner (`trigger:` is mutually exclusive with `image:`, `steps:`,
+`services:`, `cache:`, `artifacts:`, `reports:`, `download:`, `packages:`, `secrets:`, `runs-on:`,
+`environment:`, `deployment:`, and `timeout:`):
+
+```yaml
+jobs:
+  build:
+    image: golang:1.24
+    steps: [go test ./...]
+
+  child:
+    needs: [build]
+    trigger:
+      include: ci/child.yml       # local pipeline file in the same repository & commit
+      strategy: depend            # wait for child run status (omit or "fire" for fire-and-forget)
+      inputs:
+        TARGET: linux             # passed as INPUT_TARGET env var
+
+  downstream:
+    needs: [child]
+    trigger:
+      project: owner/other-repo   # cross-project pipeline (mutually exclusive with include)
+      branch: main                # optional target branch (defaults to target repo's default branch)
+      pipeline: deploy.yml        # optional specific pipeline file (defaults to all matching pipelines)
+      strategy: depend
+      inputs:
+        VERSION: "1.2.3"
+```
+
+- **Child pipelines (`trigger.include`)** run from the exact same repository and commit as the
+  parent run, inheriting its protection status, fork PR status, ref, and actor (so fork PR child
+  pipelines never receive secrets or protected runners).
+- **Cross-project pipelines (`trigger.project`)** are never allowed from fork pull requests and
+  require the triggering actor to have write access to the target repository. The target
+  repository's protection rules are evaluated freshly for the target branch; secrets are never
+  forwarded across repositories. Downstream jobs receive explicit `inputs:` as `INPUT_*`
+  environment variables plus read-only `FRG_UPSTREAM_REPO`, `FRG_UPSTREAM_RUN`, and
+  `FRG_UPSTREAM_SHA` metadata variables.
+- **Dependency & cancellation semantics.** With `strategy: depend`, the trigger job stays
+  running until the triggered run finishes, mirrors its status (`success` → `success`,
+  `failure`/`error`/`cancelled` → `failure`), and cancels active child runs if the parent run is
+  cancelled. Nesting depth is bounded to 3 levels (`depth` 0 → 3) and ancestor trigger cycles are
+  rejected. Parent and child run links appear in the REST API (`parent_run_id`, `parent_repo`,
+  `parent_run_number`, `child_run_id`, `child_repo`, `child_run_number`, `child_status`), SSH CLI
+  (`ci view`), Web UI, and TUI.
+
 **Building images.** Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
 serves (`runner repos`). Only jobs explicitly requesting `runs-on: docker-socket` on this

@@ -115,7 +115,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, err
 	}
 	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
-	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ArtifactDir: f.ArtifactDir, Log: log,
+	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ExecuteTrigger: f.executeTrigger, ArtifactDir: f.ArtifactDir, Log: log,
 		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook, JobEnded: f.CloseJobDebugSessions}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
 		return nil, fmt.Errorf("reserving job ids: %w", err)
