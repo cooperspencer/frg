@@ -412,6 +412,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 	if s.metrics != nil {
 		mux.HandleFunc("GET /metrics", s.serveMetrics)
 	}
+	if s.F.Cfg.Pprof.Enabled {
+		s.pprofRoutes(mux)
+	}
 	mux.HandleFunc("GET /api/v1/docs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 		w.Write([]byte(APIDocs))

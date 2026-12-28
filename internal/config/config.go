@@ -157,6 +157,19 @@ type Config struct {
 		Token     string `yaml:"-"`
 	} `yaml:"metrics"`
 
+	Pprof struct {
+		// Enabled serves Go pprof endpoints at /debug/pprof/* (default false).
+		// Readers need the metrics token or a site admin's access token with
+		// the site-admin scope. Never mounted when false.
+		Enabled bool `yaml:"enabled"`
+		// BlockRate sets runtime.SetBlockProfileRate when pprof.enabled is true
+		// (0 = disabled, default 0; e.g. 1000000 for 1 ms nanosecond sampling).
+		BlockRate int `yaml:"block_rate"`
+		// MutexFraction sets runtime.SetMutexProfileFraction when pprof.enabled
+		// is true (0 = disabled, default 0; e.g. 5 samples 1/5 contention events).
+		MutexFraction int `yaml:"mutex_fraction"`
+	} `yaml:"pprof"`
+
 	SMTP struct {
 		// Enabled sends email notifications to users who opt in (default false).
 		// When disabled, no background workers or connections are started.
@@ -458,6 +471,9 @@ func Load(path string) (*Config, error) {
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
 	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
+	envBool("FRG_PPROF_ENABLED", &c.Pprof.Enabled)
+	envInt("FRG_PPROF_BLOCK_RATE", &c.Pprof.BlockRate)
+	envInt("FRG_PPROF_MUTEX_FRACTION", &c.Pprof.MutexFraction)
 	envBool("FRG_SMTP_ENABLED", &c.SMTP.Enabled)
 	envInt("FRG_SMTP_PORT", &c.SMTP.Port)
 	envBool("FRG_AUTH_LDAP_ENABLED", &c.Auth.LDAP.Enabled)
@@ -494,6 +510,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Packages.MaxBlobMB < 0 || c.Packages.MaxOwnerBytes < 0 || c.Packages.MaxTotalBytes < 0 || c.Packages.KeepDays < 0 || c.Packages.KeepVersions < 0 {
 		return nil, errors.New("config: packages limits and retention values can't be negative")
+	}
+	if c.Pprof.BlockRate < 0 || c.Pprof.MutexFraction < 0 {
+		return nil, errors.New("config: pprof.block_rate and pprof.mutex_fraction can't be negative")
 	}
 	if c.CI.DebugMaxMinutes < 1 || c.CI.DebugMaxMinutes > MaxDebugMinutes {
 		return nil, fmt.Errorf("config: ci.debug_max_minutes must be between 1 and %d", MaxDebugMinutes)
@@ -797,6 +816,12 @@ metrics:
   # Create with: openssl rand -hex 32 > /etc/frg/metrics.token && chmod 600 /etc/frg/metrics.token
   # FRG_METRICS_TOKEN overrides with the token itself.
   # token_file: /etc/frg/metrics.token
+pprof:
+  # Optional Go pprof endpoints at /debug/pprof/* (default false).
+  # Authenticated with metrics.token or a site-admin access token.
+  enabled: false
+  block_rate: 0          # runtime.SetBlockProfileRate (0 = off; e.g. 1000000 for 1ms)
+  mutex_fraction: 0      # runtime.SetMutexProfileFraction (0 = off; e.g. 5 for 1/5)
 smtp:
   # Optional outbound email notifications for users who enable them in account settings.
   enabled: false

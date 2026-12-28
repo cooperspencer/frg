@@ -484,3 +484,39 @@ auth:
 		}
 	}
 }
+
+func TestPprofConfig(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Pprof.Enabled || cfg.Pprof.BlockRate != 0 || cfg.Pprof.MutexFraction != 0 {
+		t.Fatalf("pprof should be disabled by default: %+v", cfg.Pprof)
+	}
+	dir := t.TempDir()
+	p := filepath.Join(dir, "pprof.yaml")
+	if err := os.WriteFile(p, []byte("pprof:\n  enabled: true\n  block_rate: 1000000\n  mutex_fraction: 5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Pprof.Enabled || cfg.Pprof.BlockRate != 1000000 || cfg.Pprof.MutexFraction != 5 {
+		t.Fatalf("yaml pprof: %+v", cfg.Pprof)
+	}
+	t.Setenv("FRG_PPROF_ENABLED", "false")
+	t.Setenv("FRG_PPROF_BLOCK_RATE", "500000")
+	t.Setenv("FRG_PPROF_MUTEX_FRACTION", "10")
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Pprof.Enabled || cfg.Pprof.BlockRate != 500000 || cfg.Pprof.MutexFraction != 10 {
+		t.Fatalf("env pprof: %+v", cfg.Pprof)
+	}
+	t.Setenv("FRG_PPROF_BLOCK_RATE", "-1")
+	if _, err := Load(""); err == nil {
+		t.Error("accepted negative FRG_PPROF_BLOCK_RATE")
+	}
+}

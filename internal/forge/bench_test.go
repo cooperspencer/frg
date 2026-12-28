@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"runtime"
 	"sync"
@@ -277,5 +278,95 @@ func fastImport(b *testing.B, repo, ref, parent string, n int) {
 	cmd.Stdin = &in
 	if out, err := cmd.CombinedOutput(); err != nil {
 		b.Fatalf("fast-import: %v: %s", err, out)
+	}
+}
+
+// BenchmarkCodeSearch measures SearchCode across repositories of varying count.
+func BenchmarkCodeSearch(b *testing.B) {
+	for _, repos := range []int{1, 10} {
+		b.Run(fmt.Sprintf("repos=%d", repos), func(b *testing.B) {
+			f, u := benchForge(b)
+			ctx := context.Background()
+			for i := range repos {
+				r, err := f.CreateRepo(ctx, u, "admin", fmt.Sprintf("s%d", i), "", false)
+				if err != nil {
+					b.Fatal(err)
+				}
+				files := map[string][]byte{
+					"main.go":  []byte("package main\n\nfunc HandleRequest() string { return \"needle_token_42\" }\n"),
+					"util.go":  []byte("package main\n\nfunc helper(x int) int { return x + 1 }\n"),
+					"README.m": []byte("documentation without match\n"),
+				}
+				if _, err := f.Git(r).WriteFiles(ctx, "main", files, "init", gitx.Signature{Name: "a", Email: "a@x"}, ""); err != nil {
+					b.Fatal(err)
+				}
+			}
+			for b.Loop() {
+				res, err := f.SearchCode(ctx, u, nil, CodeQuery{Text: "needle_token_42", Limit: 50})
+				if err != nil || len(res.Matches) != repos {
+					b.Fatalf("matches=%d err=%v", len(res.Matches), err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkLogStreaming measures FollowLog streaming a growing job log to
+// concurrent readers without unbounded memory growth.
+func BenchmarkLogStreaming(b *testing.B) {
+	for _, readers := range []int{1, 8} {
+		b.Run(fmt.Sprintf("readers=%d", readers), func(b *testing.B) {
+			f, u := benchForge(b)
+			ctx := context.Background()
+			r, err := f.CreateRepo(ctx, u, "admin", "app", "", false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			rn := benchRunner(b, f, "log-runner", "linux")
+			chunk := bytes.Repeat([]byte("2026-12-28T00:00:00Z [build] compiling package github.com/cooperspencer/frg/internal/forge\n"), 64) // ~5.7 KiB
+			const chunks = 32                                                                                                                 // ~182 KiB per run
+			b.ResetTimer()
+			for b.Loop() {
+				if _, err := f.Store.CreateRun(ctx, &store.Run{
+					RepoID: r.ID, Pipeline: "ci", Trigger: "push", Ref: "refs/heads/main",
+					SHA: "0123456789012345678901234567890123456789",
+				}, u.ID, []store.NewJob{{Key: "build", Name: "build", Spec: "{}", Labels: []string{"linux"}}}); err != nil {
+					b.Fatal(err)
+				}
+				job, err := f.ClaimJob(ctx, rn.ID, nil)
+				if err != nil {
+					b.Fatal(err)
+				}
+				var wg sync.WaitGroup
+				for range readers {
+					wg.Go(func() {
+						stream, err := f.FollowLog(ctx, r, job, LogOptions{
+							User: func(context.Context) (*store.User, error) { return u, nil },
+						})
+						if err != nil {
+							b.Errorf("FollowLog: %v", err)
+							return
+						}
+						defer stream.Close()
+						got, err := io.Copy(io.Discard, stream)
+						if err != nil || got != int64(len(chunk)*chunks) {
+							b.Errorf("FollowLog got=%d want=%d err=%v", got, len(chunk)*chunks, err)
+						}
+					})
+				}
+				for range chunks {
+					if err := f.Logs.Append(job.ID, chunk); err != nil {
+						b.Fatal(err)
+					}
+					f.Broker.Publish(fmt.Sprintf("job:%d", job.ID))
+				}
+				if err := f.CI.JobFinished(ctx, job, store.StatusSuccess, 0); err != nil {
+					b.Fatal(err)
+				}
+				wg.Wait()
+			}
+			totalMB := float64(b.N*readers*len(chunk)*chunks) / (1 << 20)
+			b.ReportMetric(totalMB/b.Elapsed().Seconds(), "MB/s")
+		})
 	}
 }

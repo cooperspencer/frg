@@ -316,6 +316,65 @@ func BenchmarkReads(b *testing.B) {
 	}
 }
 
+// BenchmarkMixedReadWriteContention measures concurrent SQLite WAL readers
+// running alongside concurrent writers (event recording and issue lookups).
+func BenchmarkMixedReadWriteContention(b *testing.B) {
+	for _, tc := range []struct {
+		readers int
+		writers int
+	}{
+		{4, 1},
+		{16, 4},
+	} {
+		b.Run(fmt.Sprintf("readers=%d_writers=%d", tc.readers, tc.writers), func(b *testing.B) {
+			s, _ := tempStore(b)
+			ctx := context.Background()
+			u, err := s.CreateUser(ctx, "owner", false, false)
+			if err != nil {
+				b.Fatal(err)
+			}
+			r, err := s.CreateRepo(ctx, u.ID, "app", "", false, 0, "main")
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := s.CreateIssue(ctx, r.ID, u.ID, "seed", ""); err != nil {
+				b.Fatal(err)
+			}
+			var left atomic.Int64
+			left.Store(int64(b.N))
+			var reads, writes atomic.Int64
+			b.ResetTimer()
+			var wg sync.WaitGroup
+			for range tc.readers {
+				wg.Go(func() {
+					for left.Add(-1) >= 0 {
+						if _, err := s.IssueByNumber(ctx, r.ID, 1); err != nil {
+							b.Error(err)
+							return
+						}
+						reads.Add(1)
+					}
+				})
+			}
+			for range tc.writers {
+				wg.Go(func() {
+					for left.Add(-1) >= 0 {
+						if err := s.RecordEvent(ctx, r.ID, u.ID, "push", "pushed commit"); err != nil {
+							b.Error(err)
+							return
+						}
+						writes.Add(1)
+					}
+				})
+			}
+			wg.Wait()
+			el := b.Elapsed().Seconds()
+			b.ReportMetric(float64(reads.Load())/el, "reads/s")
+			b.ReportMetric(float64(writes.Load())/el, "writes/s")
+		})
+	}
+}
+
 func TestIdleRunnerWrites(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := tempStore(t)

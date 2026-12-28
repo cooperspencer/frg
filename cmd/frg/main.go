@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -280,6 +281,16 @@ func (cmd *serveCmd) Run() error {
 		return err
 	}
 	httpSrv := web.New(f)
+	if f.Cfg.Pprof.Enabled {
+		if f.Cfg.Pprof.BlockRate > 0 {
+			runtime.SetBlockProfileRate(f.Cfg.Pprof.BlockRate)
+		}
+		if f.Cfg.Pprof.MutexFraction > 0 {
+			runtime.SetMutexProfileFraction(f.Cfg.Pprof.MutexFraction)
+		}
+		log.Warn().Int("block_rate", f.Cfg.Pprof.BlockRate).Int("mutex_fraction", f.Cfg.Pprof.MutexFraction).
+			Msg("pprof endpoints enabled at /debug/pprof/ (authenticated)")
+	}
 	go f.Recover(ctx)() // finds what is left over before anything new comes in
 	go f.CI.Loop(ctx)
 	go f.ScheduleLoop(ctx)
