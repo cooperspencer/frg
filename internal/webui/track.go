@@ -283,16 +283,17 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 	p.Title = fmt.Sprintf("%s #%d · %s", run.Pipeline, run.Number, p.Title)
 	data := struct {
 		page
-		Run       *store.Run
-		Jobs      []*store.Job
-		Job       *store.Job
-		JobReport *forge.JobReport
-		Log       template.HTML
-		LogNote   string
-		Cut       bool
-		Artifacts []store.Artifact
-		ArtNote   string
-		Live      bool
+		Run        *store.Run
+		Jobs       []*store.Job
+		Job        *store.Job
+		JobReport  *forge.JobReport
+		Deployment *store.Deployment
+		Log        template.HTML
+		LogNote    string
+		Cut        bool
+		Artifacts  []store.Artifact
+		ArtNote    string
+		Live       bool
 	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
 	if data.Job != nil {
 		for _, rep := range reps {
@@ -306,6 +307,11 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		data.ArtNote = u.F.ArtifactNote(p.Repo.Repo, run, jobs)
 	}
 	if data.Job != nil {
+		if data.Job.Environment != "" {
+			if dep, err := u.F.Store.DeploymentByJob(ctx, data.Job.ID); err == nil {
+				data.Deployment = dep
+			}
+		}
 		b, err := u.F.Logs.Read(data.Job.ID)
 		if err != nil && !os.IsNotExist(err) {
 			return err
@@ -350,6 +356,29 @@ func pickJob(jobs []*store.Job, id string) *store.Job {
 		}
 	}
 	return nil
+}
+
+func (u *UI) deployments(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, _, err := u.repo(r, "runs", "Deployments")
+	if err != nil {
+		return err
+	}
+	envName := strings.TrimSpace(r.URL.Query().Get("env"))
+	envs, err := u.F.Environments(ctx, viewer(r), p.Repo.Repo)
+	if err != nil {
+		return err
+	}
+	ds, err := u.F.Deployments(ctx, viewer(r), p.Repo.Repo, envName, 100, 0)
+	if err != nil {
+		return err
+	}
+	return u.render(w, 200, "deployments", struct {
+		page
+		Envs        []store.Environment
+		SelectedEnv string
+		Deployments []store.Deployment
+	}{p, envs, envName, ds})
 }
 
 // ---------------------------------------------------------------- releases

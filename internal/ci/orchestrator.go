@@ -16,10 +16,21 @@ import (
 	"github.com/rs/zerolog"
 )
 
+// DeploymentPlan is returned by PrepareDeployment when a job targeting an
+// environment has its dependencies satisfied.
+type DeploymentPlan struct {
+	Environment store.Environment
+	Wait        time.Duration
+	NeedsReview bool
+	Deployment  *store.Deployment
+	Refuse      string
+}
+
 // Orchestrator turns repository events into pipeline runs and advances job
 // state machines. It never executes anything itself.
 type Orchestrator struct {
-	Template TemplateResolver
+	Template          TemplateResolver
+	PrepareDeployment func(ctx context.Context, run *store.Run, job *store.Job, spec JobSpec) (*DeploymentPlan, error)
 	// Step is set by tests to stop at a point where the server could.
 	Step func(string)
 	// runs serializes the state transitions of a run and the publication of
@@ -176,9 +187,9 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 				s.Secrets, s.Fork = nil, true
 			}
 			b, _ := json.Marshal(s)
-			blocked := s.Condition != "" || s.When != "" || s.Delay > 0
+			blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != ""
 			gated = gated || blocked
-			jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
+			jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels, Environment: s.Environment, EnvironmentURL: s.EnvironmentURL})
 		}
 		status := ""
 		if t.Hold {
@@ -343,6 +354,48 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 						o.wakeTimer()
 					}
 					continue
+				case spec.Environment != "":
+					if o.PrepareDeployment == nil {
+						o.Logs.Append(j.ID, []byte("[frg] deployment environments are not configured\n"))
+						next = store.StatusError
+						break
+					}
+					plan, err := o.PrepareDeployment(ctx, run, j, spec)
+					if err != nil {
+						return err
+					}
+					if plan.Refuse != "" {
+						o.Logs.Append(j.ID, []byte("[frg] "+plan.Refuse+"\n"))
+						next = store.StatusError
+						break
+					}
+					if plan.Wait > 0 && !j.EnvWaited {
+						if plan.Deployment != nil {
+							plan.Deployment.Status = "waiting"
+							if err := o.Store.RecordWaitingDeployment(ctx, plan.Deployment); err != nil {
+								return err
+							}
+						}
+						ok, err := o.Store.DelayEnvJob(ctx, j.ID, time.Now().Add(plan.Wait))
+						if err != nil {
+							return err
+						}
+						if ok {
+							changed = true
+							o.wakeTimer()
+						}
+						continue
+					}
+					stageNext := store.StatusQueued
+					if plan.NeedsReview {
+						stageNext = store.StatusReview
+					}
+					ok, err := o.Store.StageDeployment(ctx, j, plan.Environment, run.SHA, stageNext, plan.Deployment)
+					if err != nil {
+						return err
+					}
+					changed = changed || ok
+					continue
 				}
 			}
 			ok, err := o.Store.UnblockJob(ctx, j, next)
@@ -408,7 +461,7 @@ func aggregate(jobs []*store.Job) string {
 			approval = true
 		case store.StatusRunning:
 			running = true
-		case store.StatusQueued, store.StatusBlocked, store.StatusManual, store.StatusDelayed:
+		case store.StatusQueued, store.StatusBlocked, store.StatusManual, store.StatusDelayed, store.StatusReview:
 			waiting = true
 		case store.StatusFailure:
 			failure = failure || !allowedFailure(j)
@@ -542,7 +595,12 @@ func (o *Orchestrator) RemoveJobFiles(jobID int64) {
 // only non-successful jobs and their (skipped) dependents. Earlier attempts
 // and their files remain intact.
 func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) error {
-	_, err := o.retry(ctx, runID, failedOnly, 0)
+	return o.RerunAs(ctx, runID, failedOnly, 0)
+}
+
+// RerunAs records who requested the rerun for deployment approval rules.
+func (o *Orchestrator) RerunAs(ctx context.Context, runID int64, failedOnly bool, actorID int64) error {
+	_, err := o.retry(ctx, runID, failedOnly, 0, actorID, "", 0)
 	return err
 }
 
@@ -550,17 +608,22 @@ func (o *Orchestrator) Rerun(ctx context.Context, runID int64, failedOnly bool) 
 // plus downstream jobs that were skipped because it failed. Earlier attempts
 // and completed siblings keep their results and files.
 func (o *Orchestrator) RetryJob(ctx context.Context, runID, jobID int64) (*store.Job, error) {
+	return o.RetryJobAs(ctx, runID, jobID, 0, store.RetryManual, 0)
+}
+
+// RetryJobAs records who requested the retry/rollback and optional rollback target.
+func (o *Orchestrator) RetryJobAs(ctx context.Context, runID, jobID, actorID int64, reason string, rollbackOf int64) (*store.Job, error) {
 	if jobID <= 0 {
 		return nil, store.ErrNotFound
 	}
-	newID, err := o.retry(ctx, runID, false, jobID)
+	newID, err := o.retry(ctx, runID, false, jobID, actorID, reason, rollbackOf)
 	if err != nil {
 		return nil, err
 	}
 	return o.Store.JobByID(ctx, newID)
 }
 
-func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, jobID int64) (int64, error) {
+func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, jobID, actorID int64, customReason string, rollbackOf int64) (int64, error) {
 	defer o.runs.lock(runID)()
 	run, err := o.Store.RunByID(ctx, runID)
 	if err != nil {
@@ -601,6 +664,9 @@ func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, 
 			return 0, fmt.Errorf("job %s was skipped: retry the job it depends on", target.Name)
 		}
 		reason = store.RetryManual
+		if customReason != "" {
+			reason = customReason
+		}
 		ids = append(ids, target.ID)
 		changed[target.Key] = true
 		// A run must not pass just because a failed prerequisite once made
@@ -624,7 +690,7 @@ func (o *Orchestrator) retry(ctx context.Context, runID int64, failedOnly bool, 
 			}
 		}
 	}
-	newIDs, err := o.Store.RetryJobs(ctx, runID, ids, reason)
+	newIDs, err := o.Store.RetryJobsAs(ctx, runID, ids, reason, actorID, rollbackOf)
 	if err != nil {
 		return 0, err
 	}
@@ -742,6 +808,12 @@ func (o *Orchestrator) StartManual(ctx context.Context, runID, id int64, actor s
 	}
 	if j.Status == store.StatusApproval {
 		return nil, fmt.Errorf("job %s is waiting for pull request approval", j.Name)
+	}
+	if j.Status == store.StatusReview {
+		return nil, fmt.Errorf("job %s is waiting for deployment approval for %s", j.Name, j.Environment)
+	}
+	if j.Status == store.StatusDelayed && j.EnvWaited {
+		return nil, fmt.Errorf("job %s is waiting for environment %s wait timer until %s", j.Name, j.Environment, j.DueAt.UTC().Format(time.RFC3339))
 	}
 	if j.Status != store.StatusManual && j.Status != store.StatusDelayed {
 		return nil, fmt.Errorf("job %s is %s: only a waiting manual or delayed job can be started", j.Name, j.Status)

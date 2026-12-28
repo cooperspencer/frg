@@ -352,12 +352,20 @@ type JobSecrets struct {
 // empty value. A withheld secret is never replaced by the owner's of the same
 // name, which would be a different value.
 func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, run *store.Run, names []string) (*JobSecrets, error) {
+	return f.jobSecrets(ctx, r, run, names, 0)
+}
+
+func (f *Forge) jobSecrets(ctx context.Context, r *store.Repo, run *store.Run, names []string, envID int64) (*JobSecrets, error) {
 	out := &JobSecrets{Values: map[string]string{}}
 	if len(names) == 0 {
 		return out, nil
 	}
 	byName := map[string]store.Secret{}
-	for _, sc := range []store.SecretScope{{OwnerID: r.OwnerID}, {RepoID: r.ID}} { // repo last: it wins
+	scopes := []store.SecretScope{{OwnerID: r.OwnerID}, {RepoID: r.ID}}
+	if envID != 0 {
+		scopes = append(scopes, store.SecretScope{EnvironmentID: envID})
+	}
+	for _, sc := range scopes { // environment wins over repo, repo wins over owner
 		ss, err := f.Store.Secrets(ctx, sc)
 		if err != nil {
 			return nil, err

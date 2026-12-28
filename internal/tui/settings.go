@@ -84,6 +84,18 @@ func (s *repoState) settingsTab() *Tab {
 		for _, cb := range cs {
 			rows = append(rows, Row{Cols: []string{st.Accent.Render("collaborator"), cb.User.Name, cb.Role}, Data: settingItem{"collab", cb.User.Name, cb.User.ID}})
 		}
+		envs, _ := f.Environments(c, s.ctx.User, s.repo)
+		for _, env := range envs {
+			summary := strings.Join(env.Refs, ", ")
+			if summary == "" {
+				summary = "any branch or tag"
+			}
+			if len(env.Approvers) > 0 {
+				summary += " · approvers: " + strings.Join(env.Approvers, ", ")
+			}
+			rows = append(rows, Row{Cols: []string{st.Label.Render("environment"), st.Bold.Render(env.Name), st.Subtle.Render(summary)},
+				Data: settingItem{kind: "environment", name: env.Name, id: env.ID}})
+		}
 		ss, _ := f.RepoSecrets(c, s.ctx.User, s.repo)
 		for _, sc := range ss {
 			if sc.Owner == "" {
@@ -99,7 +111,7 @@ func (s *repoState) settingsTab() *Tab {
 		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -159,6 +171,8 @@ func (s *repoState) settingsTab() *Tab {
 			name := row.Data.(settingItem).name
 			return toggleSecret(func() ([]forge.SecretInfo, error) { return f.RepoSecrets(c, s.ctx.User, r) }, name,
 				func(on bool) error { return f.ProtectRepoSecret(c, s.ctx.User, r, name, on) }), true
+		case "E":
+			return push(envForm(s.ctx, r, nil)), true
 		case "M":
 			return push(mirrorForm(s.ctx, r, nil)), true
 		case "W":
@@ -211,6 +225,9 @@ func (s *repoState) settingsTab() *Tab {
 			if row == nil {
 				return nil, false
 			}
+			if it := row.Data.(settingItem); it.kind == "environment" {
+				return push(environmentPage(s.ctx, r, it.name)), true
+			}
 			if it := row.Data.(settingItem); it.kind == "mirror" {
 				m, err := f.Store.MirrorByID(c, it.id)
 				if err != nil {
@@ -262,6 +279,8 @@ func (s *repoState) settingsTab() *Tab {
 			return push(NewConfirm(s.ctx, q, func() tea.Cmd {
 				return do(func() error {
 					switch it.kind {
+					case "environment":
+						return f.DeleteEnvironment(c, s.ctx.User, r, it.name)
 					case "secret":
 						return f.DeleteRepoSecret(c, s.ctx.User, r, it.name)
 					case "protection":

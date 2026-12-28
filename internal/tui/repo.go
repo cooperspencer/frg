@@ -778,11 +778,13 @@ func (s *repoState) pipelinesTab() *Tab {
 		}
 		return rows
 	}
-	t.Keys = []Key{{"enter", "inspect"}, {"t", "trigger"}, {"A", "approve"}, {"c", "cancel"}, {"R", "rerun"}}
+	t.Keys = []Key{{"enter", "inspect"}, {"t", "trigger"}, {"D", "deployments"}, {"A", "approve"}, {"c", "cancel"}, {"R", "rerun"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "t":
 			return push(s.triggerForm()), true
+		case "D":
+			return push(deploymentsPage(s.ctx, s.repo, "")), true
 		case "enter":
 			if row != nil {
 				return push(NewRunPage(s.ctx, s.repo, row.Data.(*store.Run))), true

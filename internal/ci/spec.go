@@ -6,12 +6,14 @@ package ci
 import (
 	"fmt"
 	"maps"
+	"net/url"
 	"path"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/cooperspencer/frg/internal/store"
@@ -173,14 +175,15 @@ type Job struct {
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
 	// Services run beside the job, reachable by their key as host name.
-	Services   map[string]*Service `yaml:"services"`
-	Cache      *Cache              `yaml:"cache"`
-	Timeout    string              `yaml:"timeout"`
-	When       string              `yaml:"when"`
-	Delay      string              `yaml:"delay"`
-	Retry      *Retry              `yaml:"retry"`
-	Deployment bool                `yaml:"deployment"`
-	If         string              `yaml:"if"` // "always" runs even if needs failed
+	Services    map[string]*Service `yaml:"services"`
+	Cache       *Cache              `yaml:"cache"`
+	Timeout     string              `yaml:"timeout"`
+	When        string              `yaml:"when"`
+	Delay       string              `yaml:"delay"`
+	Retry       *Retry              `yaml:"retry"`
+	Environment *EnvironmentRef     `yaml:"environment"`
+	Deployment  bool                `yaml:"deployment"`
+	If          string              `yaml:"if"` // "always" runs even if needs failed
 }
 
 // Service is a container that runs beside a job's own (docker executor only),
@@ -247,6 +250,42 @@ func (s *Service) check(name string) error {
 	return nil
 }
 
+// EnvironmentRef configures a job's deployment environment:
+// `environment: production` or `environment: {name: production, url: https://...}`.
+type EnvironmentRef struct {
+	Name string `yaml:"name" json:"name"`
+	URL  string `yaml:"url" json:"url,omitempty"`
+}
+
+func (e *EnvironmentRef) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		e.Name = n.Value
+		return nil
+	}
+	type raw EnvironmentRef
+	return n.Decode((*raw)(e))
+}
+
+// ValidEnvironmentURL validates an optional deployment environment URL.
+func ValidEnvironmentURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > 2048 {
+		return fmt.Errorf("environment url is too long (max 2048 bytes)")
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return fmt.Errorf("environment url contains whitespace or control characters")
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("environment url %q must be an http:// or https:// URL", clip(raw))
+	}
+	return nil
+}
+
 // MaxRetries bounds a job's retry: setting.
 const MaxRetries = 3
 
@@ -290,11 +329,11 @@ func (r *Retry) check() error {
 	return nil
 }
 
-// Deploys reports whether the job may have external side effects (marked as a
-// deployment or publishing packages) and must not be retried or requeued
-// automatically.
+// Deploys reports whether the job may have external side effects (targets an
+// environment, is marked as a deployment, or publishes packages) and must not
+// be retried or requeued automatically.
 func (s *JobSpec) Deploys() bool {
-	return s.Deployment || len(s.Packages) > 0
+	return s.Deployment || s.Environment != "" || len(s.Packages) > 0
 }
 
 // AutoRetry reports whether a job that ended with status should automatically
@@ -544,6 +583,8 @@ type JobSpec struct {
 	When             string            `json:"when,omitempty"`
 	Delay            time.Duration     `json:"delay,omitempty"`
 	Retry            *Retry            `json:"retry,omitempty"`
+	Environment      string            `json:"environment,omitempty"`
+	EnvironmentURL   string            `json:"environment_url,omitempty"`
 	Deployment       bool              `json:"deployment,omitempty"`
 	Always           bool              `json:"always,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
@@ -711,11 +752,29 @@ func (p *Pipeline) validate() error {
 				return fmt.Errorf("job %q: choose either when: manual or delay", k)
 			}
 		}
+		if j.Environment != nil {
+			if strings.TrimSpace(j.Environment.Name) == "" {
+				return fmt.Errorf("job %q: environment name is required", k)
+			}
+			if strings.IndexByte(j.Environment.Name, 0) >= 0 || strings.IndexByte(j.Environment.URL, 0) >= 0 {
+				return fmt.Errorf("job %q: environment contains NUL byte", k)
+			}
+			for _, cell := range j.cells() {
+				en := interpolate(j.Environment.Name, cell)
+				if err := store.ValidName(en); err != nil {
+					return fmt.Errorf("job %q environment %q: %w", k, en, err)
+				}
+				eu := interpolate(j.Environment.URL, cell)
+				if err := ValidEnvironmentURL(eu); err != nil {
+					return fmt.Errorf("job %q: %w", k, err)
+				}
+			}
+		}
 		if j.Retry != nil {
 			if err := j.Retry.check(); err != nil {
 				return fmt.Errorf("job %q: %w", k, err)
 			}
-			if j.Retry.Max > 0 && (j.When == "manual" || j.Deployment || len(j.Packages) > 0) {
+			if j.Retry.Max > 0 && (j.When == "manual" || j.Deployment || j.Environment != nil || len(j.Packages) > 0) {
 				return fmt.Errorf("job %q: manual jobs, deployments and package publishing cannot be automatically retried", k)
 			}
 		}
@@ -885,6 +944,10 @@ func globAny(patterns []string, name string) bool {
 	}
 	return false
 }
+
+// GlobMatch matches name against pattern, supporting "**" across path
+// separators alongside standard path.Match syntax (*, ?, [...], \).
+func GlobMatch(pattern, name string) bool { return globMatch(pattern, name) }
 
 // globMatch matches name against pattern, supporting "**" across path
 // separators alongside standard path.Match syntax (*, ?, [...], \).
@@ -1062,11 +1125,16 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
 			}
+			envName, envURL := "", ""
+			if j.Environment != nil {
+				envName = interpolate(j.Environment.Name, cell)
+				envURL = interpolate(j.Environment.URL, cell)
+			}
 			out = append(out, JobSpec{
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
 				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
-				When: j.When, Delay: delay, Retry: j.Retry, Deployment: j.Deployment,
+				When: j.When, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment,
 			})
 		}
 	}

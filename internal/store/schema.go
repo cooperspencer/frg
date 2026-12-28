@@ -814,4 +814,84 @@ ALTER TABLE jobs ADD COLUMN manual_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX jobs_due ON jobs(due_at) WHERE archived=0 AND status='delayed';
 `,
+
+	// 37: deployment environments, scoped secrets, deployment approvals,
+	// serialized active deployments and deployment history.
+	`
+CREATE TABLE environments (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	url TEXT NOT NULL DEFAULT '',
+	refs TEXT NOT NULL DEFAULT '[]',
+	wait_seconds INTEGER NOT NULL DEFAULT 0,
+	allow_self_approve INTEGER NOT NULL DEFAULT 0,
+	protected_only INTEGER NOT NULL DEFAULT 0,
+	revision INTEGER NOT NULL DEFAULT 1,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(repo_id, name)
+);
+CREATE TABLE environment_approvers (
+	environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY(environment_id, user_id)
+);
+CREATE INDEX environment_approvers_user ON environment_approvers(user_id);
+CREATE TABLE environment_secrets (
+	environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	value TEXT NOT NULL,
+	encrypted INTEGER NOT NULL,
+	protected INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY(environment_id, name)
+);
+CREATE TABLE deployments (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+	environment_name TEXT NOT NULL,
+	run_id INTEGER NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+	run_number INTEGER NOT NULL,
+	job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+	attempt INTEGER NOT NULL,
+	sha TEXT NOT NULL,
+	ref TEXT NOT NULL,
+	url TEXT NOT NULL DEFAULT '',
+	actor TEXT NOT NULL DEFAULT '',
+	actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	approver TEXT NOT NULL DEFAULT '',
+	approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	rejected_by TEXT NOT NULL DEFAULT '',
+	reject_comment TEXT NOT NULL DEFAULT '',
+	rollback_of INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	approved_at INTEGER NOT NULL DEFAULT 0,
+	started_at INTEGER NOT NULL DEFAULT 0,
+	finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX deployments_env ON deployments(environment_id, id DESC);
+CREATE INDEX deployments_repo ON deployments(repo_id, id DESC);
+CREATE INDEX deployments_run ON deployments(run_id);
+CREATE UNIQUE INDEX deployments_job ON deployments(job_id);
+CREATE INDEX deployments_actor ON deployments(actor_id);
+CREATE INDEX deployments_approver ON deployments(approver_id);
+ALTER TABLE jobs ADD COLUMN environment TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN environment_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN environment_id INTEGER REFERENCES environments(id) ON DELETE SET NULL;
+ALTER TABLE jobs ADD COLUMN env_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN env_waited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN approved_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN approved_sha TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN approver_id INTEGER REFERENCES users(id) ON DELETE SET NULL;
+ALTER TABLE jobs ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN manual_user INTEGER;
+ALTER TABLE jobs ADD COLUMN retry_user INTEGER;
+ALTER TABLE jobs ADD COLUMN rollback_of INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX jobs_env_id ON jobs(environment_id);
+CREATE INDEX jobs_approver ON jobs(approver_id);
+CREATE UNIQUE INDEX jobs_deploying ON jobs(environment_id) WHERE archived=0 AND status='running' AND environment_id IS NOT NULL;
+`,
 }

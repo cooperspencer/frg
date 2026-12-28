@@ -235,12 +235,14 @@ func (s *Styles) StatusIcon(status string) string {
 		return s.StatusFail.Render("✗")
 	case store.StatusRunning:
 		return s.StatusRun.Render("●")
-	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked, "waiting":
 		return s.StatusWait.Render("○")
-	case store.StatusApproval:
+	case store.StatusApproval, store.StatusReview:
 		return s.Label.Render("◇")
 	case store.StatusCancelled:
 		return s.StatusNeutral.Render("⊘")
+	case "rejected":
+		return s.StatusFail.Render("⊘")
 	case store.StatusSkipped:
 		return s.StatusNeutral.Render("↷")
 	case "open":
@@ -258,17 +260,17 @@ func (s *Styles) StatusText(status string) string {
 	switch status {
 	case store.StatusSuccess, "open":
 		st = s.StatusOK
-	case store.StatusFailure, store.StatusError, "closed":
+	case store.StatusFailure, store.StatusError, "closed", "rejected":
 		st = s.StatusFail
 	case store.StatusRunning:
 		st = s.StatusRun
-	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked, "waiting":
 		st = s.StatusWait
-	case "merged", store.StatusApproval:
+	case "merged", store.StatusApproval, store.StatusReview:
 		st = s.Label
 	}
 	label := status
-	if status == store.StatusApproval {
+	if status == store.StatusApproval || status == store.StatusReview {
 		label = "needs approval"
 	}
 	return s.StatusIcon(status) + " " + st.Render(label)

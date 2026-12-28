@@ -107,7 +107,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, err
 	}
 	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
-	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, ArtifactDir: f.ArtifactDir, Log: log,
+	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ArtifactDir: f.ArtifactDir, Log: log,
 		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
 		return nil, fmt.Errorf("reserving job ids: %w", err)
@@ -1375,7 +1375,7 @@ func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, 
 			return fmt.Errorf("run #%d is outdated (the pull request or base branch has moved)", run.Number)
 		}
 	}
-	return f.CI.Rerun(ctx, run.ID, failedOnly)
+	return f.CI.RerunAs(ctx, run.ID, failedOnly, actor.ID)
 }
 
 // RetryJob starts a new attempt of a current finished job in run, plus any
@@ -1388,7 +1388,7 @@ func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, 
 	if run.RepoID != r.ID {
 		return nil, store.ErrNotFound
 	}
-	nj, err := f.CI.RetryJob(ctx, run.ID, id)
+	nj, err := f.CI.RetryJobAs(ctx, run.ID, id, actor.ID, store.RetryManual, 0)
 	if err != nil {
 		return nil, err
 	}

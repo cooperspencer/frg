@@ -172,7 +172,7 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	if err != nil {
 		return nil, err
 	}
-	secrets, err := s.F.JobSecrets(ctx, repo, run, spec.Secrets)
+	secrets, err := s.F.AssignmentSecrets(ctx, repo, run, j, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -223,6 +223,14 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	}
 	if run.BaseSHA != "" {
 		env["FRG_PR_BASE_SHA"] = run.BaseSHA
+	}
+	if spec.Environment != "" {
+		env["FRG_ENVIRONMENT"] = spec.Environment
+		if dep, err := s.F.Store.DeploymentByJob(ctx, j.ID); err == nil && dep.URL != "" {
+			env["FRG_ENVIRONMENT_URL"] = dep.URL
+		} else if spec.EnvironmentURL != "" {
+			env["FRG_ENVIRONMENT_URL"] = spec.EnvironmentURL
+		}
 	}
 	// the variable names from before the rename to frg
 	for k, v := range env {

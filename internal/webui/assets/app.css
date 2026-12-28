@@ -80,7 +80,7 @@ input::placeholder{color:var(--subtle);opacity:1}
 .dot-open{background:var(--green)}.dot-closed{background:var(--red)}.dot-merged{background:var(--accent)}
 .st{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--s,var(--subtle))}
 .st i{width:9px;height:9px;border-radius:50%;background:currentColor}
-.st-success{--s:var(--green)}.st-failure,.st-error{--s:var(--red)}.st-running,.st-approval{--s:var(--yellow)}.st-queued,.st-pending,.st-manual,.st-delayed{--s:var(--blue)}
+.st-success{--s:var(--green)}.st-failure,.st-error,.st-rejected{--s:var(--red)}.st-running,.st-approval,.st-review{--s:var(--yellow)}.st-queued,.st-pending,.st-manual,.st-delayed,.st-waiting{--s:var(--blue)}
 .st-running i{animation:pulse 1.4s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.25}}
 .stc{width:92px;flex:none}

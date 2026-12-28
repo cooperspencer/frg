@@ -108,6 +108,21 @@ func (h hookForm) Wants(event string) bool { return slices.Contains(h.Events, ev
 
 func newHookForm(h *store.Webhook) hookForm { return hookForm{Webhook: h, All: forge.WebhookEvents} }
 
+type envForm struct {
+	store.Environment
+	Secrets []forge.SecretInfo
+}
+
+func splitListField(s string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == '\n' || r == '\r' }) {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
+
 func (u *UI) settings(w http.ResponseWriter, r *http.Request) error {
 	return u.settingsPage(w, r, "")
 }
@@ -123,27 +138,28 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 	rp := p.Repo.Repo
 	d := struct {
 		page
-		Section   string
-		Branches  []string
-		LFSFiles  int
-		LFSSize   int64
-		Use       forge.ArtifactUsage
-		CI        any // the server's settings
-		Collabs   []store.Collaborator
-		Rules     []protect.Rule
-		NewRule   protect.Rule
-		NewTags   protect.Rule
-		Secrets   []forge.SecretInfo // the repository's
-		Inherited []forge.SecretInfo // its owner's
-		Refs      []string           // whose runs get protected ones
-		Mirrors   []mirrorForm
-		NewMirror mirrorForm
-		Hooks     []hookForm
-		NewHook   hookForm
-		Secret    string
-		Hook      *store.Webhook    // whose deliveries are shown
-		Sent      []*store.Delivery // its deliveries
-		Delivery  *store.Delivery   // one shown in full
+		Section      string
+		Branches     []string
+		LFSFiles     int
+		LFSSize      int64
+		Use          forge.ArtifactUsage
+		CI           any // the server's settings
+		Collabs      []store.Collaborator
+		Rules        []protect.Rule
+		NewRule      protect.Rule
+		NewTags      protect.Rule
+		Secrets      []forge.SecretInfo // the repository's
+		Inherited    []forge.SecretInfo // its owner's
+		Refs         []string           // whose runs get protected ones
+		Environments []envForm
+		Mirrors      []mirrorForm
+		NewMirror    mirrorForm
+		Hooks        []hookForm
+		NewHook      hookForm
+		Secret       string
+		Hook         *store.Webhook    // whose deliveries are shown
+		Sent         []*store.Delivery // its deliveries
+		Delivery     *store.Delivery   // one shown in full
 	}{page: p, Section: r.PathValue("section"), CI: u.F.Cfg.CI, NewRule: protect.Rule{Pattern: rp.DefaultBranch, BlockOnChanges: true}, NewTags: protect.Rule{Pattern: protect.TagPrefix}}
 	switch d.Section {
 	case "":
@@ -180,6 +196,18 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		}
 		if d.Refs, err = u.F.SecretRefs(ctx, p.Me, rp); err != nil {
 			return err
+		}
+	case "environments":
+		envs, err := u.F.Environments(ctx, p.Me, rp)
+		if err != nil {
+			return err
+		}
+		for _, e := range envs {
+			ss, err := u.F.EnvironmentSecrets(ctx, p.Me, rp, e.Name)
+			if err != nil {
+				return err
+			}
+			d.Environments = append(d.Environments, envForm{Environment: e, Secrets: ss})
 		}
 	case "mirrors":
 		ms, err := u.F.Mirrors(ctx, p.Me, rp)
@@ -241,6 +269,8 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 		default:
 			err = store.ErrNotFound
 		}
+	case "environments":
+		err = u.saveEnvironment(r, p, do)
 	case "mirrors":
 		err = u.saveMirror(r, p, do)
 	case "hooks":
@@ -290,6 +320,34 @@ func (u *UI) saveAccess(r *http.Request, p page, do string) error {
 			return err
 		}
 		return u.F.RemoveCollaborator(r.Context(), p.Me, p.Repo.Repo, id)
+	}
+	return store.ErrNotFound
+}
+
+func (u *UI) saveEnvironment(r *http.Request, p page, do string) error {
+	ctx, rp := r.Context(), p.Repo.Repo
+	switch do {
+	case "set":
+		wait, err := forge.ParseEnvironmentWait(line(r, "wait"))
+		if err != nil {
+			return err
+		}
+		_, err = u.F.SetEnvironment(ctx, p.Me, rp, store.Environment{
+			Name:             line(r, "name"),
+			URL:              line(r, "url"),
+			Refs:             splitListField(text(r, "refs")),
+			Approvers:        splitListField(text(r, "approvers")),
+			WaitSeconds:      wait,
+			AllowSelfApprove: ticked(r, "allow_self_approve"),
+			ProtectedOnly:    ticked(r, "protected_only"),
+		})
+		return err
+	case "remove":
+		return u.F.DeleteEnvironment(ctx, p.Me, rp, r.PostFormValue("id"))
+	case "secret-set":
+		return u.F.SetEnvironmentSecret(ctx, p.Me, rp, line(r, "env"), line(r, "name"), text(r, "value"))
+	case "secret-remove":
+		return u.F.DeleteEnvironmentSecret(ctx, p.Me, rp, line(r, "file"), r.PostFormValue("id"))
 	}
 	return store.ErrNotFound
 }

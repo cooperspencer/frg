@@ -77,6 +77,9 @@ func (p *RunPage) Keys() []Key {
 	} else {
 		k = append(k, Key{"enter", "log"}, Key{"/", "filter"}, Key{"f", "follow"})
 	}
+	if j := p.selectedJob(); j != nil && !j.Archived && j.Status == store.StatusReview {
+		k = append(k, Key{"A", "approve deploy"}, Key{"x", "reject deploy"})
+	}
 	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"r", "retry job"}, Key{"m", "start job"}, Key{"a", "artifacts"}, Key{"s", "spec"})
 }
 
@@ -110,6 +113,9 @@ func (p *RunPage) loadJobs() {
 			p.all = append(p.all, j)
 		}
 		name := st.JobName(j, SanitizeLine(j.Name))
+		if j.Environment != "" {
+			name += st.Accent.Render(" [" + SanitizeLine(j.Environment) + "]")
+		}
 		if j.Archived {
 			name += st.Faint.Render(fmt.Sprintf(" (previous #%d, attempt %d)", j.ID, j.Attempt))
 		} else if j.Attempt > 1 {
@@ -117,6 +123,8 @@ func (p *RunPage) loadJobs() {
 		}
 		durText := dur(j.Duration())
 		switch j.Status {
+		case store.StatusReview:
+			durText = "review"
 		case store.StatusManual:
 			durText = "manual"
 		case store.StatusDelayed:
@@ -247,7 +255,7 @@ func (p *RunPage) renderLog() {
 		j := p.selectedJob()
 		switch {
 		case j == nil:
-		case j.Status == store.StatusQueued, j.Status == store.StatusManual, j.Status == store.StatusDelayed:
+		case j.Status == store.StatusQueued, j.Status == store.StatusManual, j.Status == store.StatusDelayed, j.Status == store.StatusReview:
 			raw = p.ctx.St.Faint.Render(SanitizeText(p.waiting[j.ID]))
 		case j.Status == store.StatusBlocked:
 			raw = p.ctx.St.Faint.Render("Waiting for: " + strings.Join(j.Needs, ", "))
@@ -416,7 +424,30 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 		case "c":
 			return p, do(func() error { return f.CancelRun(c, p.ctx.User, p.repo, p.run) }, "cancellation requested", refreshCmd)
 		case "A":
+			if p.run.Status == store.StatusApproval {
+				return p, approveRun(p.ctx, p.repo, p.run)
+			}
+			if j := p.selectedJob(); j != nil && !j.Archived && j.Status == store.StatusReview {
+				run := p.run
+				q := fmt.Sprintf("Approve deployment of %s (%s) to %s?", SanitizeLine(j.Name), shortSHA(run.SHA), SanitizeLine(j.Environment))
+				return p, push(NewConfirm(p.ctx, q, func() tea.Cmd {
+					return do(func() error { _, err := f.ApproveDeployment(c, p.ctx.User, p.repo, run, j.ID); return err }, "approved deployment to "+SanitizeLine(j.Environment), refreshCmd)
+				}))
+			}
 			return p, approveRun(p.ctx, p.repo, p.run)
+		case "x":
+			if j := p.selectedJob(); j != nil && !j.Archived && j.Status == store.StatusReview {
+				run := p.run
+				return p, push(NewForm(p.ctx, "Reject deployment to "+SanitizeLine(j.Environment), []*Field{
+					{Label: "Reason", Placeholder: "optional comment"},
+				}, func(v map[string]string) (tea.Cmd, error) {
+					if _, err := f.RejectDeployment(c, p.ctx.User, p.repo, run, j.ID, v["Reason"]); err != nil {
+						return nil, err
+					}
+					return tea.Sequence(pop, toast("rejected deployment to "+SanitizeLine(j.Environment)), refreshCmd), nil
+				}))
+			}
+			return p, nil
 		case "m":
 			if j := p.selectedJob(); j != nil {
 				run := p.run
@@ -515,6 +546,9 @@ func (p *RunPage) View() string {
 	jobTitle := "log"
 	if j := p.selectedJob(); j != nil {
 		jobTitle = st.StatusIcon(j.Status) + " " + st.JobName(j, SanitizeLine(j.Name))
+		if j.Environment != "" {
+			jobTitle += st.Accent.Render(" · env " + SanitizeLine(j.Environment))
+		}
 		if j.Archived {
 			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d (previous)", j.Attempt))
 		} else if j.Attempt > 1 {
@@ -522,6 +556,9 @@ func (p *RunPage) View() string {
 		}
 		if j.ManualBy != "" {
 			jobTitle += st.Faint.Render(" · started by " + SanitizeLine(j.ManualBy))
+		}
+		if j.ApprovedBy != "" {
+			jobTitle += st.Faint.Render(" · approved by " + SanitizeLine(j.ApprovedBy))
 		}
 		if j.Status == store.StatusDelayed && !j.DueAt.IsZero() {
 			jobTitle += st.Faint.Render(" · due " + j.DueAt.UTC().Format(time.RFC3339))

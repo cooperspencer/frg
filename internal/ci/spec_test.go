@@ -449,3 +449,59 @@ func TestManualDelayValidation(t *testing.T) {
 		t.Fatalf("expanded specs: %+v", specs)
 	}
 }
+
+func TestEnvironmentSpecValidationAndDeploys(t *testing.T) {
+	for _, bad := range []string{
+		`environment: ""`,
+		`environment: "bad/name"`,
+		`environment: "-leading"`,
+		`environment: {name: ""}`,
+		`environment: {name: prod, url: "ftp://example.com"}`,
+		`environment: {name: prod, url: "https://example.com/with space"}`,
+		`environment: prod, retry: 1`,
+		`environment: prod, retry: {max: 1, when: runner_lost}`,
+	} {
+		if _, err := Parse([]byte("jobs: {a: {image: a, steps: [ok], " + bad + "}}")); err == nil {
+			t.Errorf("accepted invalid %q", bad)
+		}
+	}
+	p, err := Parse([]byte(`
+jobs:
+  simple:
+    image: alpine
+    environment: production
+    steps: [echo hi]
+  mapped:
+    image: alpine
+    matrix: {env: [staging, prod]}
+    environment:
+      name: ${{ matrix.env }}
+      url: https://${{ matrix.env }}.example.com
+    steps: [echo hi]
+`))
+	if err != nil {
+		t.Fatalf("valid environment spec failed: %v", err)
+	}
+	if len(p.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", p.Warnings)
+	}
+	specs := p.Expand("deploy")
+	if len(specs) != 3 {
+		t.Fatalf("want 3 expanded specs, got %d", len(specs))
+	}
+	if specs[0].Environment != "production" || specs[0].EnvironmentURL != "" {
+		t.Fatalf("simple spec: %+v", specs[0])
+	}
+	if !specs[0].Deploys() {
+		t.Error("environment job must report Deploys() == true")
+	}
+	if specs[0].AutoRetry(store.StatusError, true, 0) || specs[0].AutoRetry(store.StatusFailure, false, 0) {
+		t.Error("environment job must never auto-retry or auto-requeue")
+	}
+	if specs[1].Environment != "staging" || specs[1].EnvironmentURL != "https://staging.example.com" {
+		t.Fatalf("matrix cell 1: %+v", specs[1])
+	}
+	if specs[2].Environment != "prod" || specs[2].EnvironmentURL != "https://prod.example.com" {
+		t.Fatalf("matrix cell 2: %+v", specs[2])
+	}
+}
