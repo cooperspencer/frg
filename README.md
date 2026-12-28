@@ -470,6 +470,35 @@ names that lead outside the workspace, and the artifacts of one job unpack to at
 100,000 files (`--max-download-mb`, `--max-download-files` of the runner). The server streams them
 from disk. Runners older than this version can't take such jobs: the job fails and says so.
 
+#### Manual and delayed jobs
+
+Set `when: manual` on a job so it waits for a repository writer once its `needs`
+and `if:` conditions permit it to run. Start a waiting job with the **Start job**
+button on the run page, `m` in the TUI, `ssh host ci start owner/repo 42 <job>`,
+or `POST .../runs/42/jobs/<id>/start`. The starter's username is recorded on the
+job and in repository activity. A manual job has no automatic retries (including
+on lost runners) and needs a fresh start on every retry or rerun.
+
+Alternatively, set `delay: 15m` to hold a job for a duration between `1s` and
+`168h` (7 days) from when its dependencies and `if:` conditions first allow it
+to run (`when: manual` and `delay:` are mutually exclusive). The server persists
+the due timestamp in SQLite and schedules all delayed jobs with a single timer
+set to the earliest due deadline — no polling and no runner is occupied while
+waiting. Both manual and delayed waiting states survive server restarts, and a
+writer can also start a delayed job early with **Start now** / `ci start` / `m`
+/ `POST .../start` (recording who started it).
+
+Runs waiting on fork pull request approval (`approval`) must be approved before
+any manual or delayed job can enter its waiting state or be started. Cancelling
+a run cancels its waiting manual and delayed jobs.
+
+**Run status and required checks.** While any manual or delayed job is waiting,
+its run stays `pending` (if no jobs have finished yet) or `running` (if earlier
+jobs have finished), never `success`. Branch protection required checks therefore
+wait until required manual or delayed jobs actually run and succeed. If a manual
+or delayed job should not block pull request merges, put it in a separate
+pipeline file and list only your automated check pipelines in `required_checks`.
+
 #### Retries and job history
 
 A job can request up to three automatic retries with `retry: 2` or

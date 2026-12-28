@@ -231,10 +231,12 @@ type jobDTO struct {
 	ExitCode    int        `json:"exit_code"`
 	Attempt     int        `json:"attempt"`
 	RetryReason string     `json:"retry_reason,omitempty"`
+	ManualBy    string     `json:"manual_by,omitempty"`
+	DueAt       *time.Time `json:"due_at,omitempty"`
 	Needs       []string   `json:"needs,omitempty"`
 	Started     *time.Time `json:"started_at,omitempty"`
 	Finished    *time.Time `json:"finished_at,omitempty"`
-	Waiting     string     `json:"waiting,omitempty"` // queued: what for
+	Waiting     string     `json:"waiting,omitempty"` // queued, manual or delayed: what for
 }
 
 func optTime(t time.Time) *time.Time {
@@ -252,7 +254,7 @@ func toRun(r *store.Run) runDTO {
 
 func toJob(j *store.Job) jobDTO {
 	return jobDTO{ID: j.ID, Key: j.Key, Name: j.Name, Status: j.Status, Runner: j.Runner, ExitCode: j.ExitCode, Attempt: j.Attempt,
-		RetryReason: j.RetryReason, Needs: j.Needs, Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
+		RetryReason: j.RetryReason, ManualBy: j.ManualBy, DueAt: optTime(j.DueAt), Needs: j.Needs, Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
 }
 
 // ---------------------------------------------------------------- routes
@@ -355,6 +357,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/cancel", "ci:write", s.cancelRun)
 	h("POST "+R+"/runs/{n}/approve", "ci:write", s.approveRun)
 	h("POST "+R+"/runs/{n}/rerun", "ci:write", s.rerunRun)
+	h("POST "+R+"/runs/{n}/jobs/{id}/start", "ci:write", s.startJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
@@ -1603,6 +1606,23 @@ func (s *Server) rerunRun(w http.ResponseWriter, r *http.Request, u *store.User)
 		return err
 	}
 	w.WriteHeader(202)
+	return nil
+}
+
+func (s *Server) startJob(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, run, err := s.run(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	j, err := s.F.StartJob(r.Context(), u, rp, run, id)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 202, toJob(j))
 	return nil
 }
 

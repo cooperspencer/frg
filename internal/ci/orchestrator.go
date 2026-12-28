@@ -43,6 +43,9 @@ type Orchestrator struct {
 	// StaleAfter is how long a running job may go without a heartbeat before
 	// it is considered lost (runner crashed or lost connectivity).
 	StaleAfter time.Duration
+
+	wakeOnce sync.Once
+	wake     chan struct{}
 }
 
 // Trigger describes why runs should be created.
@@ -167,14 +170,15 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		}
 		specs := p.Expand(name)
 		var jobs []store.NewJob
-		conditional := false
+		gated := false
 		for _, s := range specs {
 			if t.FromFork {
 				s.Secrets, s.Fork = nil, true
 			}
 			b, _ := json.Marshal(s)
-			conditional = conditional || s.Condition != ""
-			jobs = append(jobs, store.NewJob{Blocked: s.Condition != "", Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
+			blocked := s.Condition != "" || s.When != "" || s.Delay > 0
+			gated = gated || blocked
+			jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels})
 		}
 		status := ""
 		if t.Hold {
@@ -195,7 +199,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		if err != nil {
 			return runs, err
 		}
-		if conditional && !t.Hold {
+		if gated && !t.Hold {
 			if err := o.Advance(ctx, r.ID); err != nil { // wakes runners
 				return runs, err
 			}
@@ -299,6 +303,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 					if err := o.Store.StopMatrix(ctx, runID, key); err != nil {
 						return err
 					}
+					o.wakeTimer()
 					progress = true
 				}
 				break
@@ -323,6 +328,22 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) e
 			}
 			if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
 				next = store.StatusSkipped
+			}
+			if next == store.StatusQueued {
+				switch {
+				case spec.When == "manual" && j.ManualBy == "":
+					next = store.StatusManual
+				case spec.Delay > 0 && j.DueAt.IsZero():
+					ok, err := o.Store.DelayJob(ctx, j.ID, time.Now().Add(spec.Delay))
+					if err != nil {
+						return err
+					}
+					if ok {
+						progress = true
+						o.wakeTimer()
+					}
+					continue
+				}
 			}
 			ok, err := o.Store.UnblockJob(ctx, j, next)
 			if err != nil {
@@ -387,7 +408,7 @@ func aggregate(jobs []*store.Job) string {
 			approval = true
 		case store.StatusRunning:
 			running = true
-		case store.StatusQueued, store.StatusBlocked:
+		case store.StatusQueued, store.StatusBlocked, store.StatusManual, store.StatusDelayed:
 			waiting = true
 		case store.StatusFailure:
 			failure = failure || !allowedFailure(j)
@@ -474,6 +495,8 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 		msg := fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)
 		if nextID > 0 {
 			msg += fmt.Sprintf("\x1b[33m[frg] requeued as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)
+		} else if spec.When == "manual" {
+			msg += "\x1b[33m[frg] not requeued automatically: manual jobs must be retried and started manually\x1b[0m\n"
 		} else if spec.Deploys() {
 			msg += "\x1b[33m[frg] not requeued automatically: deployment and package publishing jobs must be retried manually\x1b[0m\n"
 		}
@@ -503,6 +526,7 @@ func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 	if err := o.Store.CancelRun(ctx, runID); err != nil {
 		return err
 	}
+	o.wakeTimer()
 	return o.advance(ctx, runID, true)
 }
 
@@ -641,14 +665,106 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 func (o *Orchestrator) Loop(ctx context.Context) {
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
+	wake := o.timerWake()
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
+	var id, runID int64
+	var alarm <-chan time.Time
+	refresh := true
 	for {
+		if refresh {
+			var due time.Time
+			var err error
+			id, runID, due, err = o.Store.NextDelayed(ctx)
+			refresh = err != nil
+			alarm = nil
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				o.Log.Error().Err(err).Msg("finding next delayed job")
+			} else if id != 0 {
+				d := time.Until(due)
+				if d < 0 {
+					d = 0
+				}
+				timer.Reset(d)
+				alarm = timer.C
+			} else {
+				timer.Stop()
+			}
+		}
 		select {
+		case <-wake:
+			refresh = true
+		case <-alarm:
+			if err := o.releaseDelayed(ctx, runID, id); err != nil && !errors.Is(err, store.ErrNotFound) {
+				o.Log.Error().Err(err).Msg("starting delayed job")
+				// Don't spin if the database is temporarily unwritable.
+				timer.Reset(time.Second)
+			} else {
+				refresh = true
+			}
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			o.Reap(ctx)
 		}
 	}
+}
+
+// Wakeups coalesce. A single server timer tracks the earliest persisted deadline.
+func (o *Orchestrator) timerWake() chan struct{} {
+	o.wakeOnce.Do(func() { o.wake = make(chan struct{}, 1) })
+	return o.wake
+}
+
+func (o *Orchestrator) wakeTimer() {
+	select {
+	case o.timerWake() <- struct{}{}:
+	default:
+	}
+}
+
+// StartManual releases a waiting manual or delayed job on behalf of actor.
+func (o *Orchestrator) StartManual(ctx context.Context, runID, id int64, actor string) (*store.Job, error) {
+	if actor == "" || id <= 0 {
+		return nil, store.ErrNotFound
+	}
+	defer o.runs.lock(runID)()
+	j, err := o.Store.JobByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if j.RunID != runID || j.Archived {
+		return nil, store.ErrNotFound
+	}
+	if j.Status == store.StatusApproval {
+		return nil, fmt.Errorf("job %s is waiting for pull request approval", j.Name)
+	}
+	if j.Status != store.StatusManual && j.Status != store.StatusDelayed {
+		return nil, fmt.Errorf("job %s is %s: only a waiting manual or delayed job can be started", j.Name, j.Status)
+	}
+	wasDelayed := j.Status == store.StatusDelayed
+	if err := o.Store.ReleaseJob(ctx, runID, id, actor); err != nil {
+		return nil, err
+	}
+	if err := o.advance(ctx, runID, true); err != nil {
+		return nil, err
+	}
+	if wasDelayed {
+		o.wakeTimer()
+	}
+	return o.Store.JobByID(ctx, id)
+}
+
+func (o *Orchestrator) releaseDelayed(ctx context.Context, runID, id int64) error {
+	defer o.runs.lock(runID)()
+	if err := o.Store.ReleaseJob(ctx, runID, id, ""); err != nil {
+		return err
+	}
+	return o.advance(ctx, runID, true)
 }
 
 func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {

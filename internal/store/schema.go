@@ -807,4 +807,11 @@ ALTER TABLE pipeline_runs ADD COLUMN head_sha TEXT NOT NULL DEFAULT '';
 ALTER TABLE pipeline_runs ADD COLUMN base_sha TEXT NOT NULL DEFAULT '';
 CREATE INDEX pipeline_runs_pr_merge ON pipeline_runs(repo_id, pr_number, head_sha, base_sha, id DESC) WHERE pr_number > 0 AND head_sha <> '';
 `,
+
+	// 36: manual starters and delayed job deadlines survive a server restart.
+	`
+ALTER TABLE jobs ADD COLUMN manual_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN due_at INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX jobs_due ON jobs(due_at) WHERE archived=0 AND status='delayed';
+`,
 }

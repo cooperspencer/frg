@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
@@ -76,7 +77,7 @@ func (p *RunPage) Keys() []Key {
 	} else {
 		k = append(k, Key{"enter", "log"}, Key{"/", "filter"}, Key{"f", "follow"})
 	}
-	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"r", "retry job"}, Key{"a", "artifacts"}, Key{"s", "spec"})
+	return append(k, Key{"c", "cancel"}, Key{"R", "rerun"}, Key{"F", "rerun failed"}, Key{"r", "retry job"}, Key{"m", "start job"}, Key{"a", "artifacts"}, Key{"s", "spec"})
 }
 
 func (p *RunPage) Capturing() bool { return p.jobs.Filtering() }
@@ -114,7 +115,14 @@ func (p *RunPage) loadJobs() {
 		} else if j.Attempt > 1 {
 			name += st.Faint.Render(fmt.Sprintf(" (attempt %d)", j.Attempt))
 		}
-		rows = append(rows, Row{Cols: []string{st.StatusIcon(j.Status), name, st.Duration(dur(j.Duration()), j.Status)}, Filter: j.Name, Data: j})
+		durText := dur(j.Duration())
+		switch j.Status {
+		case store.StatusManual:
+			durText = "manual"
+		case store.StatusDelayed:
+			durText = "delayed"
+		}
+		rows = append(rows, Row{Cols: []string{st.StatusIcon(j.Status), name, st.Duration(durText, j.Status)}, Filter: j.Name, Data: j})
 	}
 	if len(jobs) == 0 {
 		p.jobs.Empty = "no jobs"
@@ -239,7 +247,7 @@ func (p *RunPage) renderLog() {
 		j := p.selectedJob()
 		switch {
 		case j == nil:
-		case j.Status == store.StatusQueued:
+		case j.Status == store.StatusQueued, j.Status == store.StatusManual, j.Status == store.StatusDelayed:
 			raw = p.ctx.St.Faint.Render(SanitizeText(p.waiting[j.ID]))
 		case j.Status == store.StatusBlocked:
 			raw = p.ctx.St.Faint.Render("Waiting for: " + strings.Join(j.Needs, ", "))
@@ -409,6 +417,12 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 			return p, do(func() error { return f.CancelRun(c, p.ctx.User, p.repo, p.run) }, "cancellation requested", refreshCmd)
 		case "A":
 			return p, approveRun(p.ctx, p.repo, p.run)
+		case "m":
+			if j := p.selectedJob(); j != nil {
+				run := p.run
+				return p, do(func() error { _, err := f.StartJob(c, p.ctx.User, p.repo, run, j.ID); return err }, "starting "+SanitizeLine(j.Name), refreshCmd)
+			}
+			return p, nil
 		case "r":
 			if j := p.selectedJob(); j != nil {
 				run := p.run
@@ -505,6 +519,12 @@ func (p *RunPage) View() string {
 			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d (previous)", j.Attempt))
 		} else if j.Attempt > 1 {
 			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d", j.Attempt))
+		}
+		if j.ManualBy != "" {
+			jobTitle += st.Faint.Render(" · started by " + SanitizeLine(j.ManualBy))
+		}
+		if j.Status == store.StatusDelayed && !j.DueAt.IsZero() {
+			jobTitle += st.Faint.Render(" · due " + j.DueAt.UTC().Format(time.RFC3339))
 		}
 		if j.Runner != "" {
 			jobTitle += st.Faint.Render(" on " + SanitizeLine(j.Runner))

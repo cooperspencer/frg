@@ -21,7 +21,7 @@ func (s *Styles) statusStyle(status string) lipgloss.Style {
 		return s.StatusFail
 	case store.StatusRunning:
 		return s.StatusRun
-	case store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
 		return s.StatusWait
 	case store.StatusApproval:
 		return s.Label
@@ -35,6 +35,8 @@ var badgeLabel = map[string]string{
 	store.StatusError:     "error",
 	store.StatusRunning:   "running",
 	store.StatusQueued:    "queued",
+	store.StatusManual:    "manual",
+	store.StatusDelayed:   "delayed",
 	store.StatusPending:   "pending",
 	store.StatusBlocked:   "pending",
 	store.StatusCancelled: "cancelled",
@@ -53,7 +55,7 @@ func (s *Styles) StatusBadge(status string) string {
 		bg = s.th.Red
 	case store.StatusRunning:
 		bg = s.th.Yellow
-	case store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
 		bg = s.th.Blue
 	case store.StatusApproval:
 		bg = s.th.Accent
@@ -94,7 +96,7 @@ func (s *Styles) JobName(j *store.Job, name string) string {
 		return s.StatusRun.Bold(true).Render(name)
 	case store.StatusSkipped, store.StatusCancelled:
 		return s.Faint.Render(name)
-	case store.StatusQueued, store.StatusBlocked, store.StatusPending, store.StatusApproval:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusBlocked, store.StatusPending, store.StatusApproval:
 		return s.Subtle.Render(name)
 	}
 	return name
@@ -196,7 +198,7 @@ func (s *Styles) StageGraph(jobs []*store.Job, width int) string {
 // cell colours the whole group).
 func worst(js []*store.Job) *store.Job {
 	rank := map[string]int{store.StatusFailure: 7, store.StatusError: 7, store.StatusRunning: 6, store.StatusApproval: 5,
-		store.StatusQueued: 4, store.StatusPending: 4, store.StatusBlocked: 4, store.StatusCancelled: 3, store.StatusSkipped: 2, store.StatusSuccess: 1}
+		store.StatusManual: 4, store.StatusDelayed: 4, store.StatusQueued: 4, store.StatusPending: 4, store.StatusBlocked: 4, store.StatusCancelled: 3, store.StatusSkipped: 2, store.StatusSuccess: 1}
 	out := js[0]
 	for _, j := range js[1:] {
 		if rank[j.Status] > rank[out.Status] {

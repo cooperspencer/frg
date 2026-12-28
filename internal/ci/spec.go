@@ -36,6 +36,7 @@ const (
 	MaxJobDownloads  = 32  // maximum download entries per job
 	MaxDownloadNames = 100 // maximum artifact names per download entry
 	MaxJobTimeout    = 24 * time.Hour
+	MaxJobDelay      = 7 * 24 * time.Hour // 168h
 )
 
 func IsPipelineFile(p string) bool {
@@ -175,6 +176,8 @@ type Job struct {
 	Services   map[string]*Service `yaml:"services"`
 	Cache      *Cache              `yaml:"cache"`
 	Timeout    string              `yaml:"timeout"`
+	When       string              `yaml:"when"`
+	Delay      string              `yaml:"delay"`
 	Retry      *Retry              `yaml:"retry"`
 	Deployment bool                `yaml:"deployment"`
 	If         string              `yaml:"if"` // "always" runs even if needs failed
@@ -298,7 +301,7 @@ func (s *JobSpec) Deploys() bool {
 // get another attempt after autoCount previous automatic attempts. stale is
 // true when its runner stopped responding.
 func (s *JobSpec) AutoRetry(status string, stale bool, autoCount int) bool {
-	if s.Deploys() {
+	if s.Deploys() || s.When == "manual" {
 		return false
 	}
 	r := Retry{Max: 1, When: StringList{RetryRunnerLost}}
@@ -538,6 +541,8 @@ type JobSpec struct {
 	Labels           []string          `json:"labels"`
 	Needs            []string          `json:"needs"`
 	Matrix           map[string]string `json:"matrix,omitempty"`
+	When             string            `json:"when,omitempty"`
+	Delay            time.Duration     `json:"delay,omitempty"`
 	Retry            *Retry            `json:"retry,omitempty"`
 	Deployment       bool              `json:"deployment,omitempty"`
 	Always           bool              `json:"always,omitempty"`
@@ -694,12 +699,24 @@ func (p *Pipeline) validate() error {
 		if err := j.checkControls(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
 		}
+		if j.When != "" && j.When != "manual" {
+			return fmt.Errorf("job %q: when must be manual", k)
+		}
+		if j.Delay != "" {
+			delay, err := time.ParseDuration(j.Delay)
+			if err != nil || delay < time.Second || delay > MaxJobDelay {
+				return fmt.Errorf("job %q: delay must be between 1s and %s", k, MaxJobDelay)
+			}
+			if j.When != "" {
+				return fmt.Errorf("job %q: choose either when: manual or delay", k)
+			}
+		}
 		if j.Retry != nil {
 			if err := j.Retry.check(); err != nil {
 				return fmt.Errorf("job %q: %w", k, err)
 			}
-			if j.Retry.Max > 0 && (j.Deployment || len(j.Packages) > 0) {
-				return fmt.Errorf("job %q: deployments and package publishing cannot be automatically retried", k)
+			if j.Retry.Max > 0 && (j.When == "manual" || j.Deployment || len(j.Packages) > 0) {
+				return fmt.Errorf("job %q: manual jobs, deployments and package publishing cannot be automatically retried", k)
 			}
 		}
 		if err := j.Cache.Validate(); err != nil {
@@ -1040,6 +1057,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			for _, d := range j.Download {
 				downloads = append(downloads, d.expand(cell))
 			}
+			delay, _ := time.ParseDuration(j.Delay)
 			timeout := time.Hour
 			if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
@@ -1048,7 +1066,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
 				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
-				Retry: j.Retry, Deployment: j.Deployment,
+				When: j.When, Delay: delay, Retry: j.Retry, Deployment: j.Deployment,
 			})
 		}
 	}

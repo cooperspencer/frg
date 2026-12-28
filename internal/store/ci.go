@@ -12,6 +12,8 @@ import (
 
 // Run and job states.
 const (
+	StatusManual  = "manual"
+	StatusDelayed = "delayed"
 	StatusBlocked = "blocked"
 	// StatusApproval: the run (and its jobs) waits for someone with write
 	// access to approve it, e.g. a pull request from a fork by an outsider.
@@ -440,6 +442,8 @@ type Job struct {
 	OriginalID  int64
 	AutoCount   int
 	RetryReason string
+	ManualBy    string
+	DueAt       time.Time
 	Heartbeat   time.Time
 	StartedAt   time.Time
 	FinishedAt  time.Time
@@ -475,15 +479,18 @@ func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 }
 
 const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
-	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason FROM jobs j`
+	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason, j.manual_by, j.due_at FROM jobs j`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
 	var needs, labels string
-	var hb, st, f int64
+	var due, hb, st, f int64
 	if err := sc.Scan(&j.ID, &j.RunID, &j.Key, &j.Name, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
-		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason); err != nil {
+		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason, &j.ManualBy, &due); err != nil {
 		return nil, notFound(err)
+	}
+	if due > 0 {
+		j.DueAt = time.Unix(0, due)
 	}
 	j.Needs, j.Labels = splitList(needs), splitList(labels)
 	j.Heartbeat, j.StartedAt, j.FinishedAt = time.Unix(hb, 0), time.Unix(st, 0), time.Unix(f, 0)
@@ -555,7 +562,9 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND (NOT json_valid(spec) OR (
+			COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
+		)) THEN 'queued' ELSE 'blocked' END
 		WHERE run_id=? AND archived=0 AND status=?`, runID, StatusApproval); err != nil {
 		return err
 	}
@@ -956,7 +965,7 @@ func (s *Store) CancelRun(ctx context.Context, runID int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled' WHERE run_id=? AND archived=0 AND status IN ('queued','blocked','approval')`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled' WHERE run_id=? AND archived=0 AND status IN ('queued','blocked','approval','manual','delayed')`, runID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1 WHERE run_id=? AND archived=0 AND status='running'`, runID); err != nil {
@@ -979,7 +988,9 @@ func newAttempt(ctx context.Context, tx *sql.Tx, id int64, automatic bool, reaso
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason)
  SELECT run_id,key,name,spec,needs,labels,
- CASE WHEN needs='' AND (NOT json_valid(spec) OR json_extract(spec,'$.condition') IS NULL) THEN 'queued' ELSE 'blocked' END,
+ CASE WHEN needs='' AND (NOT json_valid(spec) OR (
+  COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
+ )) THEN 'queued' ELSE 'blocked' END,
  attempt+1, COALESCE(original_id,id), CASE WHEN ? THEN auto_count+1 ELSE 0 END, ? FROM jobs WHERE id=?`, automatic, reason, id)
 	if err != nil {
 		return 0, err

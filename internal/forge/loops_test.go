@@ -268,6 +268,7 @@ func TestLostNonRetriableJobs(t *testing.T) {
 			{"deployment", `{"deployment":true}`},
 			{"packages", `{"packages":[{"files":["dist/*"]}]}`},
 			{"retry-zero", `{"retry":{"max":0}}`},
+			{"manual", `{"when":"manual"}`},
 		} {
 			run, err := e.f.Store.CreateRun(ctx, &store.Run{RepoID: e.r.ID, Pipeline: "p"}, e.admin.ID, []store.NewJob{{Key: tc.name, Name: tc.name, Spec: tc.spec}})
 			if err != nil {
@@ -281,6 +282,172 @@ func TestLostNonRetriableJobs(t *testing.T) {
 			time.Sleep(time.Hour)
 			e.f.CI.Reap(ctx)
 			e.want(run, "error: "+tc.name+"=error")
+		}
+	})
+}
+
+func TestJobWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newLoopEnv(t)
+		f := e.f
+		ctx := t.Context()
+		must := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		reader, err := f.Store.CreateUser(ctx, "reader", false, false)
+		must(err)
+		must(f.Store.SetCollaborator(ctx, e.r.ID, reader.ID, "read"))
+
+		run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: e.r.ID, Pipeline: "p", Status: store.StatusApproval}, e.admin.ID, []store.NewJob{
+			{Key: "start", Name: "start", Spec: `{"when":"manual"}`, Blocked: true},
+			{Key: "after", Name: "after", Needs: []string{"start"}, Spec: `{"delay":5000000000}`, Blocked: true},
+			{Key: "final", Name: "final", Needs: []string{"after"}, Spec: `{}`},
+		})
+		must(err)
+		jobs, err := f.Store.Jobs(ctx, run.ID)
+		must(err)
+
+		// Unapproved fork run cannot be bypassed by StartJob.
+		if _, err := f.StartJob(ctx, e.admin, e.r, run, jobs[0].ID); err == nil {
+			t.Fatal("started manual job while run awaited fork approval")
+		}
+		e.want(run, "approval: start=approval after=approval final=approval")
+
+		must(f.ApproveRun(ctx, e.admin, e.r, run))
+		run, err = f.Store.RunByID(ctx, run.ID)
+		must(err)
+		e.want(run, "pending: start=manual after=blocked final=blocked")
+
+		// Waiting manual job occupies no runner.
+		if j, err := f.ClaimJob(ctx, e.runner.ID, nil); !errors.Is(err, store.ErrNotFound) || j != nil {
+			t.Fatalf("runner claimed waiting manual job: %+v %v", j, err)
+		}
+
+		// Anonymous and read-only users cannot start manual jobs.
+		if _, err := f.StartJob(ctx, nil, e.r, run, jobs[0].ID); !errors.Is(err, ErrForbidden) {
+			t.Errorf("anonymous start: %v", err)
+		}
+		if _, err := f.StartJob(ctx, reader, e.r, run, jobs[0].ID); !errors.Is(err, ErrForbidden) {
+			t.Errorf("reader start: %v", err)
+		}
+		// Blocked downstream job cannot be started before its needs pass.
+		if _, err := f.StartJob(ctx, e.admin, e.r, run, jobs[1].ID); err == nil {
+			t.Error("started blocked downstream job")
+		}
+
+		// Writer starts manual job; starter is recorded on job and in activity events.
+		started, err := f.StartJob(ctx, e.admin, e.r, run, jobs[0].ID)
+		must(err)
+		if started.Status != store.StatusQueued || started.ManualBy != e.admin.Name {
+			t.Fatalf("started job: %+v", started)
+		}
+		if _, err := f.StartJob(ctx, e.admin, e.r, run, jobs[0].ID); err == nil {
+			t.Error("started manual job twice")
+		}
+		events, err := f.Store.RepoEvents(ctx, e.r.ID, 10)
+		must(err)
+		if len(events) == 0 || !strings.Contains(events[0].Summary, "admin started job start") {
+			t.Errorf("missing audit event for manual start: %+v", events)
+		}
+
+		j := e.assign(jobs[0].ID)
+		if j.ManualBy != e.admin.Name {
+			t.Error("missing starter on assigned job")
+		}
+		must(f.CI.JobFinished(ctx, j, store.StatusSuccess, 0))
+		e.want(run, "running: start=success after=delayed final=blocked")
+
+		// Waiting delayed job occupies no runner.
+		if claimed, err := f.ClaimJob(ctx, e.runner.ID, nil); !errors.Is(err, store.ErrNotFound) || claimed != nil {
+			t.Fatalf("runner claimed waiting delayed job: %+v %v", claimed, err)
+		}
+
+		// A fresh server reconstructs the single timer from SQLite, preserving elapsed time.
+		time.Sleep(3 * time.Second)
+		f2, err := New(f.Cfg, f.Log)
+		must(err)
+		defer f2.Close()
+		loop, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { f2.CI.Loop(loop); close(done) }()
+		defer func() { stop(); <-done }()
+
+		time.Sleep(time.Second)
+		e.want(run, "running: start=success after=delayed final=blocked")
+		time.Sleep(2 * time.Second)
+		e.want(run, "running: start=success after=queued final=blocked")
+
+		// Completing delayed job unblocks downstream final job.
+		afterJob := e.assign(jobs[1].ID)
+		must(f2.CI.JobFinished(ctx, afterJob, store.StatusSuccess, 0))
+		e.want(run, "running: start=success after=success final=queued")
+		finalJob := e.assign(jobs[2].ID)
+		must(f2.CI.JobFinished(ctx, finalJob, store.StatusSuccess, 0))
+		e.want(run, "success: start=success after=success final=success")
+
+		// Rerun resets manual and delayed state; starting a delayed job early records starter and runs immediately.
+		must(f2.RerunRun(ctx, e.admin, e.r, run, false))
+		e.want(run, "pending: start=manual after=blocked final=blocked")
+		jobs2, err := f2.Store.Jobs(ctx, run.ID)
+		must(err)
+		_, err = f2.StartJob(ctx, e.admin, e.r, run, jobs2[0].ID)
+		must(err)
+		j2, err := f2.CI.Assign(ctx, e.runner.ID, jobs2[0].ID)
+		must(err)
+		must(f2.CI.JobFinished(ctx, j2, store.StatusSuccess, 0))
+		e.want(run, "running: start=success after=delayed final=blocked")
+		early, err := f2.StartJob(ctx, e.admin, e.r, run, jobs2[1].ID)
+		must(err)
+		if early.Status != store.StatusQueued || early.ManualBy != e.admin.Name {
+			t.Fatalf("early started delayed job: %+v", early)
+		}
+		e.want(run, "running: start=success after=queued final=blocked")
+
+		// Cancelling while waiting cancels manual/delayed jobs.
+		must(f2.CancelRun(ctx, e.admin, e.r, run))
+		e.want(run, "cancelled: start=success after=cancelled final=cancelled")
+		must(f2.RerunRun(ctx, e.admin, e.r, run, false))
+		e.want(run, "pending: start=manual after=blocked final=blocked")
+		must(f2.CancelRun(ctx, e.admin, e.r, run))
+		e.want(run, "cancelled: start=cancelled after=cancelled final=cancelled")
+	})
+}
+
+func TestManualDelayConditions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := newLoopEnv(t)
+		ctx := t.Context()
+		// Manual job with false if: skips immediately instead of waiting.
+		r1, err := e.f.Store.CreateRun(ctx, &store.Run{RepoID: e.r.ID, Pipeline: "p", Ref: "refs/heads/feat"}, e.admin.ID, []store.NewJob{
+			{Key: "deploy", Name: "deploy", Spec: `{"when":"manual","condition":"ref == 'refs/heads/main'"}`, Blocked: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.f.CI.Advance(ctx, r1.ID); err != nil {
+			t.Fatal(err)
+		}
+		e.want(r1, "success: deploy=skipped")
+
+		// Delayed job whose dependency fails skips instead of scheduling a delay.
+		r2, err := e.f.Store.CreateRun(ctx, &store.Run{RepoID: e.r.ID, Pipeline: "p", Ref: "refs/heads/main"}, e.admin.ID, []store.NewJob{
+			{Key: "build", Name: "build", Spec: `{}`},
+			{Key: "after", Name: "after", Needs: []string{"build"}, Spec: `{"delay":60000000000}`, Blocked: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		js, _ := e.f.Store.Jobs(ctx, r2.ID)
+		b := e.assign(js[0].ID)
+		if err := e.f.CI.JobFinished(ctx, b, store.StatusFailure, 1); err != nil {
+			t.Fatal(err)
+		}
+		e.want(r2, "failure: build=failure after=skipped")
+		if id, _, _, err := e.f.Store.NextDelayed(ctx); err != nil || id != 0 {
+			t.Errorf("skipped job scheduled delay: id=%d err=%v", id, err)
 		}
 	})
 }

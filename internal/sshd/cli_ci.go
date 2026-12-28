@@ -22,6 +22,7 @@ type ciCmds struct {
 	Trigger  ciTriggerCmd  `cmd:"" help:"Start a pipeline manually."`
 	Approve  ciApproveCmd  `cmd:"" help:"Run a held pull request run from a fork."`
 	Cancel   ciCancelCmd   `cmd:"" help:"Cancel a run."`
+	Start    ciStartCmd    `cmd:"" help:"Start a waiting manual or delayed job."`
 	Rerun    ciRerunCmd    `cmd:"" help:"Re-run a run."`
 	Retry    ciRetryCmd    `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
 	Artifact ciArtifactCmd `cmd:"" help:"Write an artifact to stdout."`
@@ -106,6 +107,9 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	}
 	waiting := c.F.WaitingFor(c.Ctx, r, run, jobs)
 	for _, j := range jobs {
+		if j.ManualBy != "" {
+			fmt.Fprintf(c.Out, "%s (#%d): started by %s\n", j.Name, j.ID, j.ManualBy)
+		}
 		if s := waiting[j.ID]; s != "" {
 			fmt.Fprintf(c.Out, "%s: %s\n", j.Name, s)
 		}
@@ -260,6 +264,40 @@ func (x *ciCancelCmd) Run(c *CLI) error {
 		return err
 	}
 	return c.F.CancelRun(c.Ctx, c.User, r, run)
+}
+
+type ciStartCmd struct {
+	runArgs `embed:""`
+	Job     string `arg:"" help:"The waiting manual or delayed job to start (key, name or id)."`
+}
+
+func (x *ciStartCmd) Run(c *CLI) error {
+	r, run, err := c.run(x.Repo, x.Number)
+	if err != nil {
+		return err
+	}
+	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	var sel []*store.Job
+	for _, j := range jobs {
+		if x.Job == j.Key || x.Job == j.Name || x.Job == strconv.FormatInt(j.ID, 10) {
+			sel = append(sel, j)
+		}
+	}
+	if len(sel) == 0 {
+		return fmt.Errorf("no matching current job")
+	}
+	if len(sel) > 1 {
+		return fmt.Errorf("%q matches %d jobs: pass the job id from ci view", x.Job, len(sel))
+	}
+	j, err := c.F.StartJob(c.Ctx, c.User, r, run, sel[0].ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "%s (#%d): %s\n", j.Name, j.ID, j.Status)
+	return nil
 }
 
 type ciRerunCmd struct {

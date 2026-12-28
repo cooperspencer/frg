@@ -235,7 +235,7 @@ func (s *Styles) StatusIcon(status string) string {
 		return s.StatusFail.Render("✗")
 	case store.StatusRunning:
 		return s.StatusRun.Render("●")
-	case store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
 		return s.StatusWait.Render("○")
 	case store.StatusApproval:
 		return s.Label.Render("◇")
@@ -262,7 +262,7 @@ func (s *Styles) StatusText(status string) string {
 		st = s.StatusFail
 	case store.StatusRunning:
 		st = s.StatusRun
-	case store.StatusQueued, store.StatusPending, store.StatusBlocked:
+	case store.StatusManual, store.StatusDelayed, store.StatusQueued, store.StatusPending, store.StatusBlocked:
 		st = s.StatusWait
 	case "merged", store.StatusApproval:
 		st = s.Label
