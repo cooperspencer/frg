@@ -339,7 +339,13 @@ from an earlier run are discarded. Runners also say which newer job features the
 
 ## Pipelines
 
-Put a pipeline in `.frg.yml` or any number in `.frg/pipelines/*.yml`:
+Put a pipeline in `.frg.yml` or any number in `.frg/pipelines/*.yml`. See
+[`docs/ci-cd.md`](docs/ci-cd.md) for the complete reference covering schema `version: 1`, `stages:`
+and DAG `needs:` bypass, `parallel: N` sharding, `defaults:`/`templates:`/`extends:`, typed
+`inputs:`, boolean `if:` expressions, job-level `paths:`, `when: delayed|always|on_failure|never`,
+pipeline `timeout:`, retry backoff, `interruptible:`, exclusive `resource_group:` locks, dry-run
+planning (`ci plan` / `POST .../ci/plan`), global queue (`ci queue`), and explicit run/job state
+machines.
 
 ```yaml
 name: ci
