@@ -108,7 +108,9 @@ func (d *dockerExecutor) waitService(ctx context.Context, s ci.Service) error {
 		if err == nil {
 			return nil
 		}
-		last = strings.TrimSpace(string(b))
+		if msg := strings.TrimSpace(string(b)); msg != "" {
+			last = msg
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
