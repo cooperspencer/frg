@@ -120,6 +120,15 @@ type Config struct {
 		// many days after their run finished (0 = kept as long as the repository).
 		KeepLogDays      int `yaml:"keep_log_days"`
 		KeepArtifactDays int `yaml:"keep_artifact_days"`
+		// AllowDebug enables interactive shell debugging into running CI jobs.
+		// Off by default so running jobs cannot be attached to unless opted in.
+		AllowDebug bool `yaml:"allow_debug"`
+		// DebugMaxMinutes caps how long a single interactive debug session can
+		// last (default 30, hard cap 60).
+		DebugMaxMinutes int `yaml:"debug_max_minutes"`
+		// DebugMaxSessions caps concurrent interactive debug sessions
+		// server-wide (default 4, hard cap 64).
+		DebugMaxSessions int `yaml:"debug_max_sessions"`
 	} `yaml:"ci"`
 
 	Mirror struct {
@@ -164,6 +173,12 @@ type Config struct {
 	} `yaml:"smtp"`
 }
 
+// Hard upper bounds for interactive job debugging configuration.
+const (
+	MaxDebugMinutes  = 60
+	MaxDebugSessions = 64
+)
+
 // ByInstallation is the value of settings that aren't given and whose default
 // depends on when the server was installed. forge.New replaces it.
 const ByInstallation = math.MinInt
@@ -191,6 +206,8 @@ func Default() *Config {
 	c.Log.Format, c.Log.Level = "pretty", "info"
 	c.CI.MaxArtifactMB = 256
 	c.CI.MaxLogMB = 16
+	c.CI.DebugMaxMinutes = 30
+	c.CI.DebugMaxSessions = 4
 	c.LFS.MaxObjectMB = 5120
 	c.SMTP.Port = 587
 	c.SMTP.TLS = "starttls"
@@ -311,6 +328,9 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_CI_MAX_REPO_ARTIFACTS_MB", &c.CI.MaxRepoArtifactsMB)
 	envInt("FRG_CI_KEEP_LOG_DAYS", &c.CI.KeepLogDays)
 	envInt("FRG_CI_KEEP_ARTIFACT_DAYS", &c.CI.KeepArtifactDays)
+	envBool("FRG_CI_ALLOW_DEBUG", &c.CI.AllowDebug)
+	envInt("FRG_CI_DEBUG_MAX_MINUTES", &c.CI.DebugMaxMinutes)
+	envInt("FRG_CI_DEBUG_MAX_SESSIONS", &c.CI.DebugMaxSessions)
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
@@ -340,6 +360,12 @@ func Load(path string) (*Config, error) {
 	}
 	if c.Packages.MaxBlobMB < 0 || c.Packages.MaxOwnerBytes < 0 || c.Packages.MaxTotalBytes < 0 || c.Packages.KeepDays < 0 || c.Packages.KeepVersions < 0 {
 		return nil, errors.New("config: packages limits and retention values can't be negative")
+	}
+	if c.CI.DebugMaxMinutes < 1 || c.CI.DebugMaxMinutes > MaxDebugMinutes {
+		return nil, fmt.Errorf("config: ci.debug_max_minutes must be between 1 and %d", MaxDebugMinutes)
+	}
+	if c.CI.DebugMaxSessions < 1 || c.CI.DebugMaxSessions > MaxDebugSessions {
+		return nil, fmt.Errorf("config: ci.debug_max_sessions must be between 1 and %d", MaxDebugSessions)
 	}
 	if err := c.loadMetricsToken(); err != nil {
 		return nil, err
@@ -502,6 +528,9 @@ ci:
   # max_repo_artifacts_mb: 10240  # and of all artifacts of a repository
   # keep_log_days: 180            # delete logs this many days after the run finished
   # keep_artifact_days: 180       # the same for artifacts, except the latest builds
+  allow_debug: false              # interactive shell debugging into running CI jobs (opt-in)
+  debug_max_minutes: 30           # max duration of one debug session (1–60)
+  debug_max_sessions: 4           # max concurrent debug sessions server-wide (1–64)
 mirror:
   allow_loopback: false  # let mirrors and webhooks connect to this machine (localhost)
   allow_private: false   # let mirrors and webhooks connect to private networks (RFC 1918, ULA, CGNAT)

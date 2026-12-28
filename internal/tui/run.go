@@ -277,6 +277,9 @@ func (p *RunPage) renderLog() {
 		raw = p.ctx.St.Faint.Render("Only the end of this log is shown. `ci logs` prints all of it.") + "\n\n" + raw
 	}
 	if j := p.selectedJob(); j != nil {
+		if p.ctx.F.CanDebugJob(p.ctx.Ctx, p.ctx.User, p.repo, p.run, j) {
+			raw = p.ctx.St.Faint.Render("Debug: ") + p.ctx.St.Accent.Render(p.ctx.F.DebugCommand(p.repo, p.run.Number, j.ID)) + "\n\n" + raw
+		}
 		if rep := p.reports[j.ID]; rep != nil {
 			var rb strings.Builder
 			rb.WriteString(p.ctx.St.Bold.Render("Report: ") + SanitizeLine(rep.Summary()) + "\n")

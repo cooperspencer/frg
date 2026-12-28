@@ -289,9 +289,13 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		Cut        bool
 		Artifacts  []store.Artifact
 		ArtNote    string
+		DebugCmd   string
 		Live       bool
 	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
 	if data.Job != nil {
+		if u.F.CanDebugJob(ctx, p.Me, p.Repo.Repo, run, data.Job) {
+			data.DebugCmd = u.F.DebugCommand(p.Repo.Repo, run.Number, data.Job.ID)
+		}
 		for _, rep := range reps {
 			if rep.JobID == data.Job.ID {
 				data.JobReport = rep

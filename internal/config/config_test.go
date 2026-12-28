@@ -274,3 +274,53 @@ func TestSMTPConfig(t *testing.T) {
 		t.Fatalf("env smtp: %+v", cfg.SMTP)
 	}
 }
+
+func TestCIDebugConfig(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CI.AllowDebug || c.CI.DebugMaxMinutes != 30 || c.CI.DebugMaxSessions != 4 {
+		t.Fatalf("unexpected defaults: %+v", c.CI)
+	}
+
+	dir := t.TempDir()
+	p := filepath.Join(dir, "frg.yaml")
+	if err := os.WriteFile(p, []byte("ci:\n  allow_debug: true\n  debug_max_minutes: 15\n  debug_max_sessions: 8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.CI.AllowDebug || c.CI.DebugMaxMinutes != 15 || c.CI.DebugMaxSessions != 8 {
+		t.Fatalf("yaml values: %+v", c.CI)
+	}
+
+	t.Setenv("FRG_CI_ALLOW_DEBUG", "false")
+	t.Setenv("FRG_CI_DEBUG_MAX_MINUTES", "45")
+	t.Setenv("FRG_CI_DEBUG_MAX_SESSIONS", "12")
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.CI.AllowDebug || c.CI.DebugMaxMinutes != 45 || c.CI.DebugMaxSessions != 12 {
+		t.Fatalf("env overrides: %+v", c.CI)
+	}
+
+	for _, tc := range []struct{ key, val string }{
+		{"FRG_CI_DEBUG_MAX_MINUTES", "0"},
+		{"FRG_CI_DEBUG_MAX_MINUTES", "61"},
+		{"FRG_CI_DEBUG_MAX_SESSIONS", "0"},
+		{"FRG_CI_DEBUG_MAX_SESSIONS", "65"},
+	} {
+		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
+			t.Setenv("FRG_CI_DEBUG_MAX_MINUTES", "30")
+			t.Setenv("FRG_CI_DEBUG_MAX_SESSIONS", "4")
+			t.Setenv(tc.key, tc.val)
+			if _, err := Load(""); err == nil {
+				t.Errorf("accepted invalid %s=%s", tc.key, tc.val)
+			}
+		})
+	}
+}
