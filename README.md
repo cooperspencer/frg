@@ -963,7 +963,31 @@ For private Linux repositories, supply HTTP Basic credentials (username + API to
 `https://user:token@…` (APK).
 
 Browse them in the TUI (Home › Packages, or a repository's Packages tab: `d` delete a tag/file,
-`D` a version, `X` the package) or with `ssh host package list|show|rm|key`.
+`D` a version, `X` the package) or with `ssh host package list|show|usage|quota|rm|key|expire|gc`.
+
+**OCI Referrers (OCI Distribution Spec 1.1).** Container manifests and image indexes pushed with a
+`subject` field (such as SBOMs, cosign signatures, or provenance attestations pushed by `oras`,
+`cosign`, or `buildx`) are indexed by subject digest and returned from
+`GET /v2/<owner>/<name>/referrers/<digest>` as an OCI Image Index
+(`application/vnd.oci.image.index.v1+json`), with optional `?artifactType=<type>` filtering
+(`OCI-Filters-Applied: artifactType`). When `artifactType` is omitted on a pushed manifest, it
+falls back to `config.mediaType` per the OCI 1.1 spec. Attached referrers appear on the container
+package page in the web UI, the `Referrers` tab in the TUI, `ssh host package show`, and
+`GET /api/v1/packages/<owner>/container/<name>`. Referrers attached to live images are preserved by
+garbage collection; orphaned referrers whose subject has been deleted are cleaned up automatically.
+
+**Storage quotas and retention.** Set server-wide defaults under `packages:` (`max_owner_bytes` per
+user or organization, `max_total_bytes` across the server, `keep_days` to expire versions older
+than N days, and `keep_versions` to always preserve at least the latest N versions per package).
+All four default to `0` (unlimited / keep forever) so upgrades never delete existing packages.
+Uploads that would exceed an owner or server quota fail with HTTP `413` (`DENIED` for OCI). Site
+admins can also override quota and retention per user or organization via
+`ssh host package quota <owner>`, `PUT /api/v1/packages/{owner}/quota`, or Administration › Users.
+Check usage with `ssh host package usage [owner]`, `GET /api/v1/packages/{owner}/usage`, the Web UI
+(`/-/packages`), or the TUI Packages tab. Expired versions are deleted automatically in the hourly
+expiry loop (or on demand with `ssh host package expire` / `POST /api/v1/packages/gc`), while
+preserving live OCI tags, child manifests of live multi-platform indexes, and referrers of live
+manifests; unreferenced blobs are reclaimed by garbage collection.
 
 **From CI**, jobs can publish generic and Linux packages declaratively with a `packages:` block
 (no `curl` or upload script needed — the runner uploads matched workspace files directly after the
@@ -1010,8 +1034,9 @@ jobs:
   `insecure-registries` in the Docker daemon config of each client.
 - Image names must be lower case (`acme/api`, even if the repository is `Acme/API`).
 - Deleting a tag or package frees space at the next garbage collection (hourly, or
-  `ssh host package gc` as admin). Untagged manifests stay pullable by digest until deleted.
-- Not yet: other formats (npm, PyPI, Maven, Cargo, Go modules), quotas, retention policies.
+  `ssh host package gc` as admin). Untagged manifests stay pullable by digest until deleted or
+  expired by retention.
+- Not yet: other formats (npm, PyPI, Maven, Cargo, Go modules).
 
 ## Code search
 
@@ -1187,6 +1212,8 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_INITIAL_ADMIN_KEYS`, `FRG_INITIAL_ADMIN_NAME` | `initial_admin_keys` (one key per line), `initial_admin_name` |
 | `FRG_SECRET_KEY_FILE`, `FRG_SECRET_KEY` | `secret_key_file`, or the key itself |
 | `FRG_PACKAGES_ENABLED`, `FRG_PACKAGES_MAX_BLOB_MB` | `packages.enabled`, `packages.max_blob_mb` |
+| `FRG_PACKAGES_MAX_OWNER_BYTES`, `FRG_PACKAGES_MAX_TOTAL_BYTES` | `packages.max_owner_bytes`, `packages.max_total_bytes` — per-owner and server-wide package storage quotas in bytes (`0`: unlimited) |
+| `FRG_PACKAGES_KEEP_DAYS`, `FRG_PACKAGES_KEEP_VERSIONS` | `packages.keep_days`, `packages.keep_versions` — expire package versions older than this many days while preserving at least the newest N versions (`0`: keep forever / no minimum) |
 | `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
 | `FRG_CI_MAX_JOB_ARTIFACTS_MB`, `FRG_CI_MAX_REPO_ARTIFACTS_MB` | `ci.max_job_artifacts_mb` (default `1024`), `ci.max_repo_artifacts_mb` (default `10240`) — total size of the artifacts of a job / repository (`0`: no limit, the default of older installations) |
 | `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |

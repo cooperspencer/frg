@@ -894,4 +894,31 @@ CREATE INDEX jobs_env_id ON jobs(environment_id);
 CREATE INDEX jobs_approver ON jobs(approver_id);
 CREATE UNIQUE INDEX jobs_deploying ON jobs(environment_id) WHERE archived=0 AND status='running' AND environment_id IS NOT NULL;
 `,
+
+	// 38: OCI Referrers metadata (OCI Distribution Spec 1.1), per-owner package
+	// quota/retention overrides, and O(1) total package blob size tracking.
+	`
+ALTER TABLE oci_manifests ADD COLUMN subject_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE oci_manifests ADD COLUMN artifact_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE oci_manifests ADD COLUMN annotations TEXT NOT NULL DEFAULT '';
+CREATE INDEX oci_manifests_subject ON oci_manifests(package_id, subject_digest);
+
+CREATE TABLE owner_package_settings (
+	owner_id      INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	max_bytes     INTEGER NOT NULL DEFAULT -1,
+	keep_days     INTEGER NOT NULL DEFAULT -1,
+	keep_versions INTEGER NOT NULL DEFAULT -1
+);
+
+INSERT OR REPLACE INTO settings(name, value)
+	VALUES ('pkg_total_bytes', COALESCE((SELECT SUM(size) FROM pkg_blobs), 0));
+CREATE TRIGGER pkg_blobs_ai AFTER INSERT ON pkg_blobs BEGIN
+	INSERT INTO settings(name, value) VALUES ('pkg_total_bytes', NEW.size)
+		ON CONFLICT(name) DO UPDATE SET value = value + NEW.size;
+END;
+CREATE TRIGGER pkg_blobs_ad AFTER DELETE ON pkg_blobs BEGIN
+	INSERT INTO settings(name, value) VALUES ('pkg_total_bytes', 0)
+		ON CONFLICT(name) DO UPDATE SET value = MAX(0, value - OLD.size);
+END;
+`,
 }

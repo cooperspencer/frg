@@ -272,7 +272,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 
 ## Packages
 Container images are served by the OCI distribution API at /v2/ (docker
-login with username + API token; CI jobs use frg-job + $FRG_TOKEN).
+login with username + API token; CI jobs use frg-job + $FRG_TOKEN), including
+OCI Distribution Spec 1.1 referrers:
+
+    GET    /v2/{name}/referrers/{digest}[?artifactType=]          referrers OCI image index (OCI-Filters-Applied when filtered)
 
     PUT    /api/packages/{owner}/generic/{name}/{version}/{file}   upload (body); 409 if it exists (?replace=1 overwrites)
     GET    /api/packages/{owner}/generic/{name}/{version}/{file}   download (Range supported)
@@ -306,7 +309,10 @@ Alpine / APK repositories (signed with an auto-generated per-owner RSA key):
     DELETE /api/packages/{owner}/alpine/{branch}/{repo}/{arch}/{file}
 
     GET    /api/v1/packages[/{owner}]                              packages you can read
-    GET    /api/v1/packages/{owner}/{type}/{name}                  tags or files (container|generic|debian|rpm|alpine)
+    GET    /api/v1/packages/{owner}/{type}/{name}                  tags (with referrers) or files (container|generic|debian|rpm|alpine)
+    GET    /api/v1/packages/{owner}/usage                          owner storage usage, quota and retention policy
+    PUT    /api/v1/packages/{owner}/quota                          {max_bytes?, keep_days?, keep_versions?} (-1 = server default, 0 = unlimited; site admin)
+    POST   /api/v1/packages/gc                                     expire old versions and run package garbage collection (site admin)
 
 Packages named like one of the owner's repositories use its permissions;
 others are private to the owner.

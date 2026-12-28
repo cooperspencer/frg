@@ -18,16 +18,26 @@ func pkgPath(p *store.Package) string {
 	return escapePath("/-/packages/" + p.Owner + "/" + p.Type + "/" + p.Name)
 }
 
+// pkgReferrer is an OCI referrer manifest attached to a tag's digest.
+type pkgReferrer struct {
+	Digest       string
+	ArtifactType string
+	MediaType    string
+	Size         int64
+	When         time.Time
+}
+
 // pkgRow is a tag of an image, or a file.
 type pkgRow struct {
-	Version string
-	File    string
-	Digest  string
-	Kind    string // platforms, architecture
-	Channel string // of a Linux repository
-	Size    int64
-	By      string
-	When    time.Time
+	Version   string
+	File      string
+	Digest    string
+	Kind      string // platforms, architecture
+	Channel   string // of a Linux repository
+	Size      int64
+	By        string
+	When      time.Time
+	Referrers []pkgReferrer
 }
 
 // pkgRows lists what is in a package, newest first.
@@ -52,7 +62,7 @@ func (u *UI) pkgRows(ctx context.Context, p *store.Package) ([]pkgRow, error) {
 			if p.Type != store.PkgRPM {
 				ch = f.Distribution + "/" + f.Component
 			}
-			out = append(out, pkgRow{f.Version, f.Filename, f.Digest, f.Arch, ch, f.Size, f.Creator, f.CreatedAt})
+			out = append(out, pkgRow{Version: f.Version, File: f.Filename, Digest: f.Digest, Kind: f.Arch, Channel: ch, Size: f.Size, By: f.Creator, When: f.CreatedAt})
 		}
 	default:
 		files, err := u.F.Store.Files(ctx, p.ID)
@@ -89,7 +99,7 @@ func (u *UI) pkgItems(ctx context.Context, ps []*store.Package) ([]pkgItem, erro
 	return out, nil
 }
 
-func (u *UI) renderPackages(w http.ResponseWriter, r *http.Request, p page, owner string, ps []*store.Package) error {
+func (u *UI) renderPackages(w http.ResponseWriter, r *http.Request, p page, owner string, ps []*store.Package, pkgUsage *forge.PackageUsage) error {
 	items, err := u.pkgItems(r.Context(), ps)
 	if err != nil {
 		return err
@@ -103,24 +113,37 @@ func (u *UI) renderPackages(w http.ResponseWriter, r *http.Request, p page, owne
 		Owner    string // only theirs
 		Packages []pkgItem
 		Host     string // of the registry
-	}{p, owner, items, host})
+		Usage    *forge.PackageUsage
+	}{p, owner, items, host, pkgUsage})
 }
 
 func (u *UI) packages(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	me := viewer(r)
 	var owner *store.User
 	name := r.URL.Query().Get("owner")
 	if name != "" {
 		var err error
-		if owner, err = u.F.Store.UserByName(r.Context(), name); err != nil {
+		if owner, err = u.F.Store.UserByName(ctx, name); err != nil {
 			return err
 		}
 		name = owner.Name
 	}
-	ps, err := u.F.VisiblePackages(r.Context(), forge.PkgActor{User: viewer(r)}, owner)
+	ps, err := u.F.VisiblePackages(ctx, forge.PkgActor{User: me}, owner)
 	if err != nil {
 		return err
 	}
-	return u.renderPackages(w, r, u.page(r, "Packages"), name, ps)
+	var pkgUsage *forge.PackageUsage
+	if me != nil {
+		target := owner
+		if target == nil {
+			target = me
+		}
+		if usg, err := u.F.PackageUsage(ctx, me, target); err == nil {
+			pkgUsage = usg
+		}
+	}
+	return u.renderPackages(w, r, u.page(r, "Packages"), name, ps, pkgUsage)
 }
 
 func (u *UI) repoPackages(w http.ResponseWriter, r *http.Request) error {
@@ -132,7 +155,7 @@ func (u *UI) repoPackages(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return u.renderPackages(w, r, p, "", ps)
+	return u.renderPackages(w, r, p, "", ps, nil)
 }
 
 func (u *UI) packageOf(r *http.Request) (*store.Package, *store.User, store.Access, error) {
@@ -190,6 +213,17 @@ func (u *UI) pkg(w http.ResponseWriter, r *http.Request) error {
 	if p.Type == store.PkgContainer {
 		for i := range rows {
 			rows[i].Kind, rows[i].Size = u.F.ImageKind(ctx, p, rows[i].Digest), u.F.ImageSize(ctx, p, rows[i].Digest)
+			if refs, err := u.F.Referrers(ctx, p.ID, rows[i].Digest, ""); err == nil {
+				for _, rf := range refs {
+					rows[i].Referrers = append(rows[i].Referrers, pkgReferrer{
+						Digest:       rf.Digest,
+						ArtifactType: rf.ArtifactType,
+						MediaType:    rf.MediaType,
+						Size:         rf.Size,
+						When:         rf.CreatedAt,
+					})
+				}
+			}
 		}
 	}
 	me := viewer(r)

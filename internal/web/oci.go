@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -102,7 +101,7 @@ func (s *Server) oci(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var full, kind, ref string
-	for _, sep := range []string{"/blobs/uploads/", "/blobs/", "/manifests/"} {
+	for _, sep := range []string{"/blobs/uploads/", "/blobs/", "/manifests/", "/referrers/"} {
 		if i := strings.LastIndex(p, sep); i > 0 {
 			full, kind, ref = p[:i], strings.Trim(sep, "/"), p[i+len(sep):]
 			break
@@ -146,6 +145,16 @@ func (s *Server) oci(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if kind == "referrers" {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			ociError(w, 405, "UNSUPPORTED", "method not allowed")
+			return
+		}
+		if !forge.ValidDigest(ref) {
+			ociError(w, 400, "DIGEST_INVALID", "unsupported digest")
+			return
+		}
+	}
 	if write && r.Method != http.MethodDelete {
 		q.pkg, err = s.F.Store.EnsurePackage(ctx, q.owner.ID, store.PkgContainer, strings.ToLower(name))
 	} else {
@@ -159,6 +168,8 @@ func (s *Server) oci(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case kind == "tags" && r.Method == http.MethodGet:
 		s.ociTags(w, r, q)
+	case kind == "referrers":
+		s.ociReferrers(w, r, q, ref)
 	case kind == "manifests":
 		switch r.Method {
 		case http.MethodGet, http.MethodHead:
@@ -228,7 +239,12 @@ func (s *Server) ociStartUpload(w http.ResponseWriter, r *http.Request, q *ociRe
 	// Cross-repository mount: reuse a blob the client can read elsewhere.
 	if mount, from := qs.Get("mount"), qs.Get("from"); mount != "" && from != "" && forge.ValidDigest(mount) {
 		if s.canMount(ctx, q.actor, from, mount) {
-			if err := s.F.Store.LinkBlob(ctx, q.pkg.ID, mount); err == nil {
+			err := s.F.MountOCIBlob(ctx, q.owner.ID, q.pkg.ID, mount)
+			if errors.Is(err, forge.ErrPackageQuotaExceeded) {
+				ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+				return
+			}
+			if err == nil {
 				w.Header().Set("Location", "/v2/"+q.full+"/blobs/"+mount)
 				w.Header().Set("Docker-Content-Digest", mount)
 				w.WriteHeader(http.StatusCreated)
@@ -251,13 +267,17 @@ func (s *Server) ociStartUpload(w http.ResponseWriter, r *http.Request, q *ociRe
 			ociError(w, 500, "UNKNOWN", err.Error())
 			return
 		}
-		unlock := s.F.LockPackages()
-		defer unlock()
-		if _, _, err := s.F.StoreBlob(ctx, tmp, d); err != nil {
-			ociError(w, 400, "DIGEST_INVALID", err.Error())
+		if _, _, err := s.F.CommitOCIBlob(ctx, q.owner.ID, q.pkg.ID, tmp, d); err != nil {
+			switch {
+			case errors.Is(err, forge.ErrPackageQuotaExceeded):
+				ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			case errors.Is(err, forge.ErrDigestMismatch):
+				ociError(w, 400, "DIGEST_INVALID", err.Error())
+			default:
+				ociError(w, 500, "UNKNOWN", err.Error())
+			}
 			return
 		}
-		s.F.Store.LinkBlob(ctx, q.pkg.ID, d)
 		w.Header().Set("Location", "/v2/"+q.full+"/blobs/"+d)
 		w.Header().Set("Docker-Content-Digest", d)
 		w.WriteHeader(http.StatusCreated)
@@ -352,12 +372,15 @@ func (s *Server) ociUpload(w http.ResponseWriter, r *http.Request, q *ociReq, id
 			ociError(w, 500, "BLOB_UPLOAD_INVALID", err.Error())
 			return
 		}
-		if err := s.F.FinishUpload(ctx, u, digest); err != nil {
-			code := 500
-			if errors.Is(err, forge.ErrDigestMismatch) {
-				code = 400
+		if err := s.F.FinishUpload(ctx, q.owner.ID, u, digest); err != nil {
+			switch {
+			case errors.Is(err, forge.ErrPackageQuotaExceeded):
+				ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			case errors.Is(err, forge.ErrDigestMismatch):
+				ociError(w, 400, "DIGEST_INVALID", err.Error())
+			default:
+				ociError(w, 500, "UNKNOWN", err.Error())
 			}
-			ociError(w, code, "DIGEST_INVALID", err.Error())
 			return
 		}
 		w.Header().Set("Location", "/v2/"+q.full+"/blobs/"+digest)
@@ -372,19 +395,29 @@ func (s *Server) ociUpload(w http.ResponseWriter, r *http.Request, q *ociReq, id
 // ---------------------------------------------------------------- manifests
 
 type ociDescriptor struct {
-	MediaType string   `json:"mediaType"`
-	Digest    string   `json:"digest"`
-	Size      int64    `json:"size"`
-	URLs      []string `json:"urls,omitempty"`
+	MediaType    string            `json:"mediaType,omitempty"`
+	Digest       string            `json:"digest"`
+	Size         int64             `json:"size"`
+	URLs         []string          `json:"urls,omitempty"`
+	Annotations  map[string]string `json:"annotations,omitempty"`
+	ArtifactType string            `json:"artifactType,omitempty"`
 }
 
 type ociManifest struct {
+	SchemaVersion int               `json:"schemaVersion"`
+	MediaType     string            `json:"mediaType"`
+	ArtifactType  string            `json:"artifactType,omitempty"`
+	Config        *ociDescriptor    `json:"config"`
+	Layers        []ociDescriptor   `json:"layers"`
+	Manifests     []ociDescriptor   `json:"manifests"`
+	Subject       *ociDescriptor    `json:"subject"`
+	Annotations   map[string]string `json:"annotations,omitempty"`
+}
+
+type ociReferrersIndex struct {
 	SchemaVersion int             `json:"schemaVersion"`
 	MediaType     string          `json:"mediaType"`
-	Config        *ociDescriptor  `json:"config"`
-	Layers        []ociDescriptor `json:"layers"`
 	Manifests     []ociDescriptor `json:"manifests"`
-	Subject       *ociDescriptor  `json:"subject"`
 }
 
 var manifestTypes = map[string]bool{
@@ -460,7 +493,7 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 		}
 	}
 
-	unlock := s.F.LockPackages()
+	unlock := s.F.LockPackageCommit()
 	defer unlock()
 	// Everything referenced must already be in this package: blobs uploaded
 	// or mounted here, child manifests pushed here.
@@ -495,16 +528,33 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 		ociError(w, 400, code, "referenced content not uploaded to this repository: "+strings.Join(missing, ", "))
 		return
 	}
-	digest, size, err := s.F.IngestBlob(ctx, bytes.NewReader(body), wantDigest)
-	if err != nil {
+	var subjectDigest string
+	if m.Subject != nil {
+		subjectDigest = m.Subject.Digest
+	}
+	artifactType := m.ArtifactType
+	if artifactType == "" && m.Config != nil {
+		artifactType = m.Config.MediaType
+	}
+	sm := &store.Manifest{
+		PackageID:     q.pkg.ID,
+		Digest:        wantDigest,
+		MediaType:     mt,
+		Size:          int64(len(body)),
+		Refs:          refs,
+		SubjectDigest: subjectDigest,
+		ArtifactType:  artifactType,
+		Annotations:   m.Annotations,
+	}
+	if err := s.F.CommitOCIManifestLocked(ctx, q.owner.ID, body, sm); err != nil {
+		if errors.Is(err, forge.ErrPackageQuotaExceeded) {
+			ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			return
+		}
 		ociError(w, 500, "UNKNOWN", err.Error())
 		return
 	}
-	if err := s.F.Store.PutManifest(ctx, &store.Manifest{PackageID: q.pkg.ID, Digest: digest, MediaType: mt, Size: size, Refs: refs}); err != nil {
-		ociError(w, 500, "UNKNOWN", err.Error())
-		return
-	}
-	s.F.Store.LinkBlob(ctx, q.pkg.ID, digest)
+	digest := sm.Digest
 	if !isDigest {
 		if err := s.F.Store.SetTag(ctx, q.pkg.ID, ref, digest); err != nil {
 			ociError(w, 500, "UNKNOWN", err.Error())
@@ -512,12 +562,44 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 		}
 		s.F.PackageEvent(ctx, q.pkg, q.actor, fmt.Sprintf("pushed image %s:%s", q.pkg.FullName(), ref))
 	}
-	if m.Subject != nil {
-		w.Header().Set("OCI-Subject", m.Subject.Digest)
+	if subjectDigest != "" {
+		w.Header().Set("OCI-Subject", subjectDigest)
 	}
 	w.Header().Set("Location", "/v2/"+q.full+"/manifests/"+digest)
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.WriteHeader(http.StatusCreated)
+}
+
+func (s *Server) ociReferrers(w http.ResponseWriter, r *http.Request, q *ociReq, digest string) {
+	artifactType := r.URL.Query().Get("artifactType")
+	refs, err := s.F.Referrers(r.Context(), q.pkg.ID, digest, artifactType)
+	if err != nil {
+		ociError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+		return
+	}
+	idx := ociReferrersIndex{
+		SchemaVersion: 2,
+		MediaType:     "application/vnd.oci.image.index.v1+json",
+		Manifests:     make([]ociDescriptor, 0, len(refs)),
+	}
+	for _, m := range refs {
+		idx.Manifests = append(idx.Manifests, ociDescriptor{
+			MediaType:    m.MediaType,
+			Digest:       m.Digest,
+			Size:         m.Size,
+			ArtifactType: m.ArtifactType,
+			Annotations:  m.Annotations,
+		})
+	}
+	if artifactType != "" {
+		w.Header().Set("OCI-Filters-Applied", "artifactType")
+	}
+	b, err := json.Marshal(idx)
+	if err != nil {
+		ociError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
+		return
+	}
+	writeBytes(w, r, "application/vnd.oci.image.index.v1+json", b)
 }
 
 func (s *Server) blobHere(ctx context.Context, q *ociReq, digest string) bool {

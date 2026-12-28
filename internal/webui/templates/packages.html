@@ -1,6 +1,7 @@
 {{define "content"}}
 {{if not .Repo}}{{template "homenav" dict "At" "packages" "Pkgs" .Pkgs}}{{end}}
 {{with .Owner}}<p class="meta">Packages of <a href="{{path (printf "/%s" .)}}">{{.}}</a>. <a href="/-/packages">Show all</a></p>{{end}}
+{{with .Usage}}<p class="meta">Package storage ({{.Owner}}): <strong>{{bytes .UsedBytes}}</strong>{{if .LimitBytes}} of {{bytes .LimitBytes}}{{else}} (unlimited){{end}}{{if .KeepDays}} · retention: {{.KeepDays}} days{{if .KeepVersions}} (keep latest {{.KeepVersions}}){{end}}{{end}}{{if .ServerLimitBytes}} · server: {{bytes .ServerUsedBytes}} of {{bytes .ServerLimitBytes}}{{end}}</p>{{end}}
 {{if .Packages}}<ul class="list">{{range .Packages}}<li><a class="row" href="{{.Href}}"><span class="grow"><span class="rn"><span class="own">{{.Owner}}/</span>{{.Name}}</span><span class="pill">{{.Type}}</span>
   <span class="meta">{{if .Latest}}{{.Latest}}{{if .More}} and {{.More}} more{{end}}{{else}}empty{{end}}</span></span><span class="when">{{template "time" .UpdatedAt}}</span></a></li>{{end}}</ul>
 {{else}}<div class="hero"><h2>No packages yet</h2><p>Push a container image, or upload files and Linux packages.{{if .Repo}} Packages named {{.Repo.Name}} show up here.{{end}}</p>{{if .Me}}<pre>docker push {{.Host}}/{{if .Repo}}{{lower .Repo.FullName}}{{else}}{{lower .Me.Name}}/NAME{{end}}:TAG</pre>{{end}}</div>{{end}}

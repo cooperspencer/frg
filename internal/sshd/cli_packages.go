@@ -9,11 +9,14 @@ import (
 )
 
 type packageCmds struct {
-	List packageListCmd `cmd:"" help:"List packages you can see."`
-	Show packageShowCmd `cmd:"" help:"Show tags (images) or versions and files."`
-	Rm   packageRmCmd   `cmd:"" help:"Delete a tag, version or file, or the whole package."`
-	Key  packageKeyCmd  `cmd:"" help:"Print or rotate an owner's Linux repository signing key (pgp or rsa)."`
-	GC   packageGCCmd   `cmd:"" name:"gc" help:"Remove unreferenced package data now (admin)."`
+	List   packageListCmd   `cmd:"" help:"List packages you can see."`
+	Show   packageShowCmd   `cmd:"" help:"Show tags (images) or versions and files."`
+	Usage  packageUsageCmd  `cmd:"" help:"Show package storage usage, quota and retention policy."`
+	Quota  packageQuotaCmd  `cmd:"" help:"Set per-owner package storage quota and retention overrides (admin)."`
+	Rm     packageRmCmd     `cmd:"" help:"Delete a tag, version or file, or the whole package."`
+	Key    packageKeyCmd    `cmd:"" help:"Print or rotate an owner's Linux repository signing key (pgp or rsa)."`
+	Expire packageExpireCmd `cmd:"" help:"Delete expired package versions now (admin)."`
+	GC     packageGCCmd     `cmd:"" name:"gc" help:"Remove unreferenced package data now (admin)."`
 }
 
 func (c *CLI) pkgActor() forge.PkgActor { return forge.PkgActor{User: c.User} }
@@ -65,6 +68,15 @@ func (x *packageShowCmd) Run(c *CLI) error {
 		for _, t := range tags {
 			fmt.Fprintf(c.Out, "%-24s %s  %8s  %-22s %s\n", t.Name, short(t.Digest, 19), human(c.F.ImageSize(c.Ctx, p, t.Digest)),
 				c.F.ImageKind(c.Ctx, p, t.Digest), ts(t.UpdatedAt))
+			if refs, err := c.F.Referrers(c.Ctx, p.ID, t.Digest, ""); err == nil {
+				for _, r := range refs {
+					kind := r.ArtifactType
+					if kind == "" {
+						kind = r.MediaType
+					}
+					fmt.Fprintf(c.Out, "  ↳ %-36s %s  %8s  %s\n", kind, short(r.Digest, 19), human(r.Size), ts(r.CreatedAt))
+				}
+			}
 		}
 	case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
 		files, err := c.F.Store.LinuxFiles(c.Ctx, p.ID)
@@ -185,18 +197,111 @@ func (x *packageKeyCmd) Run(c *CLI) error {
 	return nil
 }
 
+type packageUsageCmd struct {
+	Owner string `arg:"" optional:"" help:"User or organization (defaults to you)."`
+}
+
+func (x *packageUsageCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	owner := c.User
+	if x.Owner != "" {
+		var err error
+		if owner, err = c.F.Store.UserByName(c.Ctx, x.Owner); err != nil {
+			return fmt.Errorf("no user or organization %q", x.Owner)
+		}
+	}
+	u, err := c.F.PackageUsage(c.Ctx, c.User, owner)
+	if err != nil {
+		return err
+	}
+	limit := "unlimited"
+	if u.LimitBytes > 0 {
+		limit = human(u.LimitBytes)
+	}
+	ret := "keep forever"
+	if u.KeepDays > 0 {
+		ret = fmt.Sprintf("%d days", u.KeepDays)
+		if u.KeepVersions > 0 {
+			ret += fmt.Sprintf(" (keep latest %d)", u.KeepVersions)
+		}
+	}
+	fmt.Fprintf(c.Out, "%s: %s / %s  retention: %s\n", u.Owner, human(u.UsedBytes), limit, ret)
+	if c.User.SiteAdmin() {
+		srvLimit := "unlimited"
+		if u.ServerLimitBytes > 0 {
+			srvLimit = human(u.ServerLimitBytes)
+		}
+		fmt.Fprintf(c.Out, "server total: %s / %s\n", human(u.ServerUsedBytes), srvLimit)
+	}
+	return nil
+}
+
+type packageQuotaCmd struct {
+	Owner        string `arg:"" help:"User or organization."`
+	MaxBytes     *int64 `help:"Storage quota in bytes (-1 = server default, 0 = unlimited)."`
+	KeepDays     *int   `help:"Retention in days (-1 = server default, 0 = keep forever)."`
+	KeepVersions *int   `help:"Minimum newest versions to keep (-1 = server default, 0 = none)."`
+	Reset        bool   `help:"Reset all overrides back to server defaults."`
+}
+
+func (x *packageQuotaCmd) Run(c *CLI) error {
+	if err := c.admin(); err != nil {
+		return err
+	}
+	owner, err := c.F.Store.UserByName(c.Ctx, x.Owner)
+	if err != nil {
+		return fmt.Errorf("no user or organization %q", x.Owner)
+	}
+	st := store.DefaultOwnerPackageSettings()
+	if !x.Reset {
+		st, err = c.F.Store.OwnerPackageSettings(c.Ctx, owner.ID)
+		if err != nil {
+			return err
+		}
+		if x.MaxBytes != nil {
+			st.MaxBytes = *x.MaxBytes
+		}
+		if x.KeepDays != nil {
+			st.KeepDays = *x.KeepDays
+		}
+		if x.KeepVersions != nil {
+			st.KeepVersions = *x.KeepVersions
+		}
+	}
+	if err := c.F.SetOwnerPackageSettings(c.Ctx, c.User, owner, st); err != nil {
+		return err
+	}
+	return (&packageUsageCmd{Owner: owner.Name}).Run(c)
+}
+
+type packageExpireCmd struct{}
+
+func (packageExpireCmd) Run(c *CLI) error {
+	if err := c.admin(); err != nil {
+		return err
+	}
+	n, err := c.F.AdminExpirePackages(c.Ctx, c.User)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "expired %d package version(s)\n", n)
+	return nil
+}
+
 type packageGCCmd struct{}
 
 func (packageGCCmd) Run(c *CLI) error {
 	if err := c.admin(); err != nil {
 		return err
 	}
-	st, err := c.F.GCPackages(c.Ctx)
+	st, err := c.F.AdminGCPackages(c.Ctx, c.User)
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Out, "removed %d blob(s) (%s), %d stale link(s), %d abandoned upload(s), %d empty package(s)\n",
-		st.Blobs, human(st.Bytes), st.Links, st.Uploads, st.Packages)
+	fmt.Fprintf(c.Out, "removed %d blob(s) (%s), %d stale link(s), %d abandoned upload(s), %d empty package(s), %d orphaned referrer(s)\n",
+		st.Blobs, human(st.Bytes), st.Links, st.Uploads, st.Packages, st.Referrers)
 	return nil
 }
 

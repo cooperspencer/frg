@@ -263,8 +263,16 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		if rerr != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(rerr).Msg("deleting old test reports")
 		}
-		if logs+artifacts+reports > 0 {
-			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("reports", reports).Msg("deleted old logs, artifacts and reports")
+		var expiredPkgs int64
+		if f.Cfg.Packages.Enabled {
+			var perr error
+			expiredPkgs, perr = f.ExpirePackages(ctx)
+			if perr != nil && ctx.Err() == nil {
+				f.Log.Warn().Err(perr).Msg("expiring old packages")
+			}
+		}
+		if logs+artifacts+reports > 0 || expiredPkgs > 0 {
+			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("reports", reports).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, reports and package versions")
 		}
 		select {
 		case <-ctx.Done():
