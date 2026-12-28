@@ -71,9 +71,14 @@ func (p *Pipeline) lintFile(root *yaml.Node) error {
 	jobs := child(doc, "jobs")
 	cond := results{run: &store.Run{}}
 	for _, key := range p.JobOrder() {
+		if strings.HasPrefix(key, ".") {
+			continue // hidden job template; validated after extends resolution
+		}
 		n, j := child(jobs, key), p.Jobs[key]
 		where := "job \"" + clip(key) + "\""
-		v.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
+		if len(j.Extends) == 0 {
+			v.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
+		}
 		if a := child(n, "artifacts"); a != nil {
 			for _, s := range scalars(a) {
 				if exprRe.MatchString(s.Value) {
@@ -84,22 +89,26 @@ func (p *Pipeline) lintFile(root *yaml.Node) error {
 		if tn := child(n, "trigger"); tn != nil && tn.Tag == "!!null" {
 			v.add(tn, "%s: trigger requires include or project", where)
 		}
-		if j.If != "" {
-			if _, err := cond.matches(j.If, j.Needs); err != nil {
-				v.add(child(n, "if"), "%s: %v", where, err)
-			}
-		}
-		if steps := target(child(n, "steps")); steps != nil && steps.Kind == yaml.SequenceNode {
-			for i, s := range j.Steps {
-				if s.If == "" {
-					continue
+		// Skip early `needs.*` check when stage-based dependencies or extends
+		// will populate Needs during validate().
+		if len(j.Extends) == 0 && (j.Stage == "" || j.needsSet) {
+			if j.If != "" {
+				if _, err := cond.matches(j.If, j.Needs); err != nil {
+					v.add(child(n, "if"), "%s: %v", where, err)
 				}
-				if _, err := cond.matches(s.If, j.Needs); err != nil {
-					var sn *yaml.Node
-					if i < len(steps.Content) {
-						sn = child(steps.Content[i], "if")
+			}
+			if steps := target(child(n, "steps")); steps != nil && steps.Kind == yaml.SequenceNode {
+				for i, s := range j.Steps {
+					if s.If == "" {
+						continue
 					}
-					v.add(sn, "%s: %v", where, err)
+					if _, err := cond.matches(s.If, j.Needs); err != nil {
+						var sn *yaml.Node
+						if i < len(steps.Content) {
+							sn = child(steps.Content[i], "if")
+						}
+						v.add(sn, "%s: %v", where, err)
+					}
 				}
 			}
 		}

@@ -88,6 +88,7 @@ type Trigger struct {
 	ParentJobID  int64  // trigger job in parent run
 	Depth        int    // nesting depth (0 = root run)
 	Inputs       map[string]string
+	Env          map[string]string // optional pipeline variable overrides (e.g. manual runs)
 }
 
 // LoadPipelines reads all pipeline definitions at sha.
@@ -284,9 +285,25 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 
 func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, t Trigger, file string, p *Pipeline) (*store.Run, error) {
 	name := pipelineName(file, p)
+	resolvedInputs, inputErr := p.ResolveInputStrings(t.Inputs)
+	if inputErr != nil {
+		// Surface input validation errors clearly as an errored run.
+		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
+			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: inputErr.Error(),
+			IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth}, t.ActorID, nil)
+		if err != nil {
+			return nil, err
+		}
+		o.Store.SetRunStatus(ctx, r.ID, store.StatusError, inputErr.Error())
+		if o.Finished != nil {
+			r.Status, r.Error = store.StatusError, inputErr.Error()
+			o.Finished(ctx, r)
+		}
+		return r, nil
+	}
 	var inputsJSON string
-	if len(t.Inputs) > 0 {
-		if b, err := json.Marshal(t.Inputs); err == nil {
+	if len(resolvedInputs) > 0 {
+		if b, err := json.Marshal(resolvedInputs); err == nil {
 			inputsJSON = string(b)
 		}
 	}
@@ -297,15 +314,30 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 		if t.FromFork {
 			s.Secrets, s.Fork = nil, true
 		}
-		if len(t.Inputs) > 0 && s.Trigger == nil {
+		if len(t.Env) > 0 && s.Trigger == nil {
 			if s.Env == nil {
 				s.Env = map[string]string{}
 			}
-			for k, v := range t.Inputs {
-				ek := "INPUT_" + strings.ToUpper(k)
+			for k, v := range t.Env {
+				if ValidEnvName(k) == nil && strings.IndexByte(v, 0) < 0 {
+					s.Env[k] = v
+				}
+			}
+		}
+		if len(resolvedInputs) > 0 && s.Trigger == nil {
+			if s.Env == nil {
+				s.Env = map[string]string{}
+			}
+			for k, v := range resolvedInputs {
+				ek := inputEnvKey(k)
 				if ValidEnvName(ek) == nil && strings.IndexByte(v, 0) < 0 {
 					s.Env[ek] = v
 				}
+			}
+		}
+		if len(s.Paths) > 0 && (t.Kind == "push" || t.Kind == "pull_request") {
+			if len(t.ChangedFiles) > 0 && !anyPathMatches(s.Paths, t.ChangedFiles) {
+				s.SkipByPaths = true
 			}
 		}
 		var triggerJSON string
@@ -314,7 +346,7 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 			triggerJSON = string(tb)
 		}
 		b, _ := json.Marshal(s)
-		blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != "" || s.Trigger != nil
+		blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != "" || s.Trigger != nil || s.SkipByPaths
 		gated = gated || blocked
 		jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels, Environment: s.Environment, EnvironmentURL: s.EnvironmentURL, TriggerJSON: triggerJSON})
 	}
@@ -614,13 +646,18 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) (
 			if !ready {
 				continue
 			}
+			res.env = spec.Env
 			next := store.StatusQueued
-			match, err := res.matches(spec.Condition, j.Needs)
-			if err != nil {
-				return fu, err
-			}
-			if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
+			if spec.When == "never" || spec.SkipByPaths {
 				next = store.StatusSkipped
+			} else {
+				match, err := res.matches(spec.Condition, j.Needs)
+				if err != nil {
+					return fu, err
+				}
+				if !match || (spec.Condition == "" && res.unsuccessful && !spec.Always) {
+					next = store.StatusSkipped
+				}
 			}
 			if next == store.StatusQueued {
 				switch {

@@ -646,6 +646,89 @@ func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
 	}
 }
 
+type stepOutput interface {
+	io.Writer
+	Printf(format string, args ...any)
+}
+
+func runSteps(ctx context.Context, ex executor, steps []ci.Step, out stepOutput) (status string, exit int, failureReason string) {
+	status = "success"
+	stepFailed := false
+	for i, step := range steps {
+		if ctx.Err() != nil {
+			if !stepFailed {
+				status, exit, failureReason = "failure", -1, "timeout"
+			}
+			break
+		}
+		life := strings.TrimSpace(step.If)
+		if stepFailed {
+			if life != "always" && life != "failure" && life != "on_failure" {
+				continue
+			}
+		} else if life == "failure" || life == "on_failure" {
+			continue
+		}
+		name := step.Name
+		if name == "" {
+			name = fmt.Sprintf("step %d", i+1)
+		}
+		out.Printf("\n%s%s▸ %s%s\n", cBold, cCyan, name, cReset)
+		for _, l := range strings.Split(strings.TrimSpace(step.Run), "\n") {
+			out.Printf("%s%s$%s %s%s%s\n", cBold, cMag, cReset, cDim, l, cReset)
+		}
+		start := time.Now()
+		stepCtx := ctx
+		var cancel context.CancelFunc
+		if step.Timeout != "" {
+			d, err := time.ParseDuration(step.Timeout)
+			if err != nil || d <= 0 {
+				out.Printf("[frg] invalid step timeout\n")
+				return "error", -1, "invalid_step_timeout"
+			}
+			stepCtx, cancel = context.WithTimeout(ctx, d)
+		}
+		code, err := ex.Exec(stepCtx, step.Run, out)
+		if cancel != nil {
+			timedOut := stepCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+			cancel()
+			if timedOut {
+				out.Printf("[frg] step timed out after %s\n", step.Timeout)
+				if !stepFailed {
+					status, exit, failureReason = "failure", -1, "timeout"
+				}
+				stepFailed = true
+				continue
+			}
+		}
+		took := time.Since(start).Round(100 * time.Millisecond)
+		if err != nil && ctx.Err() == nil {
+			out.Printf("%s[frg] step error: %v%s\n", cRed, err, cReset)
+			if !stepFailed {
+				status, exit, failureReason = "error", -1, "runner_error"
+			}
+			stepFailed = true
+			continue
+		}
+		if ctx.Err() != nil {
+			if !stepFailed {
+				status, exit, failureReason = "failure", -1, "timeout"
+			}
+			break
+		}
+		if code != 0 {
+			out.Printf("%s%s✗ %s failed with exit code %d%s %s(%s)%s\n", cBold, cRed, name, code, cReset, cDim, took, cReset)
+			if !stepFailed {
+				status, exit, failureReason = "failure", code, "script_failure"
+			}
+			stepFailed = true
+			continue
+		}
+		out.Printf("%s✓%s %s %s(%s)%s\n", cGreen, cReset, name, cDim, took, cReset)
+	}
+	return status, exit, failureReason
+}
+
 // runJob prepares the workspace, runs every step and collects artifacts.
 func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, dbg *jobDebugManager) (status string, exit int) {
 	ws, err := os.MkdirTemp(r.area.dir, fmt.Sprintf("job-%d-", p.JobID))
@@ -766,54 +849,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		defer dbg.Close()
 	}
 
-	status = "success"
-	for i, step := range p.Spec.Steps {
-		name := step.Name
-		if name == "" {
-			name = fmt.Sprintf("step %d", i+1)
-		}
-		out.Printf("\n%s%s▸ %s%s\n", cBold, cCyan, name, cReset)
-		for _, l := range strings.Split(strings.TrimSpace(step.Run), "\n") {
-			out.Printf("%s%s$%s %s%s%s\n", cBold, cMag, cReset, cDim, l, cReset)
-		}
-		start := time.Now()
-		stepCtx := ctx
-		var cancel context.CancelFunc
-		if step.Timeout != "" {
-			d, err := time.ParseDuration(step.Timeout)
-			if err != nil || d <= 0 {
-				out.Printf("[frg] invalid step timeout\n")
-				return "error", -1
-			}
-			stepCtx, cancel = context.WithTimeout(ctx, d)
-		}
-		code, err := ex.Exec(stepCtx, step.Run, out)
-		if cancel != nil {
-			timedOut := stepCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
-			cancel()
-			if timedOut {
-				out.Printf("[frg] step timed out after %s\n", step.Timeout)
-				status, exit = "failure", -1
-				break
-			}
-		}
-		took := time.Since(start).Round(100 * time.Millisecond)
-		if err != nil && ctx.Err() == nil {
-			out.Printf("%s[frg] step error: %v%s\n", cRed, err, cReset)
-			status, exit = "error", -1
-			break
-		}
-		if ctx.Err() != nil {
-			status, exit = "failure", -1
-			break
-		}
-		if code != 0 {
-			out.Printf("%s%s✗ %s failed with exit code %d%s %s(%s)%s\n", cBold, cRed, name, code, cReset, cDim, took, cReset)
-			status, exit = "failure", code
-			break
-		}
-		out.Printf("%s✓%s %s %s(%s)%s\n", cGreen, cReset, name, cDim, took, cReset)
-	}
+	status, exit, _ = runSteps(ctx, ex, p.Spec.Steps, out)
 
 	pubEnv := map[string]string{}
 	for k, v := range p.Env {
