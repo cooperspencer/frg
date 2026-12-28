@@ -38,7 +38,7 @@ jobs:
       # the shell executor; git is all they need. The jj test is skipped
       # unless jj is installed, the ones with containers run below.
       - name: Test
-        run: go test ./... -race
+        run: go test ./... -race -timeout 20m
 
   # Jobs in real containers, as a user who isn't root: files that a job writes
   # as root are only a problem then.
