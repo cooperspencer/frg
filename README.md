@@ -212,6 +212,7 @@ ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed f
 ssh -p 23231 host pr merge --method squash acme/api 4
 ssh -p 23231 host ci runs acme/api
 ssh -p 23231 host ci logs -f acme/api 17                 # stream logs of all jobs of run #17
+ssh -t -p 23231 host ci debug acme/api 17 42             # attach a debug shell to running job #42 (when ci.allow_debug is enabled)
 ssh -p 23231 host ci approve acme/api 18                 # run a held PR from a fork
 ssh -p 23231 host ci trigger -p deploy acme/api v1.2.0
 echo -n "$TOKEN" | ssh -p 23231 host secret set acme/api DEPLOY_TOKEN
@@ -540,6 +541,45 @@ tests, coverage delta, and security findings with severity deltas and newly intr
 against the target branch's latest successful push run across the REST API, SSH CLI, TUI, and web
 UI. Report summaries follow artifact retention (keeping the latest push baseline per branch and
 reports for open pull requests) and are included in database backups.
+
+#### Interactive job debugging
+
+Interactive job debugging lets authorized users attach a live shell to a **running** CI job
+(inside the job's Docker/Podman container, or in the job's workspace for the shell executor).
+It is **off by default** (`ci.allow_debug: false`) so there is zero attack surface unless a site
+administrator opts in:
+
+```yaml
+ci:
+  allow_debug: true        # FRG_CI_ALLOW_DEBUG=true (default: false)
+  debug_max_minutes: 30    # FRG_CI_DEBUG_MAX_MINUTES (default: 30, hard cap: 60)
+  debug_max_sessions: 4    # FRG_CI_DEBUG_MAX_SESSIONS (default: 4, hard cap: 64)
+```
+
+Attach over SSH (use `-t` for an interactive PTY with window resizing):
+
+```sh
+ssh -t -p 23231 host ci debug owner/repo <run-number> <job-id-or-name>
+```
+
+When enabled and authorized, the web UI run page and the TUI display the ready-to-copy `ci debug`
+command for running jobs. Programmatic clients can also attach via
+`POST /api/v1/repos/{owner}/{repo}/runs/{n}/jobs/{id}/debug` with `Connection: Upgrade` and
+`Upgrade: frg-debug`.
+
+Security and operational properties:
+
+- **No inbound ports on runners**: when a user attaches, the server notifies the runner on its
+  existing job heartbeat and the runner opens an outbound HTTP upgrade connection back to the
+  server.
+- **Strict authorization**: repository writers may debug unprotected runs whose job uses no
+  secrets or deployment environments. Debugging protected runs, environment jobs, or any job that
+  requests secrets requires **repository admin** access (because a shell can inspect the job's
+  environment). Anonymous users and read-only collaborators are always refused.
+- **Bounded & audited**: every debug session start and end is written to the repository event log
+  and server audit log. Sessions are capped by `debug_max_minutes`, `debug_max_sessions`
+  server-wide (and at most 2 per job), and terminate immediately when the job finishes, is
+  cancelled, or times out.
 
 #### How long logs and artifacts are kept
 

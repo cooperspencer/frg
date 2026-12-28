@@ -1203,10 +1203,11 @@ const RunnerProtocol = 2
 const (
 	FeatureServices = "services"
 	FeatureCache    = "cache"
+	FeatureDebug    = "debug"
 )
 
 // RunnerFeatures are the features of this version's runner.
-var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload, FeatureCache}
+var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload, FeatureCache, FeatureDebug}
 
 // RunnerNeeds describes what a runner must offer for the job beyond its labels, for
 // ci lint.

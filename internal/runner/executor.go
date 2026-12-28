@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
@@ -69,8 +70,10 @@ type dockerExecutor struct {
 	capAdd                        []string // --cap-add capabilities, optional
 	env                           map[string]string
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
+	mu                            sync.Mutex        // guards started/stopped against concurrent DebugExec
 	created                       bool              // there may be a container
 	started                       bool
+	stopped                       bool
 
 	services []ci.Service // see ci.Service; they need a network of their own
 	jobNet   string       // that network, once it may exist
@@ -270,7 +273,9 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	if b, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("docker run: %v: %s", err, b)
 	}
+	d.mu.Lock()
 	d.started = true
+	d.mu.Unlock()
 	if d.jobNet != "" && d.network != "" {
 		if b, err := d.cmd(ctx, "network", "connect", d.network, d.name).CombinedOutput(); err != nil {
 			return fmt.Errorf("connecting the job to network %s: %v: %s", d.network, err, b)
@@ -351,10 +356,38 @@ func (d *dockerExecutor) quietly(args ...string) {
 	d.cmd(ctx, args...).Run()
 }
 
+// DebugExec starts an interactive shell inside the running job container.
+func (d *dockerExecutor) DebugExec(ctx context.Context, req ci.DebugSessionRequest) (*debugProcess, error) {
+	d.mu.Lock()
+	ok := d.started && !d.stopped
+	d.mu.Unlock()
+	if !ok {
+		return nil, errors.New("job container is not running")
+	}
+	if req.PTY {
+		args := []string{"exec", "-it"}
+		if req.Term != "" {
+			args = append(args, "-e", "TERM="+req.Term)
+		}
+		args = append(args, d.name, "sh", "-c", "if command -v bash >/dev/null 2>&1; then exec bash -i; else exec sh -i; fi")
+		return startPTY(d.cmd(ctx, args...), req.Cols, req.Rows)
+	}
+	args := []string{"exec", "-i"}
+	if req.Term != "" {
+		args = append(args, "-e", "TERM="+req.Term)
+	}
+	args = append(args, d.name, "sh")
+	return startPipes(d.cmd(ctx, args...))
+}
+
 // Stop removes the containers, the network and the workspace.
 func (d *dockerExecutor) Stop() {
+	d.mu.Lock()
+	d.stopped = true
+	started := d.started
+	d.mu.Unlock()
 	if d.created {
-		if d.started {
+		if started {
 			d.quietly("exec", d.name, "sh", "-c", emptyWorkspace)
 		}
 		d.quietly("rm", "-f", d.name)
@@ -365,7 +398,7 @@ func (d *dockerExecutor) Stop() {
 	if d.jobNet != "" {
 		d.quietly("network", "rm", d.jobNet)
 	}
-	if d.started {
+	if started {
 		d.removeFiles()
 	}
 }
@@ -407,6 +440,26 @@ func (s *shellExecutor) Exec(ctx context.Context, script string, out io.Writer) 
 	killTree(c) // cancellation also kills children (sleep, make, …)
 	c.WaitDelay = 5 * time.Second
 	return exitCode(c.Run())
+}
+
+// DebugExec starts an interactive shell in the job's workspace directory with
+// the job's sanitized environment.
+func (s *shellExecutor) DebugExec(ctx context.Context, req ci.DebugSessionRequest) (*debugProcess, error) {
+	args := []string{}
+	if req.PTY {
+		args = append(args, "-i")
+	}
+	c := exec.CommandContext(ctx, "sh", args...)
+	c.Dir = s.dir
+	c.Env = append(hostEnv(), envList(s.env, true)...)
+	c.Env = append(c.Env, "FRG_WORKSPACE="+s.dir, "FORGE_WORKSPACE="+s.dir)
+	if req.Term != "" {
+		c.Env = append(c.Env, "TERM="+req.Term)
+	}
+	if req.PTY {
+		return startPTY(c, req.Cols, req.Rows)
+	}
+	return startPipes(c)
 }
 
 // hostEnv is the runner's environment minus its own credentials and

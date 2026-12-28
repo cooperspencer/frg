@@ -63,6 +63,11 @@ type Forge struct {
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
 	readiness    readiness
+	debug        debugHub // interactive job debug rendezvous (zero goroutines when idle)
+
+	// Optional overrides for tests (0 uses configured defaults).
+	DebugMaxDuration       time.Duration
+	DebugRendezvousTimeout time.Duration
 }
 
 func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
@@ -110,7 +115,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	}
 	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
 	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ArtifactDir: f.ArtifactDir, Log: log,
-		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook}
+		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook, JobEnded: f.CloseJobDebugSessions}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
 		return nil, fmt.Errorf("reserving job ids: %w", err)
 	}
@@ -137,6 +142,7 @@ func (f *Forge) Close() error {
 	if f.email != nil {
 		f.email.Close()
 	}
+	f.debug.Close()
 	return f.Store.Close()
 }
 

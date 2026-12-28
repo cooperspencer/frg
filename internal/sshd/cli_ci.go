@@ -26,6 +26,7 @@ type ciCmds struct {
 	Start    ciStartCmd    `cmd:"" help:"Start a waiting manual or delayed job."`
 	Rerun    ciRerunCmd    `cmd:"" help:"Re-run a run."`
 	Retry    ciRetryCmd    `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
+	Debug    ciDebugCmd    `cmd:"" help:"Attach an interactive debug shell to a running job."`
 	Artifact ciArtifactCmd `cmd:"" help:"Write an artifact to stdout."`
 	Lint     ciLintCmd     `cmd:"" help:"Validate pipeline files."`
 }
@@ -376,6 +377,84 @@ func (x *ciRetryCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "%s: attempt %d (#%d) %s\n", nj.Name, nj.Attempt, nj.ID, nj.Status)
+	return nil
+}
+
+type ciDebugCmd struct {
+	runArgs `embed:""`
+	Job     string `arg:"" help:"The running job to attach to (key, name or id)."`
+}
+
+func (x *ciDebugCmd) Run(c *CLI) error {
+	if c.Local {
+		return fmt.Errorf("ci debug must be run over SSH against a running server")
+	}
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	r, run, err := c.run(x.Repo, x.Number)
+	if err != nil {
+		return err
+	}
+	jobs, err := c.F.Store.Jobs(c.Ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	var sel []*store.Job
+	for _, j := range jobs {
+		if x.Job == j.Key || x.Job == j.Name || x.Job == strconv.FormatInt(j.ID, 10) {
+			sel = append(sel, j)
+		}
+	}
+	if len(sel) == 0 {
+		return fmt.Errorf("no matching current job")
+	}
+	if len(sel) > 1 {
+		return fmt.Errorf("%q matches %d jobs: pass the job id from ci view", x.Job, len(sel))
+	}
+	sess, err := c.F.StartJobDebug(c.Ctx, c.User, r, run, sel[0].ID, forge.DebugOptions{
+		PTY:  c.PTY,
+		Term: c.Term,
+		Cols: c.Cols,
+		Rows: c.Rows,
+	})
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+
+	var winCh chan forge.WindowSize
+	if c.WinCh != nil {
+		winCh = make(chan forge.WindowSize, 4)
+		winCtx, stopWin := context.WithCancel(c.Ctx)
+		defer stopWin()
+		go func() {
+			defer close(winCh)
+			for {
+				select {
+				case <-winCtx.Done():
+					return
+				case w, ok := <-c.WinCh:
+					if !ok {
+						return
+					}
+					select {
+					case winCh <- forge.WindowSize{Cols: w.Width, Rows: w.Height}:
+					case <-winCtx.Done():
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	code, err := sess.Run(c.Ctx, c.In, c.Out, winCh)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return exitCodeError{code: code}
+	}
 	return nil
 }
 

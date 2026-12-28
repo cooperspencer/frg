@@ -5,12 +5,14 @@
 package web
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/cgi"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
@@ -76,6 +79,9 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(c int) { w.code = c; w.ResponseWriter.WriteHeader(c) }
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
 func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -145,7 +151,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
 	switch {
-	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope):
+	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled):
 		code = http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
 		code = http.StatusNotFound
@@ -153,8 +159,55 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusConflict
 	case errors.Is(err, errUnauthorized):
 		code = http.StatusUnauthorized
+	case errors.Is(err, forge.ErrDebugLimit):
+		code = http.StatusTooManyRequests
+	case errors.Is(err, forge.ErrDebugTimeout):
+		code = http.StatusGatewayTimeout
 	}
 	writeJSON(w, code, map[string]string{"error": err.Error()})
+}
+
+// hijackedConn preserves any bytes already buffered by net/http's bufio.Reader
+// during HTTP/1.1 upgrade handshake.
+type hijackedConn struct {
+	net.Conn
+	br *bufio.Reader
+}
+
+func (c *hijackedConn) Read(p []byte) (int, error) { return c.br.Read(p) }
+
+func isDebugUpgrade(r *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), ci.DebugUpgradeProtocol) {
+		return false
+	}
+	for _, val := range r.Header.Values("Connection") {
+		for _, tok := range strings.Split(val, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func upgradeDebugConn(w http.ResponseWriter) (io.ReadWriteCloser, error) {
+	conn, brw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return nil, fmt.Errorf("hijack connection: %w", err)
+	}
+	if sw, ok := w.(*statusWriter); ok {
+		sw.code = http.StatusSwitchingProtocols
+	}
+	resp := fmt.Sprintf("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: %s\r\n\r\n", ci.DebugUpgradeProtocol)
+	if _, err := brw.WriteString(resp); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if err := brw.Flush(); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &hijackedConn{Conn: conn, br: brw.Reader}, nil
 }
 
 var errUnauthorized = errors.New("authentication required")

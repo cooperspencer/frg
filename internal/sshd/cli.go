@@ -10,6 +10,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"charm.land/ssh"
 	"github.com/alecthomas/kong"
 
 	"github.com/cooperspencer/frg/internal/forge"
@@ -35,6 +36,13 @@ type CLI struct {
 	Prog string
 	// Local: run by the server's operator (frg admin), not over SSH.
 	Local bool
+	// PTY, Term, Cols, Rows and WinCh describe an optional SSH PTY requested
+	// for interactive CLI commands such as `ci debug`.
+	PTY   bool
+	Term  string
+	Cols  int
+	Rows  int
+	WinCh <-chan ssh.Window
 }
 
 var Version = "dev"
@@ -72,6 +80,12 @@ type root struct {
 
 // errUsage asks Run to print the command's usage.
 var errUsage = errors.New("usage")
+
+// exitCodeError carries a remote process exit status out of a CLI command
+// without printing an extra error line.
+type exitCodeError struct{ code int }
+
+func (e exitCodeError) Error() string { return fmt.Sprintf("exit status %d", e.code) }
 
 // cliExit carries kong's exit status (after --help or a parse error) out of
 // the parser without ending the server process.
@@ -151,8 +165,8 @@ func (c *CLI) Run(args []string) (code int) {
 	cmd := ctx.Command()
 	if c.Out != nil {
 		switch {
-		case strings.HasPrefix(cmd, "repo cat"), strings.HasPrefix(cmd, "ci artifact"):
-			// Binary download commands must stream raw bytes unchanged.
+		case strings.HasPrefix(cmd, "repo cat"), strings.HasPrefix(cmd, "ci artifact"), strings.HasPrefix(cmd, "ci debug"):
+			// Binary downloads and interactive debug shells must stream raw bytes unchanged.
 		case strings.HasPrefix(cmd, "ci logs"):
 			c.Out = tui.NewSGRSanitizer(origOut)
 		default:
@@ -160,6 +174,10 @@ func (c *CLI) Run(args []string) (code int) {
 		}
 	}
 	if err := ctx.Run(); err != nil {
+		var ec exitCodeError
+		if errors.As(err, &ec) {
+			return ec.code
+		}
 		switch {
 		case errors.Is(err, errUsage):
 			ctx.Stdout = c.Err

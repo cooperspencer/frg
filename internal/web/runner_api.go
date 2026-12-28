@@ -22,7 +22,8 @@ import (
 //
 //	POST /api/v1/runner/claim              {protocol: 2, labels, version, features} -> 200 JobPayload | 204 no work
 //	POST /api/v1/runner/jobs/{id}/log      raw bytes appended to the job log
-//	POST /api/v1/runner/jobs/{id}/heartbeat -> {"cancel": bool}
+//	POST /api/v1/runner/jobs/{id}/heartbeat -> {"cancel": bool, "debug_sessions"?: [...]}
+//	POST /api/v1/runner/jobs/{id}/debug/{session}  HTTP Upgrade (frg-debug) bidirectional debug stream
 //	POST /api/v1/runner/jobs/{id}/finish   {status, exit_code}
 //	POST /api/v1/runner/jobs/{id}/artifacts?name=x[&archive=1]  raw bytes
 //	GET  /api/v1/runner/jobs/{id}/artifacts/{aid}  an artifact in the payload's downloads
@@ -50,6 +51,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runner/claim", s.runnerAuth(s.claim))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/log", s.runnerAuth(s.appendLog))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/heartbeat", s.runnerAuth(s.heartbeat))
+	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/debug/{session}", s.runnerAuth(s.attachRunnerDebug))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/finish", s.runnerAuth(s.finish))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/artifacts", s.runnerAuth(s.uploadArtifact))
 	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/artifacts/{aid}", s.runnerAuth(s.downloadArtifact))
@@ -298,7 +300,36 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn *store.Run
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]bool{"cancel": cancel})
+	resp := struct {
+		Cancel        bool                     `json:"cancel"`
+		DebugSessions []ci.DebugSessionRequest `json:"debug_sessions,omitempty"`
+	}{Cancel: cancel}
+	if !cancel {
+		resp.DebugSessions = s.F.PendingDebugSessions(j.ID, j.Attempt)
+	}
+	writeJSON(w, 200, resp)
+	return nil
+}
+
+func (s *Server) attachRunnerDebug(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	if !isDebugUpgrade(r) {
+		return fmt.Errorf("expected Upgrade: %s", ci.DebugUpgradeProtocol)
+	}
+	sessionID := r.PathValue("session")
+	attach, err := s.F.ClaimRunnerDebug(j.ID, j.Attempt, sessionID)
+	if err != nil {
+		return err
+	}
+	conn, err := upgradeDebugConn(w)
+	if err != nil {
+		attach.Abort()
+		return err
+	}
+	attach.Deliver(conn)
 	return nil
 }
 

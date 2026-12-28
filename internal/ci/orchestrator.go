@@ -50,6 +50,8 @@ type Orchestrator struct {
 
 	// Finished is told about a run that has just finished (optional).
 	Finished func(ctx context.Context, run *store.Run)
+	// JobEnded is told whenever a running job finishes, is reaped, or its run is cancelled (optional).
+	JobEnded func(jobID int64)
 
 	// StaleAfter is how long a running job may go without a heartbeat before
 	// it is considered lost (runner crashed or lost connectivity).
@@ -544,6 +546,9 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 	if err != nil {
 		return err
 	}
+	if o.JobEnded != nil {
+		o.JobEnded(j.ID)
+	}
 	if stale {
 		msg := fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)
 		if nextID > 0 {
@@ -576,8 +581,19 @@ func (o *Orchestrator) Approve(ctx context.Context, runID int64) error {
 
 func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 	defer o.runs.lock(runID)()
+	var jobIDs []int64
+	if o.JobEnded != nil {
+		if jobs, err := o.Store.Jobs(ctx, runID); err == nil {
+			for _, j := range jobs {
+				jobIDs = append(jobIDs, j.ID)
+			}
+		}
+	}
 	if err := o.Store.CancelRun(ctx, runID); err != nil {
 		return err
+	}
+	for _, id := range jobIDs {
+		o.JobEnded(id)
 	}
 	o.wakeTimer()
 	return o.advance(ctx, runID, true)

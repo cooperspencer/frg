@@ -379,6 +379,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/rerun", "ci:write", s.rerunRun)
 	h("POST "+R+"/runs/{n}/jobs/{id}/start", "ci:write", s.startJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
+	h("POST "+R+"/runs/{n}/jobs/{id}/debug", "ci:write", s.debugJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/approve", "ci:write", s.approveDeployment)
 	h("POST "+R+"/runs/{n}/jobs/{id}/reject", "ci:write", s.rejectDeployment)
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
@@ -1700,6 +1701,52 @@ func (s *Server) retryJob(w http.ResponseWriter, r *http.Request, u *store.User)
 		return err
 	}
 	writeJSON(w, 202, toJob(nj))
+	return nil
+}
+
+func (s *Server) debugJob(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if err := needUser(u); err != nil {
+		return err
+	}
+	rp, run, err := s.run(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	if _, err := s.F.AuthorizeJobDebug(r.Context(), u, rp, run, id); err != nil {
+		return err
+	}
+	if !isDebugUpgrade(r) {
+		w.Header().Set("Connection", "Upgrade")
+		w.Header().Set("Upgrade", ci.DebugUpgradeProtocol)
+		writeJSON(w, http.StatusUpgradeRequired, map[string]string{
+			"error": fmt.Sprintf("HTTP upgrade required (Upgrade: %s), or attach over SSH with: %s", ci.DebugUpgradeProtocol, s.F.DebugCommand(rp, run.Number, id)),
+		})
+		return nil
+	}
+	q := r.URL.Query()
+	cols, _ := strconv.Atoi(q.Get("cols"))
+	rows, _ := strconv.Atoi(q.Get("rows"))
+	ptyReq := q.Get("pty") == "1" || strings.EqualFold(q.Get("pty"), "true")
+	sess, err := s.F.StartJobDebug(r.Context(), u, rp, run, id, forge.DebugOptions{
+		PTY:  ptyReq,
+		Term: q.Get("term"),
+		Cols: cols,
+		Rows: rows,
+	})
+	if err != nil {
+		return err
+	}
+	defer sess.Close()
+	clientConn, err := upgradeDebugConn(w)
+	if err != nil {
+		return err
+	}
+	defer clientConn.Close()
+	_ = sess.Bridge(r.Context(), clientConn)
 	return nil
 }
 

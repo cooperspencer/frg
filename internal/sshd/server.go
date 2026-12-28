@@ -125,6 +125,13 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 			}
 			s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("remote", sess.RemoteAddr().String()).Msg("cli")
 			cli := &CLI{F: s.F, User: u, PubKey: sess.PublicKey(), In: sess, Out: sess, Err: sess.Stderr(), Ctx: sess.Context()}
+			if pty, winCh, ok := sess.Pty(); ok {
+				cli.PTY = true
+				cli.Term = pty.Term
+				cli.Cols = pty.Window.Width
+				cli.Rows = pty.Window.Height
+				cli.WinCh = winCh
+			}
 			sess.Exit(cli.Run(cmd))
 			return
 		}

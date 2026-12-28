@@ -71,6 +71,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RedeliverWebhook | POST .../hooks/{id}/deliveries/{delivery}/redeliver | admin | yes | yes | yes |
 | StartJob | POST .../runs/{n}/jobs/{id}/start | ci:write | yes | yes | yes |
 | RetryJob | POST .../runs/{n}/jobs/{id}/retry | ci:write | yes | yes | yes |
+| StartJobDebug | POST .../runs/{n}/jobs/{id}/debug | ci:write | yes | — | — |
 | SetEnvironment | PUT .../environments/{env} | admin | yes | yes | yes |
 | DeleteEnvironment | DELETE .../environments/{env} | admin | yes | yes | yes |
 | SetEnvironmentSecret | PUT .../environments/{env}/secrets/{name} | admin | yes | yes | yes |
@@ -238,6 +239,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../runs/{n}/rerun?failed=true
     POST   .../runs/{n}/jobs/{id}/start         start one waiting manual (or delayed) job
     POST   .../runs/{n}/jobs/{id}/retry         retry one current finished job (and its skipped dependents)
+    POST   .../runs/{n}/jobs/{id}/debug         attach an interactive debug shell to a running job (requires ci.allow_debug, Upgrade: frg-debug; ?pty=1&cols=&rows=&term=)
     POST   .../runs/{n}/jobs/{id}/approve       approve a deployment job waiting for review
     POST   .../runs/{n}/jobs/{id}/reject        {comment?} reject a deployment job waiting for review
     GET    .../environments                     list deployment environments (readers)

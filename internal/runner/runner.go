@@ -67,7 +67,9 @@ type Config struct {
 	// What the artifacts one job downloads may unpack to (0 = default).
 	MaxDownloadMB    int
 	MaxDownloadFiles int
-	Version          string
+	// HeartbeatInterval overrides the default 5s job heartbeat interval (for tests).
+	HeartbeatInterval time.Duration
+	Version           string
 }
 
 type Runner struct {
@@ -531,13 +533,19 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 
-	// heartbeat + remote cancellation
+	// heartbeat + remote cancellation + interactive debug session dispatch
+	dbg := newJobDebugManager(r, p)
+	defer dbg.Close()
+	hbInterval := r.cfg.HeartbeatInterval
+	if hbInterval <= 0 {
+		hbInterval = 5 * time.Second
+	}
 	var cancelled, lost bool
 	var flagMu sync.Mutex
 	hbDone := make(chan struct{})
 	defer close(hbDone) // only once the result is reported, or the server may give up on the job
 	go func() {
-		t := time.NewTicker(5 * time.Second)
+		t := time.NewTicker(hbInterval)
 		defer t.Stop()
 		fails := 0
 		for {
@@ -545,7 +553,10 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 			case <-hbDone:
 				return
 			case <-t.C:
-				var resp struct{ Cancel bool }
+				var resp struct {
+					Cancel        bool                     `json:"cancel"`
+					DebugSessions []ci.DebugSessionRequest `json:"debug_sessions"`
+				}
 				hctx, hc := context.WithTimeout(context.Background(), 10*time.Second)
 				_, err := r.postJSON(hctx, fmt.Sprintf("/api/v1/runner/jobs/%d/heartbeat?attempt=%d", p.JobID, p.Attempt), nil, &resp)
 				hc()
@@ -565,12 +576,16 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 					cancelled = true
 					flagMu.Unlock()
 					cancel()
+					continue
+				}
+				for _, req := range resp.DebugSessions {
+					dbg.Start(ctx, req)
 				}
 			}
 		}
 	}()
 
-	status, exit := r.runJob(ctx, p, out)
+	status, exit := r.runJob(ctx, p, out, dbg)
 	flagMu.Lock()
 	switch {
 	case cancelled:
@@ -632,7 +647,7 @@ func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
 }
 
 // runJob prepares the workspace, runs every step and collects artifacts.
-func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) (status string, exit int) {
+func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, dbg *jobDebugManager) (status string, exit int) {
 	ws, err := os.MkdirTemp(r.area.dir, fmt.Sprintf("job-%d-", p.JobID))
 	if err != nil {
 		out.Printf("%s[frg] cannot create workspace: %v%s\n", cRed, err, cReset)
@@ -746,6 +761,10 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper) 
 		return "error", -1
 	}
 	defer ex.Stop()
+	if dex, ok := ex.(debugExecutor); ok && dbg != nil {
+		dbg.SetExecutor(dex)
+		defer dbg.Close()
+	}
 
 	status = "success"
 	for i, step := range p.Spec.Steps {

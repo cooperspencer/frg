@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/runner"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
@@ -273,5 +274,41 @@ func TestDockerRunnerStops(t *testing.T) {
 	if j, log := d.finished(run); j.Status != store.StatusError || !strings.Contains(log, "runner shut down") {
 		t.Errorf("%s:\n%s", j.Status, log)
 	}
+	d.clean()
+}
+
+// TestDockerJobDebug attaches an interactive debug shell into a running job
+// container and verifies commands execute inside /workspace and clean up cleanly.
+func TestDockerJobDebug(t *testing.T) {
+	d := dockerSetup(t)
+	d.f.Cfg.CI.AllowDebug = true
+	ctx := context.Background()
+
+	run := d.run(map[string]string{
+		"dbg": "\n  j:\n    image: alpine:3.22\n    steps: ['echo dbg-ready; sleep 120']\n",
+	})["dbg"]
+	j, _ := d.job(run, "starts", func(_ *store.Job, log string) bool {
+		return strings.Contains(log, "\ndbg-ready\n")
+	})
+
+	sess, err := d.f.StartJobDebug(ctx, d.admin, d.r, run, j.ID, forge.DebugOptions{PTY: false})
+	if err != nil {
+		t.Fatalf("StartJobDebug: %v", err)
+	}
+	var out bytes.Buffer
+	code, err := sess.Run(ctx, strings.NewReader("pwd\necho container-debug-ok\nexit 0\n"), &out, nil)
+	sess.Close()
+	if err != nil || code != 0 {
+		t.Fatalf("debug Run: code=%d err=%v out=%q", code, err, out.String())
+	}
+	if !strings.Contains(out.String(), "/workspace") || !strings.Contains(out.String(), "container-debug-ok") {
+		t.Errorf("unexpected container debug output: %q", out.String())
+	}
+
+	if err := d.f.CancelRun(ctx, d.admin, d.r, run); err != nil {
+		t.Fatal(err)
+	}
+	d.finished(run)
+	d.stop()
 	d.clean()
 }
