@@ -215,7 +215,7 @@ func compatArgs(args []string) []string {
 	return out
 }
 
-func (configCmd) Run() error  { fmt.Print(config.Example); return nil }
+func (configCmd) Run() error  { _, err := os.Stdout.WriteString(config.Example); return err }
 func (versionCmd) Run() error { fmt.Println("frg", version); return nil }
 
 func (h hookCmd) Run() error {

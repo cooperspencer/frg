@@ -10,6 +10,21 @@
   <button class="btn primary">Sign in as {{.As.Name}}</button>
 </form>
 {{else}}
+{{if .OIDC}}
+<div class="auth-list">
+  {{range .OIDC}}<a class="btn primary wide" href="/-/auth/oidc/{{.Name}}{{if $.Next}}?next={{urlquery $.Next}}{{end}}">Sign in with {{.Label}}</a>{{end}}
+</div>
+{{end}}
+{{if .LDAP}}
+<form method="post" action="/-/login" class="form card pad">
+  <h2>Sign in with LDAP</h2>
+  <input type="hidden" name="do" value="ldap">
+  <input type="hidden" name="next" value="{{.Next}}">
+  <label>Username<input name="username" required autocomplete="username" spellcheck="false"></label>
+  <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+  <button class="btn primary wide">Sign in</button>
+</form>
+{{end}}
 {{if .Origin}}{{template "passkey" dict "To" "/-/login" "Origin" .Origin "Next" .Next "Step" "" "Primary" true}}{{end}}
 <p>Your SSH key is your account. Connect to this server over SSH with the command <code>web-login</code>, as you do for git, and open the link it prints:</p>
 <pre class="cmd">ssh … web-login</pre>

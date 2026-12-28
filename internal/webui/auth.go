@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cooperspencer/frg/internal/config"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -96,6 +98,8 @@ type loginPage struct {
 	Next   string
 	Err    string
 	Origin string // where passkeys work, "" for nowhere
+	OIDC   []config.OIDCProvider
+	LDAP   bool
 }
 
 func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
@@ -121,7 +125,12 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *UI) loginPage(r *http.Request, next string) loginPage {
-	d := loginPage{page: u.page(r, "Sign in"), Next: next}
+	d := loginPage{
+		page: u.page(r, "Sign in"),
+		Next: next,
+		OIDC: u.F.OIDCProviders(),
+		LDAP: u.F.Cfg.Auth.LDAP.Enabled,
+	}
 	if u.F.PasskeysWork() {
 		d.Origin = u.F.PasskeyOrigin()
 	}
@@ -140,6 +149,9 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 	ctx, next := r.Context(), localPath(r.PostFormValue("next"))
 	if r.PostFormValue("step") != "" {
 		return u.loginStep(w, r, next)
+	}
+	if r.PostFormValue("do") == "ldap" {
+		return u.loginLDAP(w, r, next)
 	}
 	if answer := r.PostFormValue("credential"); answer != "" {
 		who, id, err := u.F.CheckPasskey(ctx, r.PostFormValue("ticket"), answer)
@@ -171,10 +183,118 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if d.Step, err = u.F.Ticket("step", loginStep{who.ID, key}, stepTTL); err != nil {
+	if d.Step, err = u.F.Ticket("step", loginStep{User: who.ID, Key: key, Method: "ssh"}, stepTTL); err != nil {
 		return err
 	}
 	return u.render(w, 200, "step", d)
+}
+
+func (u *UI) loginLDAP(w http.ResponseWriter, r *http.Request, next string) error {
+	if !u.F.Cfg.Auth.LDAP.Enabled {
+		return store.ErrNotFound
+	}
+	ctx := r.Context()
+	who, ext, err := u.F.AuthenticateLDAP(ctx, r.PostFormValue("username"), r.PostFormValue("password"))
+	if errors.Is(err, forge.ErrInvalidCredentials) {
+		return u.loginFailed(w, r, next, "Invalid username or password.")
+	}
+	if errors.Is(err, forge.ErrRegistrationDisabled) {
+		return u.loginFailed(w, r, next, "Automatic account creation is disabled. Ask an administrator to create your account.")
+	}
+	if err != nil {
+		u.F.Log.Error().Err(err).Msg("web ui: ldap sign-in failed")
+		return u.loginFailed(w, r, next, "Could not sign in with LDAP. Try again later.")
+	}
+	m, err := u.F.MFA(ctx, who.ID)
+	if err != nil {
+		return err
+	}
+	if !m.On() {
+		return u.signIn(w, r, store.WebSignIn{UserID: who.ID, ExternalID: ext.ID, Method: "ldap"}, next)
+	}
+	d, err := u.stepPage(r, who, next)
+	if err != nil {
+		return err
+	}
+	if d.Step, err = u.F.Ticket("step", loginStep{User: who.ID, External: ext.ID, Method: "ldap"}, stepTTL); err != nil {
+		return err
+	}
+	return u.render(w, 200, "step", d)
+}
+
+func (u *UI) oidcStart(w http.ResponseWriter, r *http.Request) error {
+	noStore(w)
+	provider := r.PathValue("provider")
+	next := localPath(r.URL.Query().Get("next"))
+	var linkUser *store.User
+	if r.URL.Query().Get("link") == "1" {
+		if viewer(r) == nil {
+			http.Redirect(w, r, loginURL(r), http.StatusSeeOther)
+			return nil
+		}
+		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			return errCrossSite
+		}
+		linkUser = viewer(r)
+		if r.URL.Query().Get("next") == "" {
+			next = "/-/account"
+		}
+	}
+	authURL, err := u.F.StartOIDC(r.Context(), provider, next, linkUser)
+	if errors.Is(err, forge.ErrNotFound) {
+		return store.ErrNotFound
+	}
+	if err != nil {
+		u.F.Log.Error().Err(err).Str("provider", provider).Msg("web ui: oidc start failed")
+		return u.loginFailed(w, r, next, "Could not start sign-in with that provider. Try again later.")
+	}
+	http.Redirect(w, r, authURL, http.StatusFound)
+	return nil
+}
+
+func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
+	noStore(w)
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	provider := r.PathValue("provider")
+	if _, ok := u.F.OIDCProviderByName(provider); !ok {
+		return store.ErrNotFound
+	}
+	if idpErr := r.URL.Query().Get("error"); idpErr != "" {
+		u.F.Log.Warn().Str("provider", provider).Str("error", idpErr).Msg("web ui: oidc provider returned error")
+		return u.loginFailed(w, r, "/", "Sign-in was cancelled or refused by the identity provider.")
+	}
+	res, err := u.F.CompleteOIDC(r.Context(), provider, r.URL.Query().Get("state"), r.URL.Query().Get("code"), viewer(r))
+	if errors.Is(err, forge.ErrNotFound) {
+		return store.ErrNotFound
+	}
+	if errors.Is(err, forge.ErrRegistrationDisabled) {
+		return u.loginFailed(w, r, "/", "Automatic account creation is disabled. Ask an administrator or link your account from settings.")
+	}
+	if errors.Is(err, forge.ErrIdentityTaken) {
+		return u.render(w, http.StatusConflict, "error", errorPage{
+			page: u.page(r, "Cannot link account"),
+			Code: http.StatusConflict,
+			Msg:  "That external identity is already linked to another account.",
+			Back: "/-/account",
+		})
+	}
+	if errors.Is(err, forge.ErrOIDCAuth) {
+		u.F.Log.Warn().Err(err).Str("provider", provider).Msg("web ui: oidc callback rejected")
+		return u.loginFailed(w, r, "/", "Sign-in could not be verified or has expired. Please try again.")
+	}
+	if err != nil {
+		u.F.Log.Error().Err(err).Str("provider", provider).Msg("web ui: oidc callback failed")
+		return u.loginFailed(w, r, "/", "Sign-in failed. Try again later.")
+	}
+	next := localPath(res.NextURL)
+	if res.Linked {
+		return saved(w, r, next)
+	}
+	return u.signIn(w, r, store.WebSignIn{
+		UserID:     res.User.ID,
+		ExternalID: res.Identity.ID,
+		Method:     "oidc:" + provider,
+	}, next)
 }
 
 func (u *UI) logout(w http.ResponseWriter, r *http.Request) error {

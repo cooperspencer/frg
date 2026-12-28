@@ -117,10 +117,11 @@ type principal struct {
 // username "frg-job".
 func (s *Server) authenticate(r *http.Request) (principal, error) {
 	var tok, user string
+	isBasic := false
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		tok = strings.TrimPrefix(h, "Bearer ")
 	} else if u, p, ok := r.BasicAuth(); ok {
-		user, tok = u, p
+		user, tok, isBasic = u, p, true
 	}
 	if tok == "" {
 		return principal{}, nil
@@ -135,6 +136,11 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 	if errors.Is(err, store.ErrTokenExpired) {
 		return principal{}, err
 	} else if err != nil {
+		if isBasic && user != "" && s.F.Cfg.Auth.LDAP.Enabled && !strings.HasPrefix(tok, "fgt_") && !strings.HasPrefix(tok, "fg_") {
+			if lu, _, lerr := s.F.AuthenticateLDAP(r.Context(), user, tok); lerr == nil {
+				return principal{user: lu}, nil
+			}
+		}
 		return principal{}, errors.New("invalid token")
 	}
 	return principal{user: u}, nil

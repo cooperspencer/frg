@@ -45,6 +45,7 @@ type Forge struct {
 	box          *secretbox.Box         // encrypts CI secrets at rest
 	mfaTries     tries                  // wrong codes per user
 	usedTickets  usedTickets            // sign-in steps that are done
+	oidc         oidcManager            // lazy OIDC discovery & JWKS cache
 	pkgMu        sync.RWMutex           // package GC/expiry (exclusive) vs. content being added (shared)
 	pkgCommitMu  sync.Mutex             // serializes package quota checks and blob/row commits; acquired after pkgMu.RLock
 	signingKeyMu sync.Mutex             // serializes per-owner signing key creation/rotation

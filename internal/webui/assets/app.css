@@ -177,6 +177,7 @@ h3{font-size:15px;margin:0}
 .qr{display:block;width:200px;height:200px;image-rendering:pixelated;border-radius:var(--r)}
 .codes{columns:2;margin:0;line-height:2}
 .wide{width:100%;justify-content:center}
+.auth-list{display:grid;gap:10px}
 .alert+.alert{margin-top:0}
 .saved{border-left:3px solid var(--green);padding:6px 12px;margin-bottom:16px;background:var(--bar)}
 .alert.info{border-color:var(--border)}

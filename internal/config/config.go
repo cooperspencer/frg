@@ -11,8 +11,10 @@ import (
 	"math"
 	"net"
 	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -171,6 +173,117 @@ type Config struct {
 		// TLS mode: "starttls" (default), "tls" (implicit TLS), or "none".
 		TLS string `yaml:"tls"`
 	} `yaml:"smtp"`
+
+	Auth struct {
+		// OIDC lists optional OpenID Connect identity providers for Web UI sign-in.
+		// Off by default (empty list).
+		OIDC []OIDCProvider `yaml:"oidc"`
+		// LDAP configures optional LDAPv3 authentication for Web UI sign-in and
+		// HTTP Basic Auth fallback. Off by default.
+		LDAP LDAPConfig `yaml:"ldap"`
+	} `yaml:"auth"`
+}
+
+// OIDCProvider configures an OpenID Connect identity provider.
+type OIDCProvider struct {
+	Name             string   `yaml:"name"`
+	DisplayName      string   `yaml:"display_name"`
+	Issuer           string   `yaml:"issuer"`
+	ClientID         string   `yaml:"client_id"`
+	ClientSecret     string   `yaml:"client_secret"`
+	ClientSecretFile string   `yaml:"client_secret_file"`
+	Scopes           []string `yaml:"scopes"`
+	AutoRegister     *bool    `yaml:"auto_register"`
+	AdminGroup       string   `yaml:"admin_group"`
+	GroupsClaim      string   `yaml:"groups_claim"`
+}
+
+// Label returns the human-readable provider label.
+func (p OIDCProvider) Label() string {
+	if p.DisplayName != "" {
+		return p.DisplayName
+	}
+	return p.Name
+}
+
+// EffectiveScopes returns the OAuth2/OIDC scopes to request, defaulting to
+// ["openid", "profile", "email"] and ensuring "openid" is always included.
+func (p OIDCProvider) EffectiveScopes() []string {
+	if len(p.Scopes) == 0 {
+		return []string{"openid", "profile", "email"}
+	}
+	if slices.Contains(p.Scopes, "openid") {
+		return append([]string(nil), p.Scopes...)
+	}
+	return append([]string{"openid"}, p.Scopes...)
+}
+
+// EffectiveGroupsClaim returns the ID token claim holding group memberships.
+func (p OIDCProvider) EffectiveGroupsClaim() string {
+	if p.GroupsClaim != "" {
+		return p.GroupsClaim
+	}
+	return "groups"
+}
+
+// AutoRegisterEnabled reports whether unknown OIDC users are provisioned automatically (default true).
+func (p OIDCProvider) AutoRegisterEnabled() bool {
+	return p.AutoRegister == nil || *p.AutoRegister
+}
+
+// LDAPConfig configures optional LDAPv3 authentication.
+type LDAPConfig struct {
+	Enabled            bool   `yaml:"enabled"`
+	URL                string `yaml:"url"`
+	StartTLS           bool   `yaml:"starttls"`
+	InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+	BindDN             string `yaml:"bind_dn"`
+	BindPassword       string `yaml:"bind_password"`
+	BindPasswordFile   string `yaml:"bind_password_file"`
+	UserBaseDN         string `yaml:"user_base_dn"`
+	UserFilter         string `yaml:"user_filter"`
+	UsernameAttr       string `yaml:"username_attr"`
+	EmailAttr          string `yaml:"email_attr"`
+	NameAttr           string `yaml:"name_attr"`
+	AdminGroupDN       string `yaml:"admin_group_dn"`
+	AutoRegister       *bool  `yaml:"auto_register"`
+}
+
+// EffectiveUserFilter returns the LDAP search filter template (default "(uid=%s)").
+func (l LDAPConfig) EffectiveUserFilter() string {
+	if l.UserFilter != "" {
+		return l.UserFilter
+	}
+	return "(uid=%s)"
+}
+
+// EffectiveUsernameAttr returns the LDAP username attribute (default "uid").
+func (l LDAPConfig) EffectiveUsernameAttr() string {
+	if l.UsernameAttr != "" {
+		return l.UsernameAttr
+	}
+	return "uid"
+}
+
+// EffectiveEmailAttr returns the LDAP email attribute (default "mail").
+func (l LDAPConfig) EffectiveEmailAttr() string {
+	if l.EmailAttr != "" {
+		return l.EmailAttr
+	}
+	return "mail"
+}
+
+// EffectiveNameAttr returns the LDAP display name attribute (default "cn").
+func (l LDAPConfig) EffectiveNameAttr() string {
+	if l.NameAttr != "" {
+		return l.NameAttr
+	}
+	return "cn"
+}
+
+// AutoRegisterEnabled reports whether unknown LDAP users are provisioned automatically (default true).
+func (l LDAPConfig) AutoRegisterEnabled() bool {
+	return l.AutoRegister == nil || *l.AutoRegister
 }
 
 // Hard upper bounds for interactive job debugging configuration.
@@ -257,6 +370,16 @@ func Load(path string) (*Config, error) {
 	env("FRG_SMTP_PASSWORD", &c.SMTP.Password)
 	env("FRG_SMTP_FROM", &c.SMTP.From)
 	env("FRG_SMTP_TLS", &c.SMTP.TLS)
+	env("FRG_AUTH_LDAP_URL", &c.Auth.LDAP.URL)
+	env("FRG_AUTH_LDAP_BIND_DN", &c.Auth.LDAP.BindDN)
+	env("FRG_AUTH_LDAP_BIND_PASSWORD_FILE", &c.Auth.LDAP.BindPasswordFile)
+	env("FRG_AUTH_LDAP_BIND_PASSWORD", &c.Auth.LDAP.BindPassword)
+	env("FRG_AUTH_LDAP_USER_BASE_DN", &c.Auth.LDAP.UserBaseDN)
+	env("FRG_AUTH_LDAP_USER_FILTER", &c.Auth.LDAP.UserFilter)
+	env("FRG_AUTH_LDAP_USERNAME_ATTR", &c.Auth.LDAP.UsernameAttr)
+	env("FRG_AUTH_LDAP_EMAIL_ATTR", &c.Auth.LDAP.EmailAttr)
+	env("FRG_AUTH_LDAP_NAME_ATTR", &c.Auth.LDAP.NameAttr)
+	env("FRG_AUTH_LDAP_ADMIN_GROUP_DN", &c.Auth.LDAP.AdminGroupDN)
 	var bad []string
 	envBool := func(k string, dst *bool) {
 		if v := os.Getenv(k); v != "" {
@@ -337,6 +460,17 @@ func Load(path string) (*Config, error) {
 	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
 	envBool("FRG_SMTP_ENABLED", &c.SMTP.Enabled)
 	envInt("FRG_SMTP_PORT", &c.SMTP.Port)
+	envBool("FRG_AUTH_LDAP_ENABLED", &c.Auth.LDAP.Enabled)
+	envBool("FRG_AUTH_LDAP_STARTTLS", &c.Auth.LDAP.StartTLS)
+	envBool("FRG_AUTH_LDAP_INSECURE_SKIP_VERIFY", &c.Auth.LDAP.InsecureSkipVerify)
+	if v := os.Getenv("FRG_AUTH_LDAP_AUTO_REGISTER"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("FRG_AUTH_LDAP_AUTO_REGISTER=%q: want true or false", v))
+		} else {
+			c.Auth.LDAP.AutoRegister = &b
+		}
+	}
 	if len(bad) > 0 {
 		return nil, fmt.Errorf("environment: %s", strings.Join(bad, "; "))
 	}
@@ -373,10 +507,129 @@ func Load(path string) (*Config, error) {
 	if err := c.validateSMTP(); err != nil {
 		return nil, err
 	}
+	if err := c.loadAndValidateAuth(); err != nil {
+		return nil, err
+	}
 	if err := (logging.Options{Format: c.Log.Format, Level: c.Log.Level}).Validate(); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return c, nil
+}
+
+func (c *Config) loadAndValidateAuth() error {
+	if len(c.Auth.OIDC) > 0 {
+		pub, err := url.Parse(c.HTTP.PublicURL)
+		if err != nil || (pub.Scheme != "http" && pub.Scheme != "https") || pub.Host == "" {
+			return errors.New("config: auth.oidc requires a valid http.public_url")
+		}
+		seen := map[string]bool{}
+		for i := range c.Auth.OIDC {
+			p := &c.Auth.OIDC[i]
+			p.Name = strings.TrimSpace(p.Name)
+			if err := validOIDCProviderName(p.Name); err != nil {
+				return fmt.Errorf("config: auth.oidc[%d].name: %w", i, err)
+			}
+			key := strings.ToLower(p.Name)
+			if seen[key] {
+				return fmt.Errorf("config: auth.oidc: duplicate provider name %q", p.Name)
+			}
+			seen[key] = true
+			p.Issuer = strings.TrimSpace(p.Issuer)
+			u, err := url.Parse(p.Issuer)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				return fmt.Errorf("config: auth.oidc[%q].issuer must be an http:// or https:// URL", p.Name)
+			}
+			p.ClientID = strings.TrimSpace(p.ClientID)
+			if p.ClientID == "" {
+				return fmt.Errorf("config: auth.oidc[%q].client_id is required", p.Name)
+			}
+			envKey := "FRG_AUTH_OIDC_" + strings.ToUpper(strings.ReplaceAll(p.Name, "-", "_")) + "_CLIENT_SECRET"
+			if v := os.Getenv(envKey); v != "" {
+				p.ClientSecret = v
+			}
+			p.ClientSecret = strings.TrimSpace(p.ClientSecret)
+			if p.ClientSecret == "" && p.ClientSecretFile != "" {
+				b, err := os.ReadFile(p.ClientSecretFile)
+				if err != nil {
+					return fmt.Errorf("config: auth.oidc[%q].client_secret_file: %w", p.Name, err)
+				}
+				p.ClientSecret = strings.TrimSpace(string(b))
+				if p.ClientSecret == "" {
+					return fmt.Errorf("config: auth.oidc[%q].client_secret_file: %s is empty", p.Name, p.ClientSecretFile)
+				}
+			}
+			if p.DisplayName == "" {
+				p.DisplayName = p.Name
+			}
+			if len(p.Scopes) == 0 {
+				p.Scopes = []string{"openid", "profile", "email"}
+			}
+			if p.GroupsClaim == "" {
+				p.GroupsClaim = "groups"
+			}
+		}
+	}
+	if c.Auth.LDAP.Enabled {
+		l := &c.Auth.LDAP
+		l.URL = strings.TrimSpace(l.URL)
+		u, err := url.Parse(l.URL)
+		if err != nil || (u.Scheme != "ldap" && u.Scheme != "ldaps") || u.Hostname() == "" {
+			return errors.New("config: auth.ldap.url must be an ldap:// or ldaps:// URL with a host")
+		}
+		if l.StartTLS && u.Scheme == "ldaps" {
+			return errors.New("config: auth.ldap.starttls cannot be used with ldaps://")
+		}
+		if l.BindPassword == "" && l.BindPasswordFile != "" {
+			b, err := os.ReadFile(l.BindPasswordFile)
+			if err != nil {
+				return fmt.Errorf("config: auth.ldap.bind_password_file: %w", err)
+			}
+			l.BindPassword = strings.TrimRight(string(b), "\r\n")
+			if l.BindPassword == "" {
+				return fmt.Errorf("config: auth.ldap.bind_password_file: %s is empty", l.BindPasswordFile)
+			}
+		}
+		l.UserBaseDN = strings.TrimSpace(l.UserBaseDN)
+		if l.UserBaseDN == "" {
+			return errors.New("config: auth.ldap.user_base_dn is required when auth.ldap.enabled is true")
+		}
+		if l.UserFilter == "" {
+			l.UserFilter = "(uid=%s)"
+		}
+		if !strings.HasPrefix(l.UserFilter, "(") || !strings.HasSuffix(l.UserFilter, ")") || !strings.Contains(l.UserFilter, "%s") {
+			return fmt.Errorf("config: auth.ldap.user_filter must be a parenthesized LDAP filter containing %%s, got %q", l.UserFilter)
+		}
+		// Reject any % placeholders other than %s to avoid malformed format strings.
+		if strings.Contains(strings.ReplaceAll(l.UserFilter, "%s", ""), "%") {
+			return fmt.Errorf("config: auth.ldap.user_filter may only use %%s placeholders, got %q", l.UserFilter)
+		}
+		if l.UsernameAttr == "" {
+			l.UsernameAttr = "uid"
+		}
+		if l.EmailAttr == "" {
+			l.EmailAttr = "mail"
+		}
+		if l.NameAttr == "" {
+			l.NameAttr = "cn"
+		}
+	}
+	return nil
+}
+
+func validOIDCProviderName(name string) error {
+	if name == "" || len(name) > 32 {
+		return errors.New("must be 1-32 characters")
+	}
+	if strings.EqualFold(name, "ldap") {
+		return errors.New(`"ldap" is reserved`)
+	}
+	for i, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (i > 0 && (r == '-' || r == '_'))
+		if !ok {
+			return fmt.Errorf("must start with a-z or 0-9 and contain only a-z, 0-9, '-' or '_'; got %q", name)
+		}
+	}
+	return nil
 }
 
 // loadMetricsToken reads metrics.token_file unless FRG_METRICS_TOKEN gave the
@@ -553,6 +806,32 @@ smtp:
   # password: ""
   # from: "frg <noreply@example.com>"
   tls: starttls          # starttls | tls | none
+# Optional external authentication (both off by default).
+# auth:
+#   oidc:
+#     - name: sso
+#       display_name: "Company SSO"
+#       issuer: "https://idp.example.com/application/o/frg/"
+#       client_id: "frg-client-id"
+#       client_secret_file: /etc/frg/oidc-sso.secret   # or client_secret / FRG_AUTH_OIDC_SSO_CLIENT_SECRET
+#       scopes: ["openid", "profile", "email"]         # default
+#       auto_register: true                            # create accounts on first sign-in (default true)
+#       admin_group: "frg-admins"                      # optional: sync site admin flag from groups claim
+#       groups_claim: "groups"                         # default
+#   ldap:
+#     enabled: false
+#     url: "ldaps://ldap.example.com:636"              # ldap:// or ldaps://
+#     starttls: false                                  # upgrade ldap:// with StartTLS
+#     insecure_skip_verify: false
+#     bind_dn: "cn=frg-bind,ou=services,dc=example,dc=com"
+#     bind_password_file: /etc/frg/ldap-bind.secret    # or bind_password / FRG_AUTH_LDAP_BIND_PASSWORD
+#     user_base_dn: "ou=people,dc=example,dc=com"
+#     user_filter: "(uid=%s)"                          # username is RFC 4515 escaped
+#     username_attr: "uid"
+#     email_attr: "mail"
+#     name_attr: "cn"
+#     admin_group_dn: "cn=frg-admins,ou=groups,dc=example,dc=com"
+#     auto_register: true
 `
 
 // RegistryHost is the host[:port] of the container registry (the HTTP public

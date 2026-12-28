@@ -171,6 +171,13 @@ func TestNoTableScans(t *testing.T) {
 		"pkg dist tags":       func() { s.DistTags(ctx, 1) },
 		"del dist tag":        func() { s.DeleteDistTag(ctx, 1, "latest") },
 		"del dist tags ver":   func() { s.DeleteDistTagsForVersion(ctx, 1, "1.0.0") },
+		"external identity":   func() { s.UserByExternalIdentity(ctx, "oidc:sso", "sub-1") },
+		"external identities": func() { s.ExternalIdentities(ctx, 1) },
+		"other login method":  func() { s.HasOtherLoginMethod(ctx, 1, 1) },
+		"consume oidc state":  func() { s.ConsumeOIDCState(ctx, "state-1") },
+		"create oidc state": func() {
+			s.CreateOIDCState(ctx, "state-2", OIDCState{Provider: "sso", Nonce: "n", CodeVerifier: "v", NextURL: "/", ExpiresAt: time.Now().Add(time.Minute)})
+		},
 	}
 	// a repository to have an event in, or that stops half way
 	if _, err := s.db.Exec(`INSERT INTO users(id,name,created_at) VALUES (1,'u',0); INSERT INTO repos(id,owner_id,name,created_at,updated_at) VALUES (1,1,'r',0,0)`); err != nil {

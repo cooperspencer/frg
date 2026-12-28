@@ -31,7 +31,10 @@ var (
 )
 
 // loginStep is what is known after the first step.
-type loginStep struct{ User, Key int64 }
+type loginStep struct {
+	User, Key, External int64
+	Method              string // "ssh" or "ldap"
+}
 
 type stepPage struct {
 	page
@@ -156,7 +159,11 @@ func (u *UI) loginStep(w http.ResponseWriter, r *http.Request, next string) erro
 	if method == "recovery" { // a device is lost: this is where to replace it
 		next = "/-/account/security"
 	}
-	return u.signIn(w, r, store.WebSignIn{UserID: st.User, KeyID: st.Key, PasskeyID: passkey, Method: "ssh+" + method}, next)
+	base := st.Method
+	if base == "" {
+		base = "ssh"
+	}
+	return u.signIn(w, r, store.WebSignIn{UserID: st.User, KeyID: st.Key, PasskeyID: passkey, ExternalID: st.External, Method: base + "+" + method}, next)
 }
 
 // fresh reports with errStale that the user must show their second factor

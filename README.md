@@ -153,6 +153,11 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within
   5 minutes. Without signing in, visitors see what anonymous clients may read; with
   `anonymous_read: false` that is only the sign-in page.
+- **Optional OIDC and LDAP sign-in** (both off by default): configure `auth.oidc` for OpenID Connect
+  providers (Authorization Code + PKCE `S256`, lazy discovery and JWKS caching, account linking in
+  *Settings*, optional JIT provisioning and `admin_group` sync) and/or `auth.ldap` for LDAPv3 directory
+  authentication (Simple Bind + Search over `ldap://`, `ldaps://` or StartTLS, RFC 4515 filter escaping,
+  optional `admin_group_dn` sync, and HTTP Basic Auth fallback). See [External authentication (OIDC and LDAP)](#external-authentication-oidc-and-ldap).
 - **Passkeys and two-step sign-in**, under *Settings → Two-step sign-in*:
   - A passkey (fingerprint, face, screen lock or security key) signs you in directly, without a terminal. The
     device must check who you are, so it counts as two factors. Passkeys need `http.public_url` to be an https
@@ -1328,6 +1333,10 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
 | `FRG_SMTP_ENABLED`, `FRG_SMTP_HOST`, `FRG_SMTP_PORT`, `FRG_SMTP_USERNAME`, `FRG_SMTP_PASSWORD`, `FRG_SMTP_FROM`, `FRG_SMTP_TLS` | `smtp.*` (default `enabled: false`, `port: 587`, `tls: starttls`) — see [Email notifications](#email-notifications) |
+| `FRG_AUTH_OIDC_<NAME>_CLIENT_SECRET` | `auth.oidc[].client_secret` override for a named OIDC provider (`-` replaced with `_`) |
+| `FRG_AUTH_LDAP_ENABLED`, `FRG_AUTH_LDAP_URL`, `FRG_AUTH_LDAP_STARTTLS`, `FRG_AUTH_LDAP_INSECURE_SKIP_VERIFY` | `auth.ldap.enabled` (default `false`), `url`, `starttls`, `insecure_skip_verify` |
+| `FRG_AUTH_LDAP_BIND_DN`, `FRG_AUTH_LDAP_BIND_PASSWORD`, `FRG_AUTH_LDAP_BIND_PASSWORD_FILE` | `auth.ldap.bind_dn`, `bind_password`, `bind_password_file` |
+| `FRG_AUTH_LDAP_USER_BASE_DN`, `FRG_AUTH_LDAP_USER_FILTER`, `FRG_AUTH_LDAP_USERNAME_ATTR`, `FRG_AUTH_LDAP_EMAIL_ATTR`, `FRG_AUTH_LDAP_NAME_ATTR`, `FRG_AUTH_LDAP_ADMIN_GROUP_DN`, `FRG_AUTH_LDAP_AUTO_REGISTER` | `auth.ldap.*` search and provisioning settings — see [External authentication (OIDC and LDAP)](#external-authentication-oidc-and-ldap) |
 | `FRG_LOG_FORMAT`, `FRG_LOG_LEVEL` | `log.format`, `log.level` |
 
 Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
@@ -1399,6 +1408,72 @@ Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile).
 
 `GET /readyz` answers 200 if the server can read its database, write files and run git hooks, and 503 otherwise. It is
 for monitoring and load balancers; `/healthz` only checks the hooks.
+
+### External authentication (OIDC and LDAP)
+
+Both OpenID Connect (OIDC) and LDAPv3 authentication are **strictly optional** and **off by default**
+with zero background activity when unconfigured.
+
+#### OIDC (`auth.oidc`)
+
+Add one or more OIDC providers under `auth.oidc` (requires `web.enabled: true` and a valid
+`http.public_url`). Register `<http.public_url>/-/auth/oidc/<name>/callback` as the redirect URI
+with your identity provider:
+
+```yaml
+auth:
+  oidc:
+    - name: sso
+      display_name: "Company SSO"
+      issuer: "https://idp.example.com/application/o/frg/"
+      client_id: "frg-client-id"
+      client_secret_file: /etc/frg/oidc-sso.secret   # or client_secret / FRG_AUTH_OIDC_SSO_CLIENT_SECRET
+      scopes: ["openid", "profile", "email"]         # default
+      auto_register: true                            # create accounts on first sign-in (default true)
+      admin_group: "frg-admins"                      # optional: sync site admin flag from groups claim
+      groups_claim: "groups"                         # default
+```
+
+- Uses Authorization Code flow with PKCE (`S256`), single-use server-stored `state`, and `nonce`
+  verification.
+- Fetches OIDC discovery (`/.well-known/openid-configuration`) and JWKS lazily on first use with
+  bounded in-memory caching and rate-limited refresh on unknown `kid`.
+- Verifies ID token signatures (`RS256/384/512`, `ES256/384/512`), `iss`, `aud`, `exp`, `iat` and
+  `nonce`; rejects `alg: none` and symmetric algorithms.
+- Existing users can link and unlink OIDC identities under *Settings → Profile* (unlinking is refused
+  if it is the account's only sign-in method, and unlinking immediately ends sessions opened with that
+  identity). When `admin_group` is configured, site admin status syncs on sign-in without ever
+  stripping the last remaining site admin.
+
+#### LDAP (`auth.ldap`)
+
+Enable LDAPv3 directory authentication for the Web UI sign-in form and HTTP Basic Auth fallback:
+
+```yaml
+auth:
+  ldap:
+    enabled: true
+    url: "ldaps://ldap.example.com:636"              # ldap:// or ldaps://
+    starttls: false                                  # upgrade ldap:// via StartTLS
+    insecure_skip_verify: false
+    bind_dn: "cn=frg-bind,ou=services,dc=example,dc=com"
+    bind_password_file: /etc/frg/ldap-bind.secret    # or bind_password / FRG_AUTH_LDAP_BIND_PASSWORD
+    user_base_dn: "ou=people,dc=example,dc=com"
+    user_filter: "(uid=%s)"                          # username is RFC 4515 escaped
+    username_attr: "uid"
+    email_attr: "mail"
+    name_attr: "cn"
+    admin_group_dn: "cn=frg-admins,ou=groups,dc=example,dc=com"
+    auto_register: true                              # default true
+```
+
+- Rejects empty usernames and empty passwords (never performs anonymous user binds) and escapes
+  usernames per RFC 4515 before substituting into `user_filter`.
+- Requires an exact single directory match before binding as the user's DN.
+- Supports `memberOf` and group entry membership lookups when `admin_group_dn` is set (never
+  stripping the last site admin).
+- When enabled, HTTP Basic Auth (for git over HTTPS and the API) checks API tokens first and falls
+  back to LDAP only on a token miss.
 
 ### Metrics
 
@@ -1525,7 +1600,7 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-LFS in mirrors, OIDC/LDAP login.
+LFS in mirrors.
 
 ## Development
 

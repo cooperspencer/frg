@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
@@ -21,22 +22,30 @@ var tokenScopes = []tokenScope{{store.ScopeCode, "Code"}, {store.ScopeIssues, "I
 
 var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year", "never"}
 
+type linkedIdentity struct {
+	store.ExternalIdentity
+	Label     string
+	CanUnlink bool
+}
+
 type accountPage struct {
 	page
-	Section     string
-	Current     string // the theme saved for the account
-	Default     string
-	SMTPEnabled bool
-	Keys        []store.SSHKey
-	GPG         []store.GPGKey
-	Tokens      []store.AccessToken
-	Now         time.Time
-	Scopes      []tokenScope
-	Expiries    []string
-	Secrets     []forge.SecretInfo
-	NewToken    string // shown once
-	NewWhat     string
-	API         string
+	Section       string
+	Current       string // the theme saved for the account
+	Default       string
+	SMTPEnabled   bool
+	Keys          []store.SSHKey
+	GPG           []store.GPGKey
+	Tokens        []store.AccessToken
+	Identities    []linkedIdentity
+	OIDCProviders []config.OIDCProvider
+	Now           time.Time
+	Scopes        []tokenScope
+	Expiries      []string
+	Secrets       []forge.SecretInfo
+	NewToken      string // shown once
+	NewWhat       string
+	API           string
 }
 
 func (u *UI) accountPage(r *http.Request) (accountPage, error) {
@@ -48,6 +57,28 @@ func (u *UI) accountPage(r *http.Request) (accountPage, error) {
 	switch d.Section {
 	case "":
 		d.Current, d.Default = u.F.Store.UserTheme(ctx, d.Me.ID), cmp.Or(u.F.Cfg.Theme, tui.DefaultTheme.Name)
+		d.OIDCProviders = u.F.OIDCProviders()
+		exts, lerr := u.F.ExternalIdentities(ctx, d.Me, d.Me)
+		if lerr != nil {
+			return d, lerr
+		}
+		for _, ext := range exts {
+			canUnlink, uerr := u.F.HasOtherLoginMethod(ctx, d.Me.ID, ext.ID)
+			if uerr != nil {
+				return d, uerr
+			}
+			label := ext.Provider
+			if ext.Provider == "ldap" {
+				label = "LDAP"
+			} else if name, ok := strings.CutPrefix(ext.Provider, "oidc:"); ok {
+				if p, found := u.F.OIDCProviderByName(name); found {
+					label = p.Label()
+				} else {
+					label = name
+				}
+			}
+			d.Identities = append(d.Identities, linkedIdentity{ExternalIdentity: ext, Label: label, CanUnlink: canUnlink})
+		}
 	case "keys":
 		if d.Keys, err = u.F.Store.SSHKeys(ctx, d.Me.ID); err == nil {
 			d.GPG, err = u.F.GPGKeys(ctx, d.Me.ID)
@@ -89,6 +120,11 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 		err = u.F.UpdateAccount(ctx, me, me, line(r, "full_name"), line(r, "email"), &on)
 	case ":rename":
 		err = u.F.RenameUser(ctx, me, me, line(r, "name"))
+	case ":unlink":
+		var id int64
+		if id, err = formID(r); err == nil {
+			err = u.F.UnlinkExternalIdentity(ctx, me, me, id)
+		}
 	case ":theme":
 		name := r.PostFormValue("theme")
 		if name != "" {
