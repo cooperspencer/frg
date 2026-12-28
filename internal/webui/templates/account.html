@@ -18,6 +18,14 @@
   <p class="meta">Clone addresses and image names under {{.Me.Name}}/ change with it, and the old ones stop working.</p>
   <label>New name<input name="name" value="{{.Me.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
   <div class="acts"><button class="btn">Rename</button></div></form>
+{{if or .Identities .OIDCProviders}}
+<section class="card pad"><h2>Linked accounts</h2>
+  <p class="meta">External identities connected to your account. Unlinking one also signs out sessions opened with it.</p>
+  {{if .Identities}}<ul class="list">{{range .Identities}}<li class="row wrapx"><span class="grow"><span class="ti">{{.Label}}</span><span class="meta">{{if .Email}}{{.Email}} · {{end}}<code>{{.Subject}}</code> · linked {{template "time" .CreatedAt}}</span></span>
+    {{if .CanUnlink}}{{template "confirm" dict "Key" (printf "ext%d" .ID) "To" "/-/account" "Do" "unlink" "ID" .ID "Label" "Unlink" "Ask" (printf "Unlink %s? Browsers signed in with it are signed out." .Label)}}{{else}}<span class="meta">Only sign-in method</span>{{end}}</li>{{end}}</ul>{{else}}<p class="empty">No linked external accounts.</p>{{end}}
+  {{if .OIDCProviders}}<div class="acts">{{range .OIDCProviders}}<a class="btn" href="/-/auth/oidc/{{.Name}}?link=1">Link {{.Label}}</a>{{end}}</div>{{end}}
+</section>
+{{end}}
 
 {{else if eq .Section "keys"}}
 <h2>SSH keys</h2>

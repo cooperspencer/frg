@@ -324,3 +324,163 @@ func TestCIDebugConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthOIDCConfig(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// Disabled by default
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Auth.OIDC) != 0 {
+		t.Fatalf("expected OIDC off by default, got %+v", cfg.Auth.OIDC)
+	}
+
+	secFile := write("oidc.secret", "  my-secret-value \n")
+	p := write("oidc.yaml", `
+http:
+  public_url: "https://git.example.com"
+auth:
+  oidc:
+    - name: corp-sso
+      issuer: "https://idp.example.com"
+      client_id: "frg-client"
+      client_secret_file: `+secFile+`
+      admin_group: "admins"
+`)
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Auth.OIDC) != 1 {
+		t.Fatalf("providers = %d", len(cfg.Auth.OIDC))
+	}
+	pr := cfg.Auth.OIDC[0]
+	if pr.Name != "corp-sso" || pr.DisplayName != "corp-sso" || pr.ClientSecret != "my-secret-value" ||
+		!pr.AutoRegisterEnabled() || pr.EffectiveGroupsClaim() != "groups" || strings.Join(pr.EffectiveScopes(), " ") != "openid profile email" {
+		t.Fatalf("unexpected OIDC provider: %+v", pr)
+	}
+
+	// Env override for provider secret
+	t.Setenv("FRG_AUTH_OIDC_CORP_SSO_CLIENT_SECRET", "env-override-secret")
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.OIDC[0].ClientSecret != "env-override-secret" {
+		t.Fatalf("env secret override = %q", cfg.Auth.OIDC[0].ClientSecret)
+	}
+
+	// auto_register: false works
+	p2 := write("oidc_noreg.yaml", `
+auth:
+  oidc:
+    - name: dex
+      display_name: "Dex"
+      issuer: "http://127.0.0.1:5556"
+      client_id: "frg"
+      auto_register: false
+      scopes: ["email"]
+`)
+	cfg, err = Load(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.OIDC[0].AutoRegisterEnabled() {
+		t.Error("expected auto_register=false")
+	}
+	if strings.Join(cfg.Auth.OIDC[0].EffectiveScopes(), " ") != "openid email" {
+		t.Errorf("scopes = %v", cfg.Auth.OIDC[0].EffectiveScopes())
+	}
+
+	// Invalid configs must fail
+	for name, bad := range map[string]string{
+		"missing name":      "auth:\n  oidc:\n    - issuer: https://idp.example.com\n      client_id: x\n",
+		"reserved ldap":     "auth:\n  oidc:\n    - name: ldap\n      issuer: https://idp.example.com\n      client_id: x\n",
+		"bad name chars":    "auth:\n  oidc:\n    - name: Bad/Name\n      issuer: https://idp.example.com\n      client_id: x\n",
+		"duplicate name":    "auth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n      client_id: x\n    - name: sso\n      issuer: https://idp2.example.com\n      client_id: y\n",
+		"bad issuer":        "auth:\n  oidc:\n    - name: sso\n      issuer: ftp://idp.example.com\n      client_id: x\n",
+		"missing client_id": "auth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n",
+		"bad public_url":    "http:\n  public_url: ''\nauth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n      client_id: x\n",
+		"missing secret":    "auth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n      client_id: x\n      client_secret_file: " + filepath.Join(dir, "nope") + "\n",
+	} {
+		bp := write(strings.ReplaceAll(name, " ", "_")+".yaml", bad)
+		if _, err := Load(bp); err == nil {
+			t.Errorf("OIDC %s: expected error, got nil", name)
+		}
+	}
+}
+
+func TestAuthLDAPConfig(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.LDAP.Enabled {
+		t.Fatal("expected LDAP off by default")
+	}
+
+	pwFile := write("ldap.pw", "bind-secret\n")
+	p := write("ldap.yaml", `
+auth:
+  ldap:
+    enabled: true
+    url: "ldap://ldap.example.com:389"
+    starttls: true
+    bind_dn: "cn=bind,dc=example,dc=com"
+    bind_password_file: `+pwFile+`
+    user_base_dn: "ou=users,dc=example,dc=com"
+`)
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := cfg.Auth.LDAP
+	if !l.Enabled || !l.StartTLS || l.BindPassword != "bind-secret" || l.UserFilter != "(uid=%s)" ||
+		l.UsernameAttr != "uid" || l.EmailAttr != "mail" || l.NameAttr != "cn" || !l.AutoRegisterEnabled() {
+		t.Fatalf("unexpected LDAP config: %+v", l)
+	}
+
+	t.Setenv("FRG_AUTH_LDAP_AUTO_REGISTER", "false")
+	t.Setenv("FRG_AUTH_LDAP_BIND_PASSWORD", "env-pw")
+	cfg, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Auth.LDAP.AutoRegisterEnabled() || cfg.Auth.LDAP.BindPassword != "env-pw" {
+		t.Fatalf("env overrides failed: %+v", cfg.Auth.LDAP)
+	}
+
+	// Reset env overrides before testing bad configs
+	t.Setenv("FRG_AUTH_LDAP_AUTO_REGISTER", "")
+	t.Setenv("FRG_AUTH_LDAP_BIND_PASSWORD", "")
+	for name, bad := range map[string]string{
+		"missing url":      "auth:\n  ldap:\n    enabled: true\n    user_base_dn: ou=u,dc=x\n",
+		"bad scheme":       "auth:\n  ldap:\n    enabled: true\n    url: http://ldap.local\n    user_base_dn: ou=u,dc=x\n",
+		"starttls+ldaps":   "auth:\n  ldap:\n    enabled: true\n    url: ldaps://ldap.local\n    starttls: true\n    user_base_dn: ou=u,dc=x\n",
+		"missing base dn":  "auth:\n  ldap:\n    enabled: true\n    url: ldap://ldap.local\n",
+		"bad filter no %s": "auth:\n  ldap:\n    enabled: true\n    url: ldap://ldap.local\n    user_base_dn: ou=u,dc=x\n    user_filter: '(uid=fixed)'\n",
+		"bad filter verb":  "auth:\n  ldap:\n    enabled: true\n    url: ldap://ldap.local\n    user_base_dn: ou=u,dc=x\n    user_filter: '(uid=%s%d)'\n",
+		"missing pw file":  "auth:\n  ldap:\n    enabled: true\n    url: ldap://ldap.local\n    user_base_dn: ou=u,dc=x\n    bind_password_file: " + filepath.Join(dir, "missing") + "\n",
+	} {
+		bp := write("ldap_"+strings.ReplaceAll(name, " ", "_")+".yaml", bad)
+		if _, err := Load(bp); err == nil {
+			t.Errorf("LDAP %s: expected error, got nil", name)
+		}
+	}
+}

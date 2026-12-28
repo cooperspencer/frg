@@ -951,4 +951,34 @@ CREATE TABLE pkg_dist_tags (
 	PRIMARY KEY (package_id, tag)
 );
 `,
+
+	// 41: optional external authentication identities (OIDC and LDAP), short-lived
+	// single-use OIDC PKCE/state records, and linking web sessions to external identities.
+	`
+CREATE TABLE external_identities (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	provider   TEXT NOT NULL,
+	subject    TEXT NOT NULL,
+	email      TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	UNIQUE(provider, subject)
+);
+CREATE INDEX external_identities_user ON external_identities(user_id);
+
+CREATE TABLE oidc_states (
+	state_hash    TEXT PRIMARY KEY,
+	provider      TEXT NOT NULL,
+	nonce         TEXT NOT NULL,
+	code_verifier TEXT NOT NULL,
+	next_url      TEXT NOT NULL DEFAULT '/',
+	link_user_id  INTEGER REFERENCES users(id) ON DELETE CASCADE,
+	expires_at    INTEGER NOT NULL
+);
+CREATE INDEX oidc_states_expires ON oidc_states(expires_at);
+CREATE INDEX oidc_states_user ON oidc_states(link_user_id);
+
+ALTER TABLE web_sessions ADD COLUMN external_id INTEGER REFERENCES external_identities(id) ON DELETE CASCADE;
+CREATE INDEX web_sessions_external ON web_sessions(external_id);
+`,
 }

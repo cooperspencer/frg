@@ -144,6 +144,16 @@ func (u *UI) routes() {
 			u.fail(w, r, err)
 		}
 	})
+	u.sys.HandleFunc("GET /-/auth/oidc/{provider}", func(w http.ResponseWriter, r *http.Request) {
+		if err := u.oidcStart(w, r); err != nil {
+			u.fail(w, r, err)
+		}
+	})
+	u.sys.HandleFunc("GET /-/auth/oidc/{provider}/callback", func(w http.ResponseWriter, r *http.Request) {
+		if err := u.oidcCallback(w, r); err != nil {
+			u.fail(w, r, err)
+		}
+	})
 	me("GET", "/-/verify", u.verify)
 	me("POST", "/-/verify", u.verify)
 	me("GET", "/-/account/security", u.security)

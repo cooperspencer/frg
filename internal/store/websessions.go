@@ -33,14 +33,18 @@ func (w WebSession) With() string {
 		parts = append(parts, "key "+w.KeyTitle)
 	} else if strings.HasPrefix(w.Method, "ssh") {
 		parts = append(parts, "an SSH key")
+	} else if prov, ok := strings.CutPrefix(w.Method, "oidc:"); ok {
+		parts = append(parts, "OIDC ("+prov+")")
+	} else if w.Method == "ldap" || strings.HasPrefix(w.Method, "ldap+") {
+		parts = append(parts, "LDAP")
 	}
 	if w.Passkey != "" {
 		parts = append(parts, "passkey "+w.Passkey)
 	}
 	switch w.Method {
-	case "ssh+app":
+	case "ssh+app", "ldap+app":
 		parts = append(parts, "an app code")
-	case "ssh+recovery":
+	case "ssh+recovery", "ldap+recovery":
 		parts = append(parts, "a recovery code")
 	}
 	return strings.Join(parts, " and ")
@@ -85,29 +89,31 @@ func (s *Store) RedeemWebLogin(ctx context.Context, code string) (u *User, keyID
 	return u, keyID, err
 }
 
-// WebSignIn is what a session is opened with. It ends with the SSH key and
-// the passkey used, 0 for none.
+// WebSignIn is what a session is opened with. It ends with the SSH key,
+// passkey or external identity used, 0 for none.
 type WebSignIn struct {
-	UserID, KeyID, PasskeyID int64
-	Method                   string // ssh, passkey, ssh+passkey, ssh+app, ssh+recovery
-	UserAgent                string
+	UserID, KeyID, PasskeyID, ExternalID int64
+	Method                               string // ssh, passkey, ssh+passkey, ssh+app, ssh+recovery, oidc:<provider>, ldap, ldap+...
+	UserAgent                            string
 }
 
 // OpenWebSession returns the session's secret, which goes into the browser's
 // cookie. The keys are checked again: signing in can take a few minutes.
 func (s *Store) OpenWebSession(ctx context.Context, in WebSignIn) (string, error) {
-	if in.KeyID == 0 && in.PasskeyID == 0 {
+	if in.KeyID == 0 && in.PasskeyID == 0 && in.ExternalID == 0 {
 		return "", errors.New("a session needs a key")
 	}
 	if len(in.UserAgent) > 300 {
 		in.UserAgent = in.UserAgent[:300]
 	}
 	token, hash := RandomToken("fgw_")
-	res, err := s.db.ExecContext(ctx, `INSERT INTO web_sessions(token_hash,user_id,ssh_key_id,passkey_id,method,user_agent,created_at,last_seen,verified_at)
-		SELECT ?, u.id, NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ? FROM users u WHERE u.id=?
+	res, err := s.db.ExecContext(ctx, `INSERT INTO web_sessions(token_hash,user_id,ssh_key_id,passkey_id,external_id,method,user_agent,created_at,last_seen,verified_at)
+		SELECT ?, u.id, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ? FROM users u WHERE u.id=?
 		AND (?=0 OR EXISTS (SELECT 1 FROM ssh_keys k WHERE k.id=? AND k.user_id=u.id AND `+webKeyOK+`))
-		AND (?=0 OR EXISTS (SELECT 1 FROM passkeys p WHERE p.id=? AND p.user_id=u.id))`,
-		hash, in.KeyID, in.PasskeyID, in.Method, in.UserAgent, now(), now(), now(), in.UserID, in.KeyID, in.KeyID, in.PasskeyID, in.PasskeyID)
+		AND (?=0 OR EXISTS (SELECT 1 FROM passkeys p WHERE p.id=? AND p.user_id=u.id))
+		AND (?=0 OR EXISTS (SELECT 1 FROM external_identities e WHERE e.id=? AND e.user_id=u.id))`,
+		hash, in.KeyID, in.PasskeyID, in.ExternalID, in.Method, in.UserAgent, now(), now(), now(), in.UserID,
+		in.KeyID, in.KeyID, in.PasskeyID, in.PasskeyID, in.ExternalID, in.ExternalID)
 	if err != nil {
 		return "", err
 	}
