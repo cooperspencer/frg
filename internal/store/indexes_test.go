@@ -165,6 +165,12 @@ func TestNoTableScans(t *testing.T) {
 		"lfs lock by id":      func() { s.LFSLockByID(ctx, 1, 1) },
 		"lfs lock delete":     func() { s.DeleteLFSLock(ctx, 1, 1) },
 		"notif email rcpts":   func() { s.notificationEmailData(ctx, 1) },
+		"pkgs by owner type":  func() { s.PackagesByOwnerType(ctx, 1, PkgPyPI) },
+		"pkg file by name":    func() { s.FileByFilename(ctx, 1, "a.tgz") },
+		"pkg files by ver":    func() { s.FilesByVersion(ctx, 1, "1.0.0") },
+		"pkg dist tags":       func() { s.DistTags(ctx, 1) },
+		"del dist tag":        func() { s.DeleteDistTag(ctx, 1, "latest") },
+		"del dist tags ver":   func() { s.DeleteDistTagsForVersion(ctx, 1, "1.0.0") },
 	}
 	// a repository to have an event in, or that stops half way
 	if _, err := s.db.Exec(`INSERT INTO users(id,name,created_at) VALUES (1,'u',0); INSERT INTO repos(id,owner_id,name,created_at,updated_at) VALUES (1,1,'r',0,0)`); err != nil {

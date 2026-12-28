@@ -35,6 +35,7 @@ func (s *Server) packageRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+g+"/{file}", s.genericHandler(s.genericDelete))
 	mux.HandleFunc("DELETE "+g, s.genericHandler(s.genericDelete))
 	s.linuxPackageRoutes(mux)
+	s.langPackageRoutes(mux)
 
 	h := func(pattern, scopes string, fn apiFunc) { mux.HandleFunc(pattern, s.api(scopes, fn)) }
 	h("GET /api/v1/packages", "packages:read", s.listPackages)
@@ -270,6 +271,42 @@ func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.Use
 			out["repository"] = fmt.Sprintf("%s/api/packages/%s/alpine", s.F.Cfg.HTTP.PublicURL, p.Owner)
 			out["key"] = fmt.Sprintf("%s/api/packages/%s/alpine/key", s.F.Cfg.HTTP.PublicURL, p.Owner)
 		}
+	case store.PkgNPM:
+		files, _ := s.F.Store.Files(ctx, p.ID)
+		fs := []map[string]any{}
+		for _, f := range files {
+			fs = append(fs, map[string]any{"version": f.Version, "file": f.Filename, "size": f.Size,
+				"sha256": strings.TrimPrefix(f.Digest, "sha256:"), "created_at": f.CreatedAt, "by": f.Creator,
+				"url": s.F.NPMTarballURL(p.Owner, p.Name, f.Filename)})
+		}
+		out["files"] = fs
+		tags, _ := s.F.Store.DistTags(ctx, p.ID)
+		dt := map[string]string{}
+		for _, t := range tags {
+			dt[t.Tag] = t.Version
+		}
+		out["dist_tags"] = dt
+		out["registry"] = s.F.NPMBaseURL(p.Owner) + "/"
+	case store.PkgPyPI:
+		files, _ := s.F.Store.Files(ctx, p.ID)
+		fs := []map[string]any{}
+		for _, f := range files {
+			fs = append(fs, map[string]any{"version": f.Version, "file": f.Filename, "size": f.Size,
+				"sha256": strings.TrimPrefix(f.Digest, "sha256:"), "created_at": f.CreatedAt, "by": f.Creator,
+				"url": s.F.PyPIFileURL(p.Owner, p.Name, f.Version, f.Filename)})
+		}
+		out["files"] = fs
+		out["index"] = s.F.PyPISimpleURL(p.Owner)
+	case store.PkgGo:
+		files, _ := s.F.Store.Files(ctx, p.ID)
+		fs := []map[string]any{}
+		for _, f := range files {
+			fs = append(fs, map[string]any{"version": f.Version, "file": f.Filename, "size": f.Size,
+				"sha256": strings.TrimPrefix(f.Digest, "sha256:"), "created_at": f.CreatedAt, "by": f.Creator,
+				"url": s.F.GoZipURL(p.Owner, p.Name, f.Version)})
+		}
+		out["files"] = fs
+		out["goproxy"] = s.F.GoBaseURL(p.Owner)
 	default:
 		files, _ := s.F.Store.Files(ctx, p.ID)
 		fs := []map[string]any{}

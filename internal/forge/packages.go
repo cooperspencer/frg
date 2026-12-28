@@ -76,11 +76,38 @@ func (f *Forge) BlobPath(digest string) string {
 // UploadPath is the temp file of an upload session.
 func (f *Forge) UploadPath(id string) string { return f.pkgDir("uploads", id) }
 
+// packageRepoName extracts the repository name a package may link to.
+// Standard packages ("api", "api/worker") match the first path segment.
+// Scoped npm packages ("@acme/api") match when the scope equals the owner.
+// Go module paths ("git.example.com/acme/api[/...]") match when host and owner match.
+func (f *Forge) packageRepoName(ownerName, pkgName string) string {
+	if strings.HasPrefix(pkgName, "@") {
+		if scope, rest, ok := strings.Cut(pkgName[1:], "/"); ok && strings.EqualFold(scope, ownerName) {
+			repo, _, _ := strings.Cut(rest, "/")
+			return repo
+		}
+		return ""
+	}
+	first, rest, hasSlash := strings.Cut(pkgName, "/")
+	if hasSlash && strings.Contains(first, ".") {
+		if strings.EqualFold(first, f.LinuxHost()) || strings.EqualFold(first, f.Cfg.RegistryHost()) {
+			if modOwner, after, ok := strings.Cut(rest, "/"); ok && strings.EqualFold(modOwner, ownerName) {
+				repo, _, _ := strings.Cut(after, "/")
+				return repo
+			}
+		}
+	}
+	return first
+}
+
 // LinkedRepo returns the repository a package is linked to, if any: the
-// owner's repository named like the first segment of the package name.
+// owner's repository named like the package (or its first segment).
 func (f *Forge) LinkedRepo(ctx context.Context, owner *store.User, name string) *store.Repo {
-	first, _, _ := strings.Cut(name, "/")
-	r, err := f.Store.RepoByName(ctx, owner.Name, first)
+	repoName := f.packageRepoName(owner.Name, name)
+	if repoName == "" {
+		return nil
+	}
+	r, err := f.Store.RepoByName(ctx, owner.Name, repoName)
 	if err != nil {
 		return nil
 	}
@@ -171,8 +198,7 @@ func (f *Forge) RepoPackages(ctx context.Context, r *store.Repo) ([]*store.Packa
 	}
 	var out []*store.Package
 	for _, p := range all {
-		first, _, _ := strings.Cut(p.Name, "/")
-		if strings.EqualFold(first, r.Name) {
+		if strings.EqualFold(f.packageRepoName(r.Owner, p.Name), r.Name) {
 			out = append(out, p)
 		}
 	}
@@ -798,6 +824,11 @@ func (f *Forge) DeletePackageVersion(ctx context.Context, a PkgActor, owner *sto
 		if file != "" {
 			what += "/" + file
 		}
+		if err == nil && p.Type == store.PkgNPM {
+			if rem, rerr := f.Store.FilesByVersion(ctx, p.ID, version); rerr == nil && len(rem) == 0 {
+				_ = f.Store.DeleteDistTagsForVersion(ctx, p.ID, version)
+			}
+		}
 	}
 	if err != nil {
 		return err
@@ -961,7 +992,7 @@ func (f *Forge) ExpirePackages(ctx context.Context) (int64, error) {
 		case store.PkgDebian, store.PkgRPM, store.PkgAlpine:
 			n, err = f.expireLinuxPackage(ctx, p.ID, cutoff, keepVersions)
 		default:
-			n, err = f.expireGenericPackage(ctx, p.ID, cutoff, keepVersions)
+			n, err = f.expireGenericPackage(ctx, p, cutoff, keepVersions)
 		}
 		total += n
 		if err != nil {
@@ -990,8 +1021,8 @@ func sortVersionStamps(byVer map[string]time.Time) []versionStamp {
 	return list
 }
 
-func (f *Forge) expireGenericPackage(ctx context.Context, pkgID int64, cutoff time.Time, keepVersions int) (int64, error) {
-	files, err := f.Store.Files(ctx, pkgID)
+func (f *Forge) expireGenericPackage(ctx context.Context, p *store.Package, cutoff time.Time, keepVersions int) (int64, error) {
+	files, err := f.Store.Files(ctx, p.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1007,8 +1038,11 @@ func (f *Forge) expireGenericPackage(ctx context.Context, pkgID int64, cutoff ti
 		if i < keepVersions || !vs.newest.Before(cutoff) {
 			continue
 		}
-		if err := f.Store.DeleteFiles(ctx, pkgID, vs.version, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+		if err := f.Store.DeleteFiles(ctx, p.ID, vs.version, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
 			return deleted, err
+		}
+		if p.Type == store.PkgNPM {
+			_ = f.Store.DeleteDistTagsForVersion(ctx, p.ID, vs.version)
 		}
 		deleted++
 	}
@@ -1255,7 +1289,11 @@ func (f *Forge) ResolvePackage(ctx context.Context, a PkgActor, full, typ string
 	if acc < store.AccessRead {
 		return nil, nil, 0, ErrNotFound
 	}
-	types := []string{store.PkgContainer, store.PkgGeneric, store.PkgDebian, store.PkgRPM, store.PkgAlpine}
+	types := []string{
+		store.PkgContainer, store.PkgGeneric,
+		store.PkgDebian, store.PkgRPM, store.PkgAlpine,
+		store.PkgNPM, store.PkgPyPI, store.PkgGo,
+	}
 	if typ != "" {
 		types = []string{typ}
 	}

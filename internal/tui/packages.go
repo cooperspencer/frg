@@ -175,6 +175,12 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 			how = st.Subtle.Render("dnf ") + st.Accent.Render(f.RPMBaseURL(p.Owner, "")+".repo") + st.Subtle.Render(" (key: …/repository.key)")
 		case store.PkgAlpine:
 			how = st.Subtle.Render("apk ") + st.Accent.Render(f.Cfg.HTTP.PublicURL+"/api/packages/"+p.Owner+"/alpine/<branch>/<repo>") + st.Subtle.Render(" (key: …/key)")
+		case store.PkgNPM:
+			how = st.Subtle.Render("npm ") + st.Accent.Render(f.NPMBaseURL(p.Owner)+"/") + st.Subtle.Render(" · npm install "+p.Name)
+		case store.PkgPyPI:
+			how = st.Subtle.Render("pip ") + st.Accent.Render("pip install --extra-index-url "+f.PyPISimpleURL(p.Owner)+" "+p.Name)
+		case store.PkgGo:
+			how = st.Subtle.Render("go ") + st.Accent.Render("GOPROXY="+f.GoBaseURL(p.Owner)+",direct")
 		default:
 			how = st.Subtle.Render("download ") + st.Accent.Render("curl -LO "+f.GenericURL(p, "<version>", "<file>"))
 		}
