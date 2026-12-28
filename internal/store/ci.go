@@ -421,34 +421,37 @@ func (s *Store) DeleteRunner(ctx context.Context, id int64) error {
 // ------------------------------------------------------------------ runs
 
 type Run struct {
-	Group       string
-	Supersede   bool
-	ID          int64
-	RepoID      int64
-	Number      int64
-	Pipeline    string
-	File        string
-	Trigger     string
-	Ref         string
-	SHA         string
-	HeadSHA     string // merge-result run: PR head SHA
-	BaseSHA     string // merge-result run: target base branch SHA
-	PRNumber    int64
-	ActorID     int64
-	Actor       string
-	Status      string
-	Error       string
-	Warnings    []string // parts of the pipeline file that have no effect
-	Protected   bool     // started on a protected branch or tag; see forge.JobSecrets
-	IsFork      bool     // PR from a fork: secrets are withheld, cross-project triggers forbidden
-	ChangeID    int64    // for CreateRun: the ref change that starts it, once
-	ParentRunID int64    // parent pipeline run (child or cross-project trigger)
-	ParentJobID int64    // trigger job in parent run that launched this run
-	Depth       int      // trigger nesting depth (0 = root run)
-	InputsJSON  string   // JSON-encoded map[string]string passed by parent trigger
-	CreatedAt   time.Time
-	StartedAt   time.Time
-	FinishedAt  time.Time
+	Group        string
+	Supersede    bool
+	ID           int64
+	RepoID       int64
+	Number       int64
+	Pipeline     string
+	File         string
+	Trigger      string
+	Ref          string
+	SHA          string
+	HeadSHA      string // merge-result run: PR head SHA
+	BaseSHA      string // merge-result run: target base branch SHA
+	PRNumber     int64
+	ActorID      int64
+	Actor        string
+	Status       string
+	Error        string
+	Warnings     []string  // parts of the pipeline file that have no effect
+	Protected    bool      // started on a protected branch or tag; see forge.JobSecrets
+	IsFork       bool      // PR from a fork: secrets are withheld, cross-project triggers forbidden
+	ChangeID     int64     // for CreateRun: the ref change that starts it, once
+	ParentRunID  int64     // parent pipeline run (child or cross-project trigger)
+	ParentJobID  int64     // trigger job in parent run that launched this run
+	Depth        int       // trigger nesting depth (0 = root run)
+	InputsJSON   string    // JSON-encoded map[string]string passed by parent trigger
+	TimeoutAt    time.Time // optional pipeline-level timeout deadline
+	CancelReason string    // e.g. manual, superseded, pipeline_timeout
+	CancelledBy  string    // actor username or "system"
+	CreatedAt    time.Time
+	StartedAt    time.Time
+	FinishedAt   time.Time
 }
 
 func (r *Run) IsMergeResult() bool { return r.HeadSHA != "" && r.BaseSHA != "" }
@@ -477,42 +480,49 @@ const (
 const MaxAttempts = 32
 
 type Job struct {
-	ID             int64
-	RunID          int64
-	Key            string
-	Name           string
-	Spec           string // JSON
-	Needs          []string
-	Labels         []string
-	Status         string
-	RunnerID       int64
-	Runner         string
-	ExitCode       int
-	CancelReq      bool
-	Attempt        int
-	Archived       bool
-	OriginalID     int64
-	AutoCount      int
-	RetryReason    string
-	ManualBy       string
-	ManualUser     int64
-	RetryUser      int64
-	Environment    string
-	EnvironmentURL string
-	EnvironmentID  int64
-	EnvRevision    int64
-	EnvWaited      bool
-	ApprovedBy     string
-	ApprovedSHA    string
-	ApproverID     int64
-	ApprovedAt     time.Time
-	RollbackOf     int64
-	TriggerJSON    string // JSON-encoded ci.JobTrigger (non-empty for trigger jobs)
-	ChildRunID     int64  // primary child/downstream pipeline run created by this trigger job
-	DueAt          time.Time
-	Heartbeat      time.Time
-	StartedAt      time.Time
-	FinishedAt     time.Time
+	ID               int64
+	RunID            int64
+	Key              string
+	Name             string
+	Stage            string
+	ResourceGroup    string
+	ResourceKey      string
+	Interruptible    bool
+	AllowFailure     bool
+	FailureReason    string
+	RequiredFeatures []string
+	Spec             string // JSON
+	Needs            []string
+	Labels           []string
+	Status           string
+	RunnerID         int64
+	Runner           string
+	ExitCode         int
+	CancelReq        bool
+	Attempt          int
+	Archived         bool
+	OriginalID       int64
+	AutoCount        int
+	RetryReason      string
+	ManualBy         string
+	ManualUser       int64
+	RetryUser        int64
+	Environment      string
+	EnvironmentURL   string
+	EnvironmentID    int64
+	EnvRevision      int64
+	EnvWaited        bool
+	ApprovedBy       string
+	ApprovedSHA      string
+	ApproverID       int64
+	ApprovedAt       time.Time
+	RollbackOf       int64
+	TriggerJSON      string // JSON-encoded ci.JobTrigger (non-empty for trigger jobs)
+	ChildRunID       int64  // primary child/downstream pipeline run created by this trigger job
+	DueAt            time.Time
+	Heartbeat        time.Time
+	StartedAt        time.Time
+	FinishedAt       time.Time
 }
 
 func (j *Job) Duration() time.Duration {
@@ -527,32 +537,35 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.head_sha, r.base_sha, r.pr_number, COALESCE(r.actor_id,0), COALESCE(u.name,''),
-	r.status, r.error, r.warnings, r.protected, r.is_fork, r.concurrency_group, r.supersede, COALESCE(r.parent_run_id,0), COALESCE(r.parent_job_id,0), r.depth, r.inputs_json, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.protected, r.is_fork, r.concurrency_group, r.supersede, COALESCE(r.parent_run_id,0), COALESCE(r.parent_job_id,0), r.depth, r.inputs_json, r.timeout_at, r.cancel_reason, r.cancelled_by, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var warn string
-	var c, st, f int64
+	var timeoutAt, c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.HeadSHA, &r.BaseSHA, &r.PRNumber, &r.ActorID, &r.Actor,
-		&r.Status, &r.Error, &warn, &r.Protected, &r.IsFork, &r.Group, &r.Supersede, &r.ParentRunID, &r.ParentJobID, &r.Depth, &r.InputsJSON, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &r.Protected, &r.IsFork, &r.Group, &r.Supersede, &r.ParentRunID, &r.ParentJobID, &r.Depth, &r.InputsJSON, &timeoutAt, &r.CancelReason, &r.CancelledBy, &c, &st, &f); err != nil {
 		return nil, notFound(err)
 	}
 	if warn != "" {
 		r.Warnings = strings.Split(warn, "\n")
 	}
+	if timeoutAt > 0 {
+		r.TimeoutAt = time.Unix(0, timeoutAt)
+	}
 	r.CreatedAt, r.StartedAt, r.FinishedAt = time.Unix(c, 0), time.Unix(st, 0), time.Unix(f, 0)
 	return &r, nil
 }
 
-const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
+const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.stage, j.resource_group, j.resource_key, j.interruptible, j.allow_failure, j.failure_reason, j.req_features, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
 	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason, j.manual_by, j.due_at,
 	j.environment, j.environment_url, COALESCE(j.environment_id,0), j.env_revision, j.env_waited, j.approved_by, j.approved_sha, COALESCE(j.approver_id,0), j.approved_at, COALESCE(j.manual_user,0), COALESCE(j.retry_user,0), j.rollback_of, j.trigger_json, COALESCE(j.child_run_id,0) FROM jobs j`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
-	var needs, labels string
+	var needs, labels, reqFeats string
 	var due, hb, st, f, appAt int64
-	if err := sc.Scan(&j.ID, &j.RunID, &j.Key, &j.Name, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
+	if err := sc.Scan(&j.ID, &j.RunID, &j.Key, &j.Name, &j.Stage, &j.ResourceGroup, &j.ResourceKey, &j.Interruptible, &j.AllowFailure, &j.FailureReason, &reqFeats, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
 		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason, &j.ManualBy, &due,
 		&j.Environment, &j.EnvironmentURL, &j.EnvironmentID, &j.EnvRevision, &j.EnvWaited, &j.ApprovedBy, &j.ApprovedSHA, &j.ApproverID, &appAt, &j.ManualUser, &j.RetryUser, &j.RollbackOf, &j.TriggerJSON, &j.ChildRunID); err != nil {
 		return nil, notFound(err)
@@ -563,19 +576,25 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	if appAt > 0 {
 		j.ApprovedAt = time.Unix(appAt, 0)
 	}
-	j.Needs, j.Labels = splitList(needs), splitList(labels)
+	j.Needs, j.Labels, j.RequiredFeatures = splitList(needs), splitList(labels), splitList(reqFeats)
 	j.Heartbeat, j.StartedAt, j.FinishedAt = time.Unix(hb, 0), time.Unix(st, 0), time.Unix(f, 0)
 	return &j, nil
 }
 
 // NewJob is the input for CreateRun.
 type NewJob struct {
-	Blocked         bool
-	Key, Name, Spec string
-	Needs, Labels   []string
-	Environment     string
-	EnvironmentURL  string
-	TriggerJSON     string
+	Blocked          bool
+	Key, Name, Spec  string
+	Stage            string
+	ResourceGroup    string
+	ResourceKey      string
+	Interruptible    *bool // nil defaults to true
+	AllowFailure     bool
+	RequiredFeatures []string
+	Needs, Labels    []string
+	Environment      string
+	EnvironmentURL   string
+	TriggerJSON      string
 }
 
 func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []NewJob) (*Run, error) {
@@ -596,8 +615,12 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,is_fork,created_at,change_id,concurrency_group,supersede,parent_run_id,parent_job_id,depth,inputs_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, r.IsFork, now(), orNull(r.ChangeID), r.Group, r.Supersede, orNull(r.ParentRunID), orNull(r.ParentJobID), r.Depth, r.InputsJSON)
+	var timeoutAt int64
+	if !r.TimeoutAt.IsZero() {
+		timeoutAt = r.TimeoutAt.UnixNano()
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,is_fork,created_at,change_id,concurrency_group,supersede,parent_run_id,parent_job_id,depth,inputs_json,timeout_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, r.IsFork, now(), orNull(r.ChangeID), r.Group, r.Supersede, orNull(r.ParentRunID), orNull(r.ParentJobID), r.Depth, r.InputsJSON, timeoutAt)
 	if err != nil {
 		return nil, err
 	}
@@ -610,8 +633,16 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 		if status == StatusApproval {
 			st = StatusApproval
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,environment,environment_url,trigger_json) VALUES (?,?,?,?,?,?,?,?,?,?)`,
-			runID, j.Key, j.Name, j.Spec, strings.Join(j.Needs, ","), strings.Join(j.Labels, ","), st, j.Environment, j.EnvironmentURL, j.TriggerJSON); err != nil {
+		intr := true
+		if j.Interruptible != nil {
+			intr = *j.Interruptible
+		}
+		rk := j.ResourceKey
+		if rk == "" && j.ResourceGroup != "" {
+			rk = fmt.Sprintf("%d:%s", r.RepoID, j.ResourceGroup)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,stage,resource_group,resource_key,interruptible,allow_failure,req_features,spec,needs,labels,status,environment,environment_url,trigger_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			runID, j.Key, j.Name, j.Stage, j.ResourceGroup, rk, b2i(intr), b2i(j.AllowFailure), strings.Join(j.RequiredFeatures, ","), j.Spec, strings.Join(j.Needs, ","), strings.Join(j.Labels, ","), st, j.Environment, j.EnvironmentURL, j.TriggerJSON); err != nil {
 			return nil, err
 		}
 	}
@@ -883,6 +914,7 @@ type QueuedJob struct {
 	ID, RunID, RepoID int64
 	Repo              string // owner/name
 	Labels            []string
+	RequiredFeatures  []string
 	Protected         bool // the run started on a protected branch or tag
 	PRNumber          int64
 }
@@ -894,20 +926,24 @@ func (s *Store) QueuedJobs(ctx context.Context, limit int, match func(*QueuedJob
 }
 
 // QueuedJobsNear lists the queued jobs that runners may take now, of run and
-// of runs in its concurrency group that may start once run has ended.
+// of runs in its concurrency group, deployment environment, or resource lock
+// that may start once run has ended.
 func (s *Store) QueuedJobsNear(ctx context.Context, run *Run) ([]QueuedJob, error) {
 	return s.queuedJobs(ctx, 0, func(*QueuedJob) bool { return true },
-		` AND (p.id=? OR (?<>'' AND p.repo_id=? AND p.ref=? AND p.pr_number=? AND p.protected=? AND p.concurrency_group=?) OR (p.repo_id=? AND j.environment_id IS NOT NULL))`,
+		` AND (p.id=? OR (?<>'' AND p.repo_id=? AND p.ref=? AND p.pr_number=? AND p.protected=? AND p.concurrency_group=?) OR (p.repo_id=? AND (j.environment_id IS NOT NULL OR j.resource_key<>'')))`,
 		run.ID, run.Group, run.RepoID, run.Ref, run.PRNumber, run.Protected, run.Group, run.RepoID)
 }
 
 func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool, where string, args ...any) ([]QueuedJob, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
+	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, j.req_features, p.protected, p.pr_number
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
 		WHERE j.status='queued' AND j.trigger_json='' AND `+groupReady+`
 		AND (j.environment='' OR (j.environment_id IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM jobs d WHERE d.archived=0 AND d.status='running' AND d.environment_id IS NOT NULL AND d.environment_id=j.environment_id
-		)))`+where+`
+		)))
+		AND (j.resource_key='' OR NOT EXISTS (
+			SELECT 1 FROM jobs rl WHERE rl.archived=0 AND rl.status='running' AND rl.resource_key=j.resource_key
+		))`+where+`
 		ORDER BY j.id`, args...)
 	if err != nil {
 		return nil, err
@@ -916,11 +952,11 @@ func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob
 	var out []QueuedJob
 	for rows.Next() {
 		var q QueuedJob
-		var labels string
-		if err := rows.Scan(&q.ID, &q.RunID, &q.RepoID, &q.Repo, &labels, &q.Protected, &q.PRNumber); err != nil {
+		var labels, reqFeats string
+		if err := rows.Scan(&q.ID, &q.RunID, &q.RepoID, &q.Repo, &labels, &reqFeats, &q.Protected, &q.PRNumber); err != nil {
 			return nil, err
 		}
-		q.Labels = splitList(labels)
+		q.Labels, q.RequiredFeatures = splitList(labels), splitList(reqFeats)
 		if !match(&q) {
 			continue
 		}
@@ -941,10 +977,13 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
 	}
 	defer tx.Rollback()
 	t := now()
-	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, runner_name=(SELECT name FROM runners WHERE id=?), started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND archived=0 AND status='queued' AND trigger_json=''
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, runner_name=(SELECT name FROM runners WHERE id=?), started_at=?, heartbeat=?, finished_at=0, exit_code=0, failure_reason='' WHERE id=? AND archived=0 AND status='queued' AND trigger_json=''
  AND (environment='' OR (environment_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM jobs d WHERE d.archived=0 AND d.status='running' AND d.environment_id IS NOT NULL AND d.environment_id=jobs.environment_id
  )))
+ AND (resource_key='' OR NOT EXISTS (
+  SELECT 1 FROM jobs rl WHERE rl.archived=0 AND rl.status='running' AND rl.resource_key=jobs.resource_key
+ ))
  AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, runnerID, t, t, jobID, runnerID)
 	if err != nil {
 		return nil, err
@@ -985,14 +1024,26 @@ func (s *Store) FinishJob(ctx context.Context, j *Job, status string, exitCode i
 // and the job ended in failure or error (not cancelled), creates its successor
 // attempt and returns its new job ID.
 func (s *Store) FinishAttempt(ctx context.Context, j *Job, status string, exitCode int, stale bool, retryReason string) (int64, error) {
+	return s.FinishAttemptWithReason(ctx, j, status, exitCode, "", stale, retryReason, 0)
+}
+
+// FinishAttemptWithReason records the terminal result and structured failure
+// reason, and optionally creates a successor attempt (immediately queued or
+// delayed by retryDelay for backoff).
+func (s *Store) FinishAttemptWithReason(ctx context.Context, j *Job, status string, exitCode int, failureReason string, stale bool, retryReason string, retryDelay time.Duration) (int64, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 	t := now()
-	q := `UPDATE jobs SET status=CASE WHEN cancel_req THEN 'cancelled' ELSE ? END, exit_code=?, finished_at=? WHERE id=? AND coalesce(runner_id,0)=? AND attempt=? AND archived=0 AND status='running'`
-	args := []any{status, exitCode, t, j.ID, j.RunnerID, j.Attempt}
+	if stale && failureReason == "" {
+		failureReason = "runner_lost"
+	}
+	q := `UPDATE jobs SET status=CASE WHEN cancel_req THEN 'cancelled' ELSE ? END,
+		failure_reason=CASE WHEN cancel_req THEN COALESCE(NULLIF(failure_reason,''), 'cancelled') ELSE ? END,
+		exit_code=?, finished_at=? WHERE id=? AND coalesce(runner_id,0)=? AND attempt=? AND archived=0 AND status='running'`
+	args := []any{status, failureReason, exitCode, t, j.ID, j.RunnerID, j.Attempt}
 	if stale {
 		q += " AND heartbeat=?"
 		args = append(args, j.Heartbeat.Unix())
@@ -1009,6 +1060,11 @@ func (s *Store) FinishAttempt(ctx context.Context, j *Job, status string, exitCo
 		nextID, err = newAttempt(ctx, tx, j.ID, true, retryReason, 0, 0)
 		if err != nil {
 			return 0, err
+		}
+		if retryDelay > 0 && nextID > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='delayed', due_at=? WHERE id=?`, time.Now().Add(retryDelay).UnixNano(), nextID); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -1048,21 +1104,189 @@ func (s *Store) SetRunStatus(ctx context.Context, runID int64, status, errMsg st
 
 // CancelRun marks waiting jobs cancelled and asks running ones to stop.
 func (s *Store) CancelRun(ctx context.Context, runID int64) error {
+	return s.CancelRunWithReason(ctx, runID, "", "")
+}
+
+// CancelRunWithReason records optional cancel_reason and cancelled_by metadata
+// on the run, cancels waiting jobs, and requests running jobs to stop.
+func (s *Store) CancelRunWithReason(ctx context.Context, runID int64, reason, actor string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled' WHERE run_id=? AND archived=0 AND status IN ('queued','blocked','approval','manual','delayed','review')`, runID); err != nil {
+	if reason != "" || actor != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET cancel_reason=CASE WHEN ?<>'' THEN ? ELSE cancel_reason END, cancelled_by=CASE WHEN ?<>'' THEN ? ELSE cancelled_by END WHERE id=?`,
+			reason, reason, actor, actor, runID); err != nil {
+			return err
+		}
+	}
+	jobReason := reason
+	if jobReason == "" {
+		jobReason = "cancelled"
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled', failure_reason=? WHERE run_id=? AND archived=0 AND status IN ('queued','blocked','approval','manual','delayed','review')`, jobReason, runID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE deployments SET status='cancelled', finished_at=? WHERE run_id=? AND status IN ('waiting','review','queued')`, now(), runID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1 WHERE run_id=? AND archived=0 AND status='running'`, runID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1, failure_reason=CASE WHEN failure_reason='' THEN ? ELSE failure_reason END WHERE run_id=? AND archived=0 AND status='running'`, jobReason, runID); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// CancelJob cancels a single active job (immediately if waiting, or via
+// cancel_req if running). Returns changed=false if the job is already terminal.
+func (s *Store) CancelJob(ctx context.Context, runID, jobID int64, reason string) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if reason == "" {
+		reason = "cancelled"
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='cancelled', failure_reason=? WHERE id=? AND run_id=? AND archived=0 AND status IN ('queued','blocked','approval','manual','delayed','review')`, reason, jobID, runID)
+	if err != nil {
+		return false, err
+	}
+	n1, _ := res.RowsAffected()
+	if n1 > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE deployments SET status='cancelled', finished_at=? WHERE job_id=? AND status IN ('waiting','review','queued')`, now(), jobID); err != nil {
+			return false, err
+		}
+	}
+	res2, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1, failure_reason=CASE WHEN failure_reason='' THEN ? ELSE failure_reason END WHERE id=? AND run_id=? AND archived=0 AND status='running' AND cancel_req=0`, reason, jobID, runID)
+	if err != nil {
+		return false, err
+	}
+	n2, _ := res2.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return n1+n2 > 0, nil
+}
+
+// NextPipelineTimeout returns the earliest active run with a pipeline timeout.
+func (s *Store) NextPipelineTimeout(ctx context.Context) (runID int64, due time.Time, err error) {
+	var ns int64
+	err = s.read.QueryRowContext(ctx, `SELECT id, timeout_at FROM pipeline_runs WHERE timeout_at > 0 AND status IN ('pending','running','approval') ORDER BY timeout_at LIMIT 1`).Scan(&runID, &ns)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, time.Time{}, nil
+	}
+	if err != nil {
+		return 0, time.Time{}, err
+	}
+	return runID, time.Unix(0, ns), nil
+}
+
+// RunHasNonInterruptibleRunning reports whether runID currently has a running
+// job marked interruptible=false (protecting it from superseded auto-cancel).
+func (s *Store) RunHasNonInterruptibleRunning(ctx context.Context, runID int64) (bool, error) {
+	var n int
+	err := s.read.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE run_id=? AND archived=0 AND status='running' AND interruptible=0 LIMIT 1`, runID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ResourceGroupBusy reports whether another running job holds the exclusive
+// resource_group lock for repoID.
+func (s *Store) ResourceGroupBusy(ctx context.Context, repoID int64, group string, excludeJobID int64) (bool, error) {
+	if group == "" {
+		return false, nil
+	}
+	rk := fmt.Sprintf("%d:%s", repoID, group)
+	var n int
+	err := s.read.QueryRowContext(ctx, `SELECT 1 FROM jobs WHERE archived=0 AND status='running' AND resource_key=? AND id<>? LIMIT 1`, rk, excludeJobID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ConcurrencyGroupBusy reports whether an earlier active run in r's
+// concurrency group currently prevents r's jobs from starting.
+func (s *Store) ConcurrencyGroupBusy(ctx context.Context, r *Run) (bool, error) {
+	if r == nil || r.Group == "" {
+		return false, nil
+	}
+	var n int
+	err := s.read.QueryRowContext(ctx, `SELECT 1 FROM pipeline_runs prior
+		WHERE prior.repo_id=? AND prior.ref=? AND prior.pr_number=? AND prior.protected=? AND prior.concurrency_group=?
+		AND prior.status IN ('pending','running')
+		AND (prior.started_at>0 AND ?=0 OR (prior.started_at>0)=(?>0) AND prior.id<?) LIMIT 1`,
+		r.RepoID, r.Ref, r.PRNumber, r.Protected, r.Group, r.StartedAt.Unix(), r.StartedAt.Unix(), r.ID).Scan(&n)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// ActiveQueueItem is a summary of a currently queued, running, manual, or
+// delayed job across repositories (used by global CI queue views).
+type ActiveQueueItem struct {
+	Repo      string
+	RunID     int64
+	RunNumber int64
+	Pipeline  string
+	Ref       string
+	Job       *Job
+}
+
+// ActiveQueueJobs returns active (queued, running, manual, delayed, review)
+// jobs restricted to repos, ordered with running first then oldest queued.
+func (s *Store) ActiveQueueJobs(ctx context.Context, repos []*Repo, limit int) ([]ActiveQueueItem, error) {
+	if len(repos) == 0 {
+		return nil, nil
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	ids := make([]string, len(repos))
+	for i, r := range repos {
+		ids[i] = fmt.Sprint(r.ID)
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT u.name || '/' || r.name, p.number, p.pipeline, p.ref,
+		j.id, j.run_id, j.key, j.name, j.stage, j.resource_group, j.resource_key, j.interruptible, j.allow_failure, j.failure_reason, j.req_features, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
+		j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason, j.manual_by, j.due_at,
+		j.environment, j.environment_url, COALESCE(j.environment_id,0), j.env_revision, j.env_waited, j.approved_by, j.approved_sha, COALESCE(j.approver_id,0), j.approved_at, COALESCE(j.manual_user,0), COALESCE(j.retry_user,0), j.rollback_of, j.trigger_json, COALESCE(j.child_run_id,0)
+		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
+		WHERE j.archived=0 AND j.status IN ('running','queued','manual','delayed','review') AND p.repo_id IN (`+strings.Join(ids, ",")+`)
+		ORDER BY CASE j.status WHEN 'running' THEN 0 WHEN 'queued' THEN 1 WHEN 'review' THEN 2 WHEN 'delayed' THEN 3 ELSE 4 END, j.id
+		LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ActiveQueueItem
+	for rows.Next() {
+		var item ActiveQueueItem
+		var j Job
+		var needs, labels, reqFeats string
+		var due, hb, st, f, appAt int64
+		if err := rows.Scan(&item.Repo, &item.RunNumber, &item.Pipeline, &item.Ref,
+			&j.ID, &j.RunID, &j.Key, &j.Name, &j.Stage, &j.ResourceGroup, &j.ResourceKey, &j.Interruptible, &j.AllowFailure, &j.FailureReason, &reqFeats, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
+			&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason, &j.ManualBy, &due,
+			&j.Environment, &j.EnvironmentURL, &j.EnvironmentID, &j.EnvRevision, &j.EnvWaited, &j.ApprovedBy, &j.ApprovedSHA, &j.ApproverID, &appAt, &j.ManualUser, &j.RetryUser, &j.RollbackOf, &j.TriggerJSON, &j.ChildRunID); err != nil {
+			return nil, err
+		}
+		if due > 0 {
+			j.DueAt = time.Unix(0, due)
+		}
+		if appAt > 0 {
+			j.ApprovedAt = time.Unix(appAt, 0)
+		}
+		j.Needs, j.Labels, j.RequiredFeatures = splitList(needs), splitList(labels), splitList(reqFeats)
+		j.Heartbeat, j.StartedAt, j.FinishedAt = time.Unix(hb, 0), time.Unix(st, 0), time.Unix(f, 0)
+		item.RunID = j.RunID
+		item.Job = &j
+		out = append(out, item)
+	}
+	return out, rows.Err()
 }
 
 // newAttempt leaves the finished attempt immutable and inserts its successor.
@@ -1077,8 +1301,8 @@ func newAttempt(ctx context.Context, tx *sql.Tx, id int64, automatic bool, reaso
 	if attempt >= MaxAttempts {
 		return 0, fmt.Errorf("job reached %d attempts, start a new run", MaxAttempts)
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason,environment,environment_url,retry_user,rollback_of,trigger_json)
- SELECT run_id,key,name,spec,needs,labels,
+	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,stage,resource_group,resource_key,interruptible,allow_failure,req_features,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason,environment,environment_url,retry_user,rollback_of,trigger_json)
+ SELECT run_id,key,name,stage,resource_group,resource_key,interruptible,allow_failure,req_features,spec,needs,labels,
  CASE WHEN needs='' AND environment='' AND trigger_json='' AND (NOT json_valid(spec) OR (
   COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
  )) THEN 'queued' ELSE 'blocked' END,

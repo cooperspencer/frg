@@ -304,9 +304,16 @@ func retry(ctx context.Context, fn func() (int, error)) error {
 	}
 }
 
+func (r *Runner) advertisedFeatures() []string {
+	if r.cfg.Executor == "shell" {
+		return []string{ci.RunnerFeatureDownload, ci.FeatureCache, ci.FeatureDebug}
+	}
+	return ci.RunnerFeatures
+}
+
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 	var p ci.JobPayload
-	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true, "features": ci.RunnerFeatures}, &p)
+	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true, "features": r.advertisedFeatures()}, &p)
 	if err != nil {
 		return nil, err
 	}
@@ -585,19 +592,19 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 		}
 	}()
 
-	status, exit := r.runJob(ctx, p, out, dbg)
+	status, exit, failureReason := r.runJob(ctx, p, out, dbg)
 	flagMu.Lock()
 	switch {
 	case cancelled:
-		status = "cancelled"
+		status, failureReason = "cancelled", "cancelled"
 		out.Printf("\n%s[frg] job cancelled%s\n", cRed, cReset)
 	case lost:
-		status = "error"
+		status, failureReason = "error", "runner_lost"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		status = "failure"
+		status, failureReason = "failure", "timeout"
 		out.Printf("\n%s[frg] job exceeded its timeout of %s%s\n", cRed, timeout, cReset)
 	case parent.Err() != nil:
-		status = "error"
+		status, failureReason = "error", "runner_shutdown"
 		out.Printf("\n%s[frg] runner shut down while the job was running%s\n", cRed, cReset)
 	}
 	flagMu.Unlock()
@@ -613,7 +620,11 @@ func (r *Runner) execute(parent context.Context, p *ci.JobPayload) {
 	defer context.AfterFunc(parent, func() { time.AfterFunc(30*time.Second, fc) })()
 	out.Close(fctx)
 	if err := retry(fctx, func() (int, error) {
-		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish?attempt=%d", p.JobID, p.Attempt), map[string]any{"status": status, "exit_code": exit}, nil)
+		body := map[string]any{"status": status, "exit_code": exit}
+		if failureReason != "" {
+			body["failure_reason"] = failureReason
+		}
+		return r.postJSON(fctx, fmt.Sprintf("/api/v1/runner/jobs/%d/finish?attempt=%d", p.JobID, p.Attempt), body, nil)
 	}); err != nil {
 		log.Error().Err(err).Msg("report finish")
 	}
@@ -646,12 +657,95 @@ func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
 	}
 }
 
+type stepOutput interface {
+	io.Writer
+	Printf(format string, args ...any)
+}
+
+func runSteps(ctx context.Context, ex executor, steps []ci.Step, out stepOutput) (status string, exit int, failureReason string) {
+	status = "success"
+	stepFailed := false
+	for i, step := range steps {
+		if ctx.Err() != nil {
+			if !stepFailed {
+				status, exit, failureReason = "failure", -1, "timeout"
+			}
+			break
+		}
+		life := strings.TrimSpace(step.If)
+		if stepFailed {
+			if life != "always" && life != "failure" && life != "on_failure" {
+				continue
+			}
+		} else if life == "failure" || life == "on_failure" {
+			continue
+		}
+		name := step.Name
+		if name == "" {
+			name = fmt.Sprintf("step %d", i+1)
+		}
+		out.Printf("\n%s%s▸ %s%s\n", cBold, cCyan, name, cReset)
+		for _, l := range strings.Split(strings.TrimSpace(step.Run), "\n") {
+			out.Printf("%s%s$%s %s%s%s\n", cBold, cMag, cReset, cDim, l, cReset)
+		}
+		start := time.Now()
+		stepCtx := ctx
+		var cancel context.CancelFunc
+		if step.Timeout != "" {
+			d, err := time.ParseDuration(step.Timeout)
+			if err != nil || d <= 0 {
+				out.Printf("[frg] invalid step timeout\n")
+				return "error", -1, "invalid_step_timeout"
+			}
+			stepCtx, cancel = context.WithTimeout(ctx, d)
+		}
+		code, err := ex.Exec(stepCtx, step.Run, out)
+		if cancel != nil {
+			timedOut := stepCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
+			cancel()
+			if timedOut {
+				out.Printf("[frg] step timed out after %s\n", step.Timeout)
+				if !stepFailed {
+					status, exit, failureReason = "failure", -1, "timeout"
+				}
+				stepFailed = true
+				continue
+			}
+		}
+		took := time.Since(start).Round(100 * time.Millisecond)
+		if err != nil && ctx.Err() == nil {
+			out.Printf("%s[frg] step error: %v%s\n", cRed, err, cReset)
+			if !stepFailed {
+				status, exit, failureReason = "error", -1, "runner_error"
+			}
+			stepFailed = true
+			continue
+		}
+		if ctx.Err() != nil {
+			if !stepFailed {
+				status, exit, failureReason = "failure", -1, "timeout"
+			}
+			break
+		}
+		if code != 0 {
+			out.Printf("%s%s✗ %s failed with exit code %d%s %s(%s)%s\n", cBold, cRed, name, code, cReset, cDim, took, cReset)
+			if !stepFailed {
+				status, exit, failureReason = "failure", code, "script_failure"
+			}
+			stepFailed = true
+			continue
+		}
+		out.Printf("%s✓%s %s %s(%s)%s\n", cGreen, cReset, name, cDim, took, cReset)
+	}
+	return status, exit, failureReason
+}
+
 // runJob prepares the workspace, runs every step and collects artifacts.
-func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, dbg *jobDebugManager) (status string, exit int) {
+func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, dbg *jobDebugManager) (status string, exit int, failureReason string) {
 	ws, err := os.MkdirTemp(r.area.dir, fmt.Sprintf("job-%d-", p.JobID))
 	if err != nil {
 		out.Printf("%s[frg] cannot create workspace: %v%s\n", cRed, err, cReset)
-		return "error", -1
+		return "error", -1, "workspace_failed"
 	}
 	if r.cfg.Executor != "shell" {
 		// Parent WorkDir is 0700; allow non-root container UIDs to read/traverse /workspace.
@@ -666,19 +760,19 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	out.Printf("%s%s▸ checkout%s %s%s @ %s%s\n", cBold, cCyan, cReset, cDim, p.Repo, short(p.SHA), cReset)
 	if err := r.checkout(ctx, p, ws, out); err != nil {
 		out.Printf("%s[frg] checkout failed: %v%s\n", cRed, err, cReset)
-		return "error", -1
+		return "error", -1, "checkout_failed"
 	}
 	if len(p.Downloads) > 0 {
 		out.Printf("%s%s▸ download%s %sartifacts of needed jobs%s\n", cBold, cCyan, cReset, cDim, cReset)
 		if err := r.downloadArtifacts(ctx, p, ws, out); err != nil {
 			out.Printf("%s[frg] download failed, so no step runs: %v%s\n", cRed, err, cReset)
-			return "failure", -1
+			return "failure", -1, "download_failed"
 		}
 	}
 
 	if err := p.Spec.Cache.Validate(); err != nil {
 		out.Printf("%s[frg] invalid cache: %v%s\n", cRed, err, cReset)
-		return "error", -1
+		return "error", -1, "invalid_config"
 	}
 	var cacheKey string
 	if p.Spec.Cache != nil {
@@ -699,14 +793,14 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	for k, v := range p.Spec.Env {
 		if err := ci.ValidEnvName(k); err != nil || strings.IndexByte(v, 0) >= 0 {
 			out.Printf("%s[frg] invalid job environment variable %q%s\n", cRed, k, cReset)
-			return "error", -1
+			return "error", -1, "invalid_config"
 		}
 		env[k] = v
 	}
 	for k, v := range p.Secrets {
 		if err := ci.ValidEnvName(k); err != nil || strings.IndexByte(v, 0) >= 0 {
 			out.Printf("%s[frg] invalid secret environment variable %q%s\n", cRed, k, cReset)
-			return "error", -1
+			return "error", -1, "invalid_config"
 		}
 		env[k] = v
 	}
@@ -719,14 +813,14 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 
 	if r.cfg.Executor != "shell" && !ci.ValidImage(p.Spec.Image) {
 		out.Printf("%s[frg] invalid image %q%s\n", cRed, p.Spec.Image, cReset)
-		return "error", -1
+		return "error", -1, "invalid_config"
 	}
 	var ex executor
 	switch r.cfg.Executor {
 	case "shell":
 		if len(p.Spec.Services) > 0 {
 			out.Printf("%s[frg] this job has services:, which need a runner with the docker executor; this one uses the shell executor%s\n", cRed, cReset)
-			return "error", -1
+			return "error", -1, "unsupported_executor"
 		}
 		ex = &shellExecutor{dir: ws, env: env}
 	default:
@@ -735,7 +829,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		d.services = p.Spec.Services
 		if err := os.WriteFile(ws+imageSuffix, []byte(p.Spec.Image), 0o600); err != nil {
 			out.Printf("%s[frg] cannot prepare the workspace: %v%s\n", cRed, err, cReset)
-			return "error", -1
+			return "error", -1, "workspace_failed"
 		}
 		d.socket = r.socketForJob(p.Spec)
 		if d.socket != "" {
@@ -758,7 +852,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	if err := ex.Start(ctx, out); err != nil {
 		out.Printf("%s[frg] could not start environment: %v%s\n", cRed, err, cReset)
 		ex.Stop()
-		return "error", -1
+		return "error", -1, "environment_start_failed"
 	}
 	defer ex.Stop()
 	if dex, ok := ex.(debugExecutor); ok && dbg != nil {
@@ -766,54 +860,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		defer dbg.Close()
 	}
 
-	status = "success"
-	for i, step := range p.Spec.Steps {
-		name := step.Name
-		if name == "" {
-			name = fmt.Sprintf("step %d", i+1)
-		}
-		out.Printf("\n%s%s▸ %s%s\n", cBold, cCyan, name, cReset)
-		for _, l := range strings.Split(strings.TrimSpace(step.Run), "\n") {
-			out.Printf("%s%s$%s %s%s%s\n", cBold, cMag, cReset, cDim, l, cReset)
-		}
-		start := time.Now()
-		stepCtx := ctx
-		var cancel context.CancelFunc
-		if step.Timeout != "" {
-			d, err := time.ParseDuration(step.Timeout)
-			if err != nil || d <= 0 {
-				out.Printf("[frg] invalid step timeout\n")
-				return "error", -1
-			}
-			stepCtx, cancel = context.WithTimeout(ctx, d)
-		}
-		code, err := ex.Exec(stepCtx, step.Run, out)
-		if cancel != nil {
-			timedOut := stepCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil
-			cancel()
-			if timedOut {
-				out.Printf("[frg] step timed out after %s\n", step.Timeout)
-				status, exit = "failure", -1
-				break
-			}
-		}
-		took := time.Since(start).Round(100 * time.Millisecond)
-		if err != nil && ctx.Err() == nil {
-			out.Printf("%s[frg] step error: %v%s\n", cRed, err, cReset)
-			status, exit = "error", -1
-			break
-		}
-		if ctx.Err() != nil {
-			status, exit = "failure", -1
-			break
-		}
-		if code != 0 {
-			out.Printf("%s%s✗ %s failed with exit code %d%s %s(%s)%s\n", cBold, cRed, name, code, cReset, cDim, took, cReset)
-			status, exit = "failure", code
-			break
-		}
-		out.Printf("%s✓%s %s %s(%s)%s\n", cGreen, cReset, name, cDim, took, cReset)
-	}
+	status, exit, failureReason = runSteps(ctx, ex, p.Spec.Steps, out)
 
 	pubEnv := map[string]string{}
 	for k, v := range p.Env {
@@ -833,7 +880,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 			fixed = true
 			if err := r.publishPackages(ctx, p, ws, pubEnv, out); err != nil {
 				out.Printf("%s%s✗ package publishing failed: %v%s\n", cBold, cRed, err, cReset)
-				status, exit = "failure", 1
+				status, exit, failureReason = "failure", 1, "package_publish_failed"
 			}
 		}
 	}
@@ -847,7 +894,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		if err := r.collectReports(ctx, p, ws, out); err != nil && ctx.Err() == nil {
 			out.Printf("%s%s✗ reports upload failed: %v%s\n", cBold, cRed, err, cReset)
 			if status == "success" {
-				status, exit = "failure", 1
+				status, exit, failureReason = "failure", 1, "report_upload_failed"
 			}
 		}
 	}
@@ -861,7 +908,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		if !r.uploadArtifacts(ctx, p, ws, out) && ctx.Err() == nil {
 			out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
 			if status == "success" {
-				status, exit = "failure", 1
+				status, exit, failureReason = "failure", 1, "artifact_upload_failed"
 			}
 		}
 	}
@@ -878,7 +925,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 			out.Printf("[frg] cache saved %q\n", cacheKey)
 		}
 	}
-	return status, exit
+	return status, exit, failureReason
 }
 
 func short(s string) string {

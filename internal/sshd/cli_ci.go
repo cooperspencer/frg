@@ -17,18 +17,21 @@ import (
 )
 
 type ciCmds struct {
-	Runs     ciRunsCmd     `cmd:"" help:"List pipeline runs."`
-	View     ciViewCmd     `cmd:"" help:"Show the jobs of a run."`
-	Logs     ciLogsCmd     `cmd:"" help:"Print (or follow) job logs."`
-	Trigger  ciTriggerCmd  `cmd:"" help:"Start a pipeline manually."`
-	Approve  ciApproveCmd  `cmd:"" help:"Run a held pull request run from a fork."`
-	Cancel   ciCancelCmd   `cmd:"" help:"Cancel a run."`
-	Start    ciStartCmd    `cmd:"" help:"Start a waiting manual or delayed job."`
-	Rerun    ciRerunCmd    `cmd:"" help:"Re-run a run."`
-	Retry    ciRetryCmd    `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
-	Debug    ciDebugCmd    `cmd:"" help:"Attach an interactive debug shell to a running job."`
-	Artifact ciArtifactCmd `cmd:"" help:"Write an artifact to stdout."`
-	Lint     ciLintCmd     `cmd:"" help:"Validate pipeline files."`
+	Runs      ciRunsCmd      `cmd:"" help:"List pipeline runs."`
+	View      ciViewCmd      `cmd:"" help:"Show the jobs of a run."`
+	Logs      ciLogsCmd      `cmd:"" help:"Print (or follow) job logs."`
+	Trigger   ciTriggerCmd   `cmd:"" help:"Start a pipeline manually."`
+	Approve   ciApproveCmd   `cmd:"" help:"Run a held pull request run from a fork."`
+	Cancel    ciCancelCmd    `cmd:"" help:"Cancel a run or a single job."`
+	Start     ciStartCmd     `cmd:"" help:"Start a waiting manual or delayed job."`
+	Rerun     ciRerunCmd     `cmd:"" help:"Re-run a run."`
+	Retry     ciRetryCmd     `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
+	Debug     ciDebugCmd     `cmd:"" help:"Attach an interactive debug shell to a running job."`
+	Artifact  ciArtifactCmd  `cmd:"" help:"Write an artifact to stdout."`
+	Lint      ciLintCmd      `cmd:"" help:"Validate pipeline files (use '-' as ref to read YAML from stdin)."`
+	Plan      ciPlanCmd      `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
+	Schedules ciSchedulesCmd `cmd:"" help:"List active scheduled pipelines for a repository."`
+	Queue     ciQueueCmd     `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
 }
 
 type secretCmds struct {
@@ -77,6 +80,16 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "%s #%d: %s (%s %s @ %s)\n", run.Pipeline, run.Number, run.Status, run.Trigger, run.Ref, short(run.SHA, 8))
+	if run.CancelReason != "" {
+		if run.CancelledBy != "" {
+			fmt.Fprintf(c.Out, "cancelled: %s (by %s)\n", run.CancelReason, run.CancelledBy)
+		} else {
+			fmt.Fprintf(c.Out, "cancelled: %s\n", run.CancelReason)
+		}
+	}
+	if !run.TimeoutAt.IsZero() && !store.IsTerminal(run.Status) {
+		fmt.Fprintf(c.Out, "timeout at: %s\n", run.TimeoutAt.UTC().Format(time.RFC3339))
+	}
 	if parent := c.F.ParentRunLink(c.Ctx, c.User, run); parent != nil {
 		fmt.Fprintf(c.Out, "parent: %s #%d (%s, %s)\n", parent.Repo, parent.Number, parent.Pipeline, parent.Status)
 	}
@@ -94,7 +107,7 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	}
 	children := c.F.ChildRunLinks(c.Ctx, c.User, jobs)
 	w := c.table()
-	fmt.Fprintln(w, "ID\tJOB\tENV\tATTEMPT\tSTATUS\tRUNNER\tDURATION")
+	fmt.Fprintln(w, "ID\tSTAGE\tJOB\tNEEDS\tATTEMPT\tSTATUS\tRUNNER\tDURATION\tNOTES")
 	for _, j := range jobs {
 		attempt := strconv.Itoa(j.Attempt)
 		if j.RetryReason != "" {
@@ -102,6 +115,10 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		}
 		if j.Archived {
 			attempt += " (previous)"
+		}
+		status := j.Status
+		if j.CancelReq && j.Status == store.StatusRunning {
+			status = "cancelling"
 		}
 		runner := j.Runner
 		if runner == "" && j.TriggerJSON != "" {
@@ -111,7 +128,23 @@ func (x *ciViewCmd) Run(c *CLI) error {
 				runner = "trigger"
 			}
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Environment, attempt, j.Status, runner, j.Duration())
+		var notes []string
+		if j.Environment != "" {
+			notes = append(notes, "env="+j.Environment)
+		}
+		if j.ResourceGroup != "" {
+			notes = append(notes, "lock="+j.ResourceGroup)
+		}
+		if j.AllowFailure && j.Status == store.StatusFailure {
+			notes = append(notes, "allowed_failure")
+		}
+		if j.FailureReason != "" {
+			notes = append(notes, j.FailureReason)
+		}
+		if store.IsTerminal(j.Status) && j.ExitCode != 0 {
+			notes = append(notes, fmt.Sprintf("exit=%d", j.ExitCode))
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Stage, j.Name, strings.Join(j.Needs, ","), attempt, status, runner, j.Duration(), strings.Join(notes, ", "))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -254,9 +287,26 @@ func (c *CLI) writeLog(r *store.Repo, j *store.Job, follow bool) (int64, error) 
 }
 
 type ciTriggerCmd struct {
-	Pipeline string `short:"p" help:"Pipeline name."`
-	Repo     string `arg:"" help:"owner/name"`
-	Ref      string `arg:"" optional:"" help:"Branch, tag or commit (default: the default branch)."`
+	Pipeline string   `short:"p" help:"Pipeline name."`
+	Input    []string `short:"i" help:"Pipeline input (name=value); repeatable."`
+	Env      []string `short:"e" help:"Pipeline variable override (NAME=value); repeatable."`
+	Repo     string   `arg:"" help:"owner/name"`
+	Ref      string   `arg:"" optional:"" help:"Branch, tag or commit (default: the default branch)."`
+}
+
+func parseKVFlags(pairs []string) (map[string]string, error) {
+	if len(pairs) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(pairs))
+	for _, kv := range pairs {
+		k, v, ok := strings.Cut(kv, "=")
+		if !ok || strings.TrimSpace(k) == "" {
+			return nil, fmt.Errorf("invalid key=value %q", kv)
+		}
+		out[strings.TrimSpace(k)] = v
+	}
+	return out, nil
 }
 
 func (x *ciTriggerCmd) Run(c *CLI) error {
@@ -264,7 +314,15 @@ func (x *ciTriggerCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	runs, err := c.F.TriggerManual(c.Ctx, c.User, r, x.Ref, x.Pipeline)
+	inputs, err := parseKVFlags(x.Input)
+	if err != nil {
+		return err
+	}
+	env, err := parseKVFlags(x.Env)
+	if err != nil {
+		return err
+	}
+	runs, err := c.F.TriggerManualWithOptions(c.Ctx, c.User, r, x.Ref, x.Pipeline, inputs, env)
 	if err != nil {
 		return err
 	}
@@ -291,6 +349,7 @@ func (x *ciApproveCmd) Run(c *CLI) error {
 }
 
 type ciCancelCmd struct {
+	Job     *int64 `help:"Cancel only this job ID instead of the entire run."`
 	runArgs `embed:""`
 }
 
@@ -298,6 +357,9 @@ func (x *ciCancelCmd) Run(c *CLI) error {
 	r, run, err := c.run(x.Repo, x.Number)
 	if err != nil {
 		return err
+	}
+	if x.Job != nil {
+		return c.F.CancelJob(c.Ctx, c.User, r, run, *x.Job)
 	}
 	return c.F.CancelRun(c.Ctx, c.User, r, run)
 }
@@ -519,6 +581,26 @@ func (x *ciLintCmd) Run(c *CLI) error {
 		return err
 	}
 	ref := x.Ref
+	if ref == "-" {
+		data, err := io.ReadAll(io.LimitReader(c.In, (1<<20)+1))
+		if err != nil {
+			return err
+		}
+		p, err := c.F.LintRawPipeline(c.Ctx, c.User, r, data)
+		if err != nil {
+			fmt.Fprintf(c.Out, "error <stdin>: %v\n", err)
+			return fmt.Errorf("1 invalid pipeline file(s)")
+		}
+		jobs := p.Expand(p.Name)
+		fmt.Fprintf(c.Out, "ok    <stdin> (%d job(s) after expansion)\n", len(jobs))
+		for _, j := range jobs {
+			if needs := j.RunnerNeeds(); needs != "" {
+				fmt.Fprintf(c.Out, "      note: %s: %s\n", j.Name, needs)
+			}
+		}
+		c.printWarnings(p.Warnings)
+		return nil
+	}
 	if ref == "" {
 		ref = r.DefaultBranch
 	}
@@ -560,6 +642,150 @@ func (x *ciLintCmd) Run(c *CLI) error {
 		return fmt.Errorf("%d invalid pipeline file(s)", len(errs))
 	}
 	return nil
+}
+
+type ciPlanCmd struct {
+	Event    string   `short:"E" default:"push" help:"Event to simulate (push, pull_request, manual, tag, schedule)."`
+	Pipeline string   `short:"p" help:"Filter to a single pipeline file or name."`
+	Path     []string `help:"Changed file path for path-filter simulation; repeatable."`
+	Input    []string `short:"i" help:"Pipeline input (name=value); repeatable."`
+	Env      []string `short:"e" help:"Variable override (NAME=value); repeatable."`
+	Repo     string   `arg:"" help:"owner/name"`
+	Ref      string   `arg:"" optional:"" help:"Branch, tag or '-' for stdin YAML (default: default branch)."`
+}
+
+func (x *ciPlanCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	inputs, err := parseKVFlags(x.Input)
+	if err != nil {
+		return err
+	}
+	env, err := parseKVFlags(x.Env)
+	if err != nil {
+		return err
+	}
+	req := ci.PlanRequest{
+		Event:        x.Event,
+		Ref:          x.Ref,
+		ChangedFiles: x.Path,
+		Inputs:       inputs,
+		Env:          env,
+		Pipeline:     x.Pipeline,
+	}
+	ref := x.Ref
+	if ref == "-" {
+		data, err := io.ReadAll(io.LimitReader(c.In, (1<<20)+1))
+		if err != nil {
+			return err
+		}
+		req.YAML = string(data)
+		req.Ref = r.DefaultBranch
+		ref = r.DefaultBranch
+	}
+	plans, err := c.F.PlanPipelines(c.Ctx, c.User, r, ref, req)
+	if err != nil {
+		return err
+	}
+	if len(plans) == 0 {
+		fmt.Fprintln(c.Out, "no pipeline files found")
+		return nil
+	}
+	for _, pl := range plans {
+		if pl.Error != "" {
+			fmt.Fprintf(c.Out, "error %s: %s\n", pl.File, pl.Error)
+			continue
+		}
+		if !pl.Matched {
+			fmt.Fprintf(c.Out, "skip  %s (%s): %s\n", pl.File, pl.Name, pl.SkipReason)
+			continue
+		}
+		fmt.Fprintf(c.Out, "plan  %s (%s): %d job(s)\n", pl.File, pl.Name, len(pl.Jobs))
+		w := c.table()
+		fmt.Fprintln(w, "DEPTH\tSTAGE\tJOB\tNEEDS\tSTATUS\tRUNNERS\tNOTES")
+		for _, j := range pl.Jobs {
+			rn := "-"
+			if j.Status != store.StatusSkipped && j.Trigger == nil {
+				rn = strconv.Itoa(j.EligibleRunners)
+			}
+			var notes []string
+			if j.Reason != "" {
+				notes = append(notes, j.Reason)
+			}
+			if j.RunnerNote != "" {
+				notes = append(notes, j.RunnerNote)
+			}
+			if j.ResourceGroup != "" {
+				notes = append(notes, "lock="+j.ResourceGroup)
+			}
+			if !j.Interruptible {
+				notes = append(notes, "non-interruptible")
+			}
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", j.Depth, j.Stage, j.Name, strings.Join(j.Needs, ","), j.Status, rn, strings.Join(notes, "; "))
+		}
+		_ = w.Flush()
+	}
+	return nil
+}
+
+type ciSchedulesCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+}
+
+func (x *ciSchedulesCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	scheds, err := c.F.RepoSchedules(c.Ctx, c.User, r)
+	if err != nil {
+		return err
+	}
+	if len(scheds) == 0 {
+		fmt.Fprintln(c.Out, "no scheduled pipelines")
+		return nil
+	}
+	w := c.table()
+	fmt.Fprintln(w, "FILE\tCRON\tTIMEZONE\tNEXT RUN")
+	for _, sc := range scheds {
+		tz := sc.Timezone
+		if tz == "" {
+			tz = "UTC"
+		}
+		next := "-"
+		if sc.NextAt != nil {
+			next = sc.NextAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", sc.File, sc.Cron, tz, next)
+	}
+	return w.Flush()
+}
+
+type ciQueueCmd struct {
+	N int `short:"n" name:"limit" default:"50" help:"Maximum number of active jobs to list."`
+}
+
+func (x *ciQueueCmd) Run(c *CLI) error {
+	items, err := c.F.ActiveQueue(c.Ctx, c.User, x.N)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		fmt.Fprintln(c.Out, "no active or queued CI jobs")
+		return nil
+	}
+	w := c.table()
+	fmt.Fprintln(w, "REPO\tRUN\tID\tSTAGE\tJOB\tSTATUS\tRUNNER\tLABELS")
+	for _, it := range items {
+		st := it.Job.Status
+		if it.Job.CancelReq && st == store.StatusRunning {
+			st = "cancelling"
+		}
+		fmt.Fprintf(w, "%s\t#%d\t%d\t%s\t%s\t%s\t%s\t%s\n", it.Repo, it.RunNumber, it.Job.ID, it.Job.Stage, it.Job.Name, st, it.Job.Runner, strings.Join(it.Job.Labels, ","))
+	}
+	return w.Flush()
 }
 
 // ---------------------------------------------------------------- secrets

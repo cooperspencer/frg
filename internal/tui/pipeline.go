@@ -187,14 +187,22 @@ func (s *Styles) StageGraph(jobs []*store.Job, width int) string {
 			groups[j.Key] = append(groups[j.Key], j)
 		}
 		var items []string
+		stageName := ""
 		for _, k := range names {
 			var icons strings.Builder
 			for _, j := range groups[k] {
 				icons.WriteString(s.StatusIcon(j.Status))
+				if stageName == "" && j.Stage != "" {
+					stageName = j.Stage
+				}
 			}
 			items = append(items, icons.String()+" "+s.JobName(worst(groups[k]), k))
 		}
-		parts = append(parts, strings.Join(items, "  "))
+		seg := strings.Join(items, "  ")
+		if stageName != "" {
+			seg = s.Faint.Render(SanitizeLine(stageName)+": ") + seg
+		}
+		parts = append(parts, seg)
 	}
 	return ansi.Truncate(" "+strings.Join(parts, s.Faint.Render("  →  ")), width, "…")
 }

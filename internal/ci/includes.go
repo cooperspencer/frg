@@ -76,13 +76,9 @@ func (l *pipelineLoader) load(ctx context.Context, g *gitx.Repo, sha string, inc
 	if err != nil {
 		return nil, err
 	}
-	if len(l.stack) == 1 {
-		if len(p.Inputs) > 0 {
-			return nil, fmt.Errorf("only templates declare inputs")
-		}
-	} else {
-		if p.On != nil || p.Concurrency != nil || p.Name != "" || len(p.Env) > 0 {
-			return nil, fmt.Errorf("templates may contain only inputs, include and jobs")
+	if len(l.stack) > 1 {
+		if p.On != nil || p.Concurrency != nil || p.Name != "" || len(p.Env) > 0 || len(p.Variables) > 0 || p.Timeout != "" {
+			return nil, fmt.Errorf("templates may contain only inputs, include, stages, defaults, templates and jobs")
 		}
 		if err := p.bind(inc.With, external); err != nil {
 			return nil, err
@@ -96,6 +92,15 @@ func (l *pipelineLoader) load(ctx context.Context, g *gitx.Repo, sha string, inc
 		fragment, err := l.load(ctx, g, sha, sub, external)
 		if err != nil {
 			return nil, fmt.Errorf("include %s: %w", clip(sub.File), err)
+		}
+		for tk, tv := range fragment.Templates {
+			if p.Templates == nil {
+				p.Templates = map[string]*Job{}
+			}
+			if _, exists := p.Templates[tk]; exists {
+				return nil, fmt.Errorf("duplicate included template %q", clip(tk))
+			}
+			p.Templates[tk] = tv
 		}
 		for _, key := range fragment.JobOrder() {
 			if _, exists := p.Jobs[key]; exists {
@@ -114,26 +119,22 @@ func (l *pipelineLoader) load(ctx context.Context, g *gitx.Repo, sha string, inc
 }
 
 func (p *Pipeline) bind(args map[string]any, external bool) error {
-	if len(args) != len(p.Inputs) {
-		return fmt.Errorf("provide exactly the declared template inputs")
-	}
-	env := map[string]string{}
-	for name, kind := range p.Inputs {
-		key := "INPUT_" + strings.ToUpper(name)
-		if name == "" || ValidEnvName(key) != nil {
-			return fmt.Errorf("invalid input %q", clip(name))
+	for name, spec := range p.Inputs {
+		if err := spec.Validate(name); err != nil {
+			return err
 		}
+	}
+	resolved, err := p.ResolveInputs(args)
+	if err != nil {
+		return err
+	}
+	env := make(map[string]string, len(resolved))
+	for name, val := range resolved {
+		key := inputEnvKey(name)
 		if _, ok := env[key]; ok {
 			return fmt.Errorf("duplicate input %q", clip(name))
 		}
-		v := args[name]
-		_, str := v.(string)
-		_, integer := v.(int)
-		_, boolean := v.(bool)
-		if !(kind == "string" && str || kind == "int" && integer || kind == "bool" && boolean) {
-			return fmt.Errorf("input %q must be %q (string, int or bool)", clip(name), clip(kind))
-		}
-		env[key] = fmt.Sprint(v)
+		env[key] = val
 	}
 	for _, j := range p.Jobs {
 		if j == nil {

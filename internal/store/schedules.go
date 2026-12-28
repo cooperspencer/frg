@@ -34,6 +34,20 @@ func (s *Store) SetRepoSchedules(ctx context.Context, rs RepoSchedules) error {
 	return err
 }
 
+// RepoSchedulesByRepo returns the indexed schedules for one repository.
+func (s *Store) RepoSchedulesByRepo(ctx context.Context, repoID int64) (RepoSchedules, error) {
+	var rs RepoSchedules
+	var js string
+	err := s.read.QueryRowContext(ctx, `SELECT repo_id, sha, schedules FROM repo_schedules WHERE repo_id=?`, repoID).Scan(&rs.RepoID, &rs.SHA, &js)
+	if err != nil {
+		return RepoSchedules{}, notFound(err)
+	}
+	if err := json.Unmarshal([]byte(js), &rs.Schedules); err != nil {
+		return RepoSchedules{}, err
+	}
+	return rs, nil
+}
+
 // AllRepoSchedules returns all repositories that have at least one schedule.
 func (s *Store) AllRepoSchedules(ctx context.Context) ([]RepoSchedules, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT repo_id, sha, schedules FROM repo_schedules WHERE schedules<>'[]' ORDER BY repo_id`)

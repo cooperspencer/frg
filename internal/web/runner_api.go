@@ -91,12 +91,12 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 		if deadline != nil {
 			// Register before checking the queue so a job queued in between wakes it.
 			var err error
-			wake, stop, err = s.F.WaitForJob(r.Context(), rn.ID, req.Labels)
+			wake, stop, err = s.F.WaitForJobWithFeatures(r.Context(), rn.ID, req.Labels, req.Features)
 			if err != nil {
 				return err
 			}
 		}
-		j, err := s.F.ClaimJob(r.Context(), rn.ID, req.Labels)
+		j, err := s.F.ClaimJobWithFeatures(r.Context(), rn.ID, req.Labels, req.Features)
 		if err == nil {
 			stop()
 			p, err := s.payload(r.Context(), j, req.Features)
@@ -108,14 +108,14 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			if errors.Is(err, forge.ErrArtifactUnavailable) {
 				// the job's fault, not the server's: fail it before its steps and look for other work
 				s.F.Logs.Append(j.ID, []byte("\x1b[31m[frg] "+err.Error()+"\x1b[0m\n"))
-				if err := s.F.CI.JobFinished(r.Context(), j, store.StatusFailure, -1); err != nil {
+				if err := s.F.CI.JobFinishedWithReason(r.Context(), j, store.StatusFailure, -1, "artifact_unavailable"); err != nil {
 					return err
 				}
 				continue
 			}
 			if err != nil {
 				s.F.Logs.Append(j.ID, []byte("[frg] failed to prepare job: "+err.Error()+"\n"))
-				s.F.CI.JobFinished(r.Context(), j, store.StatusError, -1)
+				s.F.CI.JobFinishedWithReason(r.Context(), j, store.StatusError, -1, "prepare_failed")
 				return err
 			}
 			s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[2m[frg] job picked up by runner %s (attempt %d) at %s\x1b[0m\n", rn.Name, j.Attempt, time.Now().Format(time.RFC3339))))
@@ -199,23 +199,29 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 		tag = strings.TrimPrefix(run.Ref, "refs/tags/")
 	}
 	env := map[string]string{
-		"CI":             "true",
-		"FRG":            "true",
-		"FRG_REPO":       repo.FullName(),
-		"FRG_REF":        run.Ref,
-		"FRG_BRANCH":     branch,
-		"FRG_TAG":        tag,
-		"FRG_SHA":        run.SHA,
-		"FRG_TRIGGER":    run.Trigger,
-		"FRG_PIPELINE":   run.Pipeline,
-		"FRG_RUN_NUMBER": strconv.FormatInt(run.Number, 10),
-		"FRG_JOB":        spec.Key,
-		"FRG_JOB_ID":     strconv.FormatInt(j.ID, 10),
-		"FRG_ATTEMPT":    strconv.Itoa(j.Attempt),
-		"FRG_ACTOR":      run.Actor,
-		"FRG_SERVER_URL": s.F.Cfg.HTTP.PublicURL,
-		"FRG_REGISTRY":   s.F.Cfg.RegistryHost(),
-		"FRG_PR_NUMBER":  "",
+		"CI":                 "true",
+		"FRG":                "true",
+		"FRG_REPO":           repo.FullName(),
+		"FRG_REF":            run.Ref,
+		"FRG_BRANCH":         branch,
+		"FRG_TAG":            tag,
+		"FRG_SHA":            run.SHA,
+		"FRG_TRIGGER":        run.Trigger,
+		"FRG_PIPELINE":       run.Pipeline,
+		"FRG_RUN_NUMBER":     strconv.FormatInt(run.Number, 10),
+		"FRG_JOB":            spec.Key,
+		"FRG_JOB_ID":         strconv.FormatInt(j.ID, 10),
+		"FRG_ATTEMPT":        strconv.Itoa(j.Attempt),
+		"FRG_ACTOR":          run.Actor,
+		"FRG_SERVER_URL":     s.F.Cfg.HTTP.PublicURL,
+		"FRG_REGISTRY":       s.F.Cfg.RegistryHost(),
+		"FRG_PR_NUMBER":      "",
+		"FRG_DEFAULT_BRANCH": repo.DefaultBranch,
+		"FRG_PIPELINE_FILE":  run.File,
+		"FRG_RUNNER_NAME":    j.Runner,
+	}
+	if spec.Stage != "" {
+		env["FRG_STAGE"] = spec.Stage
 	}
 	if run.PRNumber > 0 {
 		env["FRG_PR_NUMBER"] = strconv.FormatInt(run.PRNumber, 10)
@@ -359,8 +365,9 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 		return err
 	}
 	var req struct {
-		Status   string `json:"status"`
-		ExitCode int    `json:"exit_code"`
+		Status        string `json:"status"`
+		ExitCode      int    `json:"exit_code"`
+		FailureReason string `json:"failure_reason"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -370,7 +377,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 	default:
 		return fmt.Errorf("invalid status %q", req.Status)
 	}
-	if err := s.F.CI.JobFinished(r.Context(), j, req.Status, req.ExitCode); err != nil {
+	if err := s.F.CI.JobFinishedWithReason(r.Context(), j, req.Status, req.ExitCode, req.FailureReason); err != nil {
 		return err
 	}
 	w.WriteHeader(204)

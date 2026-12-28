@@ -39,19 +39,45 @@ func onlyJob(t *testing.T, e *env, r *store.Repo) (*store.Job, string) {
 	return job, string(b)
 }
 
-// TestServicesNeedContainers: the shell executor can't run services, and says
-// so; ci lint says what the job needs.
+// TestServicesNeedContainers: capability-based scheduling keeps a services job
+// queued instead of letting a shell-only runner claim and fail it, explains why
+// in WaitingFor, and ci lint / ci plan report the docker requirement.
 func TestServicesNeedContainers(t *testing.T) {
 	e := setup(t)
 	e.startRunner(t, "shell")
 	r, work, url := pushRepo(t, e)
 	pushFiles(t, work, url, "x", map[string]string{".frg.yml": servicesPipeline})
-	j, log := onlyJob(t, e, r)
-	if j.Status != store.StatusError || !strings.Contains(log, "services:, which need a runner with the docker executor") || strings.Contains(log, "not-reached-2") {
-		t.Errorf("%s:\n%s", j.Status, log)
+	ctx := context.Background()
+	var run *store.Run
+	var job *store.Job
+	waitFor(t, "queued services job", func() bool {
+		runs, _ := e.f.Store.Runs(ctx, r.ID, 10)
+		for _, candidate := range runs {
+			if candidate.Ref == "refs/heads/x" {
+				js, _ := e.f.Store.Jobs(ctx, candidate.ID)
+				if len(js) == 1 {
+					run, job = candidate, js[0]
+					return true
+				}
+			}
+		}
+		return false
+	})
+	// Give the shell runner a brief window to prove it does NOT claim a services job.
+	time.Sleep(400 * time.Millisecond)
+	jNow, err := e.f.Store.JobByID(ctx, job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jNow.Status != store.StatusQueued {
+		t.Fatalf("shell runner should not claim services job: got status %s", jNow.Status)
+	}
+	notes := e.f.WaitingFor(ctx, r, run, []*store.Job{jNow})
+	if !strings.Contains(notes[jNow.ID], "requires a docker runner") {
+		t.Errorf("WaitingFor = %q, want docker runner explanation", notes[jNow.ID])
 	}
 	var out bytes.Buffer
-	c := &sshd.CLI{F: e.f, User: e.admin, In: strings.NewReader(""), Out: &out, Err: &out, Ctx: context.Background()}
+	c := &sshd.CLI{F: e.f, User: e.admin, In: strings.NewReader(""), Out: &out, Err: &out, Ctx: ctx}
 	c.Run([]string{"ci", "lint", "admin/app", "x"})
 	has(t, "ci lint", out.String(), "note: j: services db need a runner with the docker executor")
 }

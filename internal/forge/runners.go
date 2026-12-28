@@ -144,6 +144,13 @@ func (f *Forge) serves(rn *store.Runner, repo string) bool {
 // ones it reports (nil: as last time). The runner's settings are read again on
 // every call, because it waits for jobs for a while.
 func (f *Forge) ClaimJob(ctx context.Context, runnerID int64, labels []string) (*store.Job, error) {
+	return f.ClaimJobWithFeatures(ctx, runnerID, labels, nil)
+}
+
+// ClaimJobWithFeatures claims the oldest eligible queued job whose labels and
+// required runner capabilities (e.g. services, cache, download) are supported
+// by the runner.
+func (f *Forge) ClaimJobWithFeatures(ctx context.Context, runnerID int64, labels, features []string) (*store.Job, error) {
 	rn, err := f.claimer(ctx, runnerID, labels)
 	if err != nil {
 		return nil, err
@@ -155,7 +162,7 @@ func (f *Forge) ClaimJob(ctx context.Context, runnerID int64, labels []string) (
 	if rn.Protected {
 		limit = 0 // the first ones may turn out not to be on a protected branch any more
 	}
-	baseMatch := f.mayTake(rn)
+	baseMatch := f.mayTakeWithFeatures(rn, features)
 	match := func(q *store.QueuedJob) bool {
 		if _, busy := f.claiming.Load(q.ID); busy {
 			return false
@@ -224,10 +231,24 @@ func (f *Forge) claimer(ctx context.Context, runnerID int64, labels []string) (*
 	return rn, nil
 }
 
-// mayTake reports which queued jobs rn may take. It does not touch the database.
-func (f *Forge) mayTake(rn *store.Runner) func(*store.QueuedJob) bool {
+func hasFeatures(have, need []string) bool {
+	for _, req := range need {
+		if !slices.Contains(have, req) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *Forge) mayTakeWithFeatures(rn *store.Runner, features []string) func(*store.QueuedJob) bool {
 	return func(q *store.QueuedJob) bool {
-		return hasLabels(rn, q.Labels) && f.serves(rn, q.Repo) && (!rn.Protected || q.Protected && q.PRNumber == 0)
+		if !hasLabels(rn, q.Labels) || !f.serves(rn, q.Repo) || (rn.Protected && (!q.Protected || q.PRNumber != 0)) {
+			return false
+		}
+		if features != nil && len(q.RequiredFeatures) > 0 && !hasFeatures(features, q.RequiredFeatures) {
+			return false
+		}
+		return true
 	}
 }
 
@@ -235,13 +256,18 @@ func (f *Forge) mayTake(rn *store.Runner) func(*store.QueuedJob) bool {
 // wake signals when a matching job is queued or the runner's settings change.
 // A disabled runner is woken only when its settings change. Call stop when done.
 func (f *Forge) WaitForJob(ctx context.Context, runnerID int64, labels []string) (wake <-chan struct{}, stop func(), err error) {
+	return f.WaitForJobWithFeatures(ctx, runnerID, labels, nil)
+}
+
+// WaitForJobWithFeatures registers a runner with capability-filtered wakeups.
+func (f *Forge) WaitForJobWithFeatures(ctx context.Context, runnerID int64, labels, features []string) (wake <-chan struct{}, stop func(), err error) {
 	rn, err := f.claimer(ctx, runnerID, labels)
 	if err != nil {
 		return nil, nil, err
 	}
 	match := func(*store.QueuedJob) bool { return false }
 	if rn != nil {
-		match = f.mayTake(rn)
+		match = f.mayTakeWithFeatures(rn, features)
 	}
 	wake, stop = f.CI.Runners.Wait(runnerID, match)
 	return wake, stop, nil
@@ -296,12 +322,25 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 				continue
 			}
 		}
+		if j.ResourceGroup != "" {
+			if busy, err := f.Store.ResourceGroupBusy(ctx, r.ID, j.ResourceGroup, j.ID); err == nil && busy {
+				out[j.ID] = "Waiting for resource lock " + j.ResourceGroup + " to be released."
+				continue
+			}
+		}
+		if run != nil && run.Group != "" {
+			if busy, err := f.Store.ConcurrencyGroupBusy(ctx, run); err == nil && busy {
+				out[j.ID] = "Waiting for an earlier run in concurrency group " + run.Group + " to finish."
+				continue
+			}
+		}
 		if runners == nil {
 			var err error
 			if runners, err = f.Store.Runners(ctx); err != nil {
 				return out
 			}
 		}
+		needServices := slices.Contains(j.RequiredFeatures, "services")
 		// the runner that comes closest to taking the job decides the answer
 		best, note := -1, "there are no runners"
 		if len(runners) > 0 {
@@ -315,6 +354,9 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 		for _, rn := range runners {
 			switch {
 			case !hasLabels(rn, j.Labels):
+				continue
+			case needServices && slices.Contains(rn.Labels, "shell") && !slices.Contains(rn.Labels, "docker"):
+				closer(0, "this job uses services:, which requires a docker runner")
 				continue
 			case !f.serves(rn, r.FullName()):
 				closer(0, "the runners that fit don't serve this repository")

@@ -1,11 +1,14 @@
 {{define "content"}}
 <div class="bar">{{if .Branches}}<form method="post" class="bar runform"><label>Run on <select name="ref">{{range .Branches}}<option{{if eq . $.Repo.DefaultBranch}} selected{{end}}>{{.}}</option>{{end}}</select></label>
-<input name="pipeline" placeholder="Pipeline (all manual ones)" aria-label="Pipeline name"><button class="btn">Run pipeline</button></form>{{end}}<span class="grow"></span><a class="btn" href="{{path .Repo.Path}}/deployments">Deployments</a><a class="btn" href="{{path .Repo.Path}}/runs/lint">Check pipeline files</a></div>
+<input name="pipeline" placeholder="Pipeline (all manual ones)" aria-label="Pipeline name">
+<details class="edit"><summary class="btn">Inputs / Vars</summary><div class="form card pad"><label>Inputs (one <code>name=value</code> per line)<textarea name="inputs" rows="3" placeholder="target=staging"></textarea></label><label>Variables (one <code>NAME=value</code> per line)<textarea name="env" rows="3" placeholder="LOG_LEVEL=debug"></textarea></label></div></details>
+<button class="btn">Run pipeline</button></form>{{end}}<span class="grow"></span><a class="btn" href="{{path .Repo.Path}}/deployments">Deployments</a><a class="btn" href="{{path .Repo.Path}}/runs/lint">Check &amp; plan pipelines</a></div>
+{{if .Schedules}}<section class="card pad"><b>Scheduled pipelines:</b> {{range $i, $s := .Schedules}}{{if $i}} · {{end}}<code>{{$s.File}}</code> (<code>{{$s.Cron}}</code>{{with $s.Timezone}} {{.}}{{end}}{{with $s.NextAt}}, next <time datetime="{{iso .}}">{{date .}}</time>{{end}}){{end}}</section>{{end}}
 <div data-live="{{if .Live}}1{{end}}">
 {{if .Runs}}<ul class="list">{{range .Runs}}
 <li><a class="row" href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}"><span class="stc">{{template "status" .Status}}</span>
 <span class="grow"><span class="ti">{{.Pipeline}} <span class="no">#{{.Number}}</span></span>
-<span class="meta">{{.Trigger}} · {{if .PRNumber}}pull request #{{.PRNumber}}{{else}}<code>{{ref .Ref}}</code>{{end}} · <code>{{sha .SHA}}</code>{{with .Actor}} · {{.}}{{end}}</span></span>
+<span class="meta">{{.Trigger}} · {{if .PRNumber}}pull request #{{.PRNumber}}{{else}}<code>{{ref .Ref}}</code>{{end}} · <code>{{sha .SHA}}</code>{{with .Actor}} · {{.}}{{end}}{{with .CancelReason}} · {{.}}{{end}}</span></span>
 <span class="when">{{template "time" .CreatedAt}}{{with took .StartedAt .FinishedAt}}<br>{{.}}{{end}}</span></a></li>{{end}}</ul>
 {{else}}<div class="hero"><h2>No pipeline has run yet</h2><p>Add a <code>.frg.yml</code> to the repository to build it on every push.</p></div>{{end}}
 </div>

@@ -30,16 +30,18 @@ const (
 	LegacyRootFile    = ".forge.yml"
 	LegacyPipelineDir = ".forge/pipelines"
 
-	MaxPipelineJobs  = 256 // total expanded jobs per pipeline
-	MaxMatrixCells   = 128 // maximum matrix combinations per job
-	MaxPipelineFiles = 32  // maximum pipeline files loaded per commit
-	MaxJobSteps      = 100 // maximum steps per job
-	MaxJobPackages   = 32  // maximum package publish entries per job
-	MaxJobServices   = 8   // maximum service containers per job
-	MaxJobDownloads  = 32  // maximum download entries per job
-	MaxDownloadNames = 100 // maximum artifact names per download entry
-	MaxJobTimeout    = 24 * time.Hour
-	MaxJobDelay      = 7 * 24 * time.Hour // 168h
+	MaxPipelineJobs    = 256 // total expanded jobs per pipeline
+	MaxMatrixCells     = 128 // maximum matrix combinations per job
+	MaxPipelineFiles   = 32  // maximum pipeline files loaded per commit
+	MaxJobSteps        = 100 // maximum steps per job
+	MaxJobPackages     = 32  // maximum package publish entries per job
+	MaxJobServices     = 8   // maximum service containers per job
+	MaxJobDownloads    = 32  // maximum download entries per job
+	MaxDownloadNames   = 100 // maximum artifact names per download entry
+	MaxJobTimeout      = 24 * time.Hour
+	MaxPipelineTimeout = 24 * time.Hour
+	MaxJobDelay        = 7 * 24 * time.Hour // 168h
+	MaxRetryDelay      = time.Hour
 
 	MaxTriggerDepth      = 3        // depth 0 -> 1 -> 2 -> 3; depth > 3 rejected
 	MaxTriggerInputs     = 64       // maximum input entries per trigger job
@@ -67,13 +69,19 @@ type Concurrency struct {
 }
 
 type Pipeline struct {
-	Include     []Include         `yaml:"include"`
-	Inputs      map[string]string `yaml:"inputs"`
-	Concurrency *Concurrency      `yaml:"concurrency"`
-	Name        string            `yaml:"name"`
-	On          *Triggers         `yaml:"on"`
-	Env         map[string]string `yaml:"env"`
-	Jobs        map[string]*Job   `yaml:"jobs"`
+	Version     int                  `yaml:"version"`
+	Include     []Include            `yaml:"include"`
+	Inputs      map[string]InputSpec `yaml:"inputs"`
+	Stages      []string             `yaml:"stages"`
+	Defaults    *JobDefaults         `yaml:"defaults"`
+	Templates   map[string]*Job      `yaml:"templates"`
+	Concurrency *Concurrency         `yaml:"concurrency"`
+	Timeout     string               `yaml:"timeout"`
+	Name        string               `yaml:"name"`
+	On          *Triggers            `yaml:"on"`
+	Env         map[string]string    `yaml:"env"`
+	Variables   map[string]string    `yaml:"variables"`
+	Jobs        map[string]*Job      `yaml:"jobs"`
 
 	// Warnings is retained for compatibility; strict validation now rejects
 	// invalid pipeline constructs as errors instead of warnings.
@@ -81,6 +89,18 @@ type Pipeline struct {
 
 	order   []string   // job keys in file order
 	envNode *yaml.Node // top-level env AST node for post-include matrix validation
+}
+
+// TimeoutDuration returns the configured pipeline-level timeout (0 if unset).
+func (p *Pipeline) TimeoutDuration() time.Duration {
+	if p == nil || p.Timeout == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(p.Timeout)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
 
 type Triggers struct {
@@ -165,21 +185,28 @@ type RefFilter struct {
 }
 
 type Job struct {
-	Include      []map[string]string `yaml:"include"`
-	Exclude      []map[string]string `yaml:"exclude"`
-	FailFast     bool                `yaml:"fail-fast"`
-	AllowFailure bool                `yaml:"allow_failure"`
-	Name         string              `yaml:"name"`
-	Image        string              `yaml:"image"`
-	Needs        StringList          `yaml:"needs"`
-	RunsOn       StringList          `yaml:"runs-on"`
-	Env          map[string]string   `yaml:"env"`
-	Secrets      []string            `yaml:"secrets"`
-	Matrix       map[string][]string `yaml:"matrix"`
-	Steps        []Step              `yaml:"steps"`
-	Artifacts    []string            `yaml:"artifacts"`
-	Download     []Download          `yaml:"download"`
-	Reports      *Reports            `yaml:"reports"`
+	Extends       StringList          `yaml:"extends"`
+	Stage         string              `yaml:"stage"`
+	Include       []map[string]string `yaml:"include"`
+	Exclude       []map[string]string `yaml:"exclude"`
+	Parallel      int                 `yaml:"parallel"`
+	FailFast      bool                `yaml:"fail-fast"`
+	AllowFailure  bool                `yaml:"allow_failure"`
+	Interruptible *bool               `yaml:"interruptible"`
+	ResourceGroup string              `yaml:"resource_group"`
+	Name          string              `yaml:"name"`
+	Image         string              `yaml:"image"`
+	Needs         StringList          `yaml:"needs"`
+	RunsOn        StringList          `yaml:"runs-on"`
+	Env           map[string]string   `yaml:"env"`
+	Variables     map[string]string   `yaml:"variables"`
+	Secrets       []string            `yaml:"secrets"`
+	Matrix        map[string][]string `yaml:"matrix"`
+	Paths         StringList          `yaml:"paths"`
+	Steps         []Step              `yaml:"steps"`
+	Artifacts     []string            `yaml:"artifacts"`
+	Download      []Download          `yaml:"download"`
+	Reports       *Reports            `yaml:"reports"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
@@ -192,8 +219,10 @@ type Job struct {
 	Retry       *Retry              `yaml:"retry"`
 	Environment *EnvironmentRef     `yaml:"environment"`
 	Deployment  bool                `yaml:"deployment"`
-	If          string              `yaml:"if"` // "always" runs even if needs failed
+	If          string              `yaml:"if"` // boolean condition expression
 	Trigger     *JobTrigger         `yaml:"trigger"`
+
+	needsSet bool // true when `needs:` was explicitly written (even as `needs: []`)
 }
 
 // JobTrigger configures a job that launches a child pipeline (local file in
@@ -426,17 +455,20 @@ const MaxRetries = 3
 
 // Retry reasons accepted by Retry.When.
 const (
-	RetryFailure    = "failure"     // a step failed or timed out
+	RetryFailure    = "failure"     // a step failed
 	RetryError      = "error"       // runner/infrastructure error
 	RetryRunnerLost = "runner_lost" // runner stopped responding
+	RetryTimeout    = "timeout"     // job or step timed out
 )
 
 // Retry configures automatic retries for a job: `retry: 2`, or
-// `retry: {max: 2, when: runner_lost}`. Without it, a non-deployment job is
-// requeued once if its runner stops responding.
+// `retry: {max: 2, when: runner_lost, delay: 10s, backoff: exponential}`.
+// Without it, a non-deployment job is requeued once if its runner stops responding.
 type Retry struct {
-	Max  int        `yaml:"max" json:"max"`
-	When StringList `yaml:"when" json:"when,omitempty"` // default: failure, error, runner_lost
+	Max     int        `yaml:"max" json:"max"`
+	When    StringList `yaml:"when" json:"when,omitempty"`       // default: failure, error, runner_lost, timeout
+	Delay   string     `yaml:"delay" json:"delay,omitempty"`     // optional delay before retry (e.g. 10s)
+	Backoff string     `yaml:"backoff" json:"backoff,omitempty"` // fixed (default) | exponential
 }
 
 func (r *Retry) UnmarshalYAML(n *yaml.Node) error {
@@ -453,15 +485,44 @@ func (r *Retry) check() error {
 	}
 	for _, w := range r.When {
 		switch w {
-		case RetryFailure, RetryError, RetryRunnerLost:
+		case RetryFailure, RetryError, RetryRunnerLost, RetryTimeout:
 		default:
-			return fmt.Errorf("retry when %q: want %s, %s or %s", clip(w), RetryFailure, RetryError, RetryRunnerLost)
+			return fmt.Errorf("retry when %q: want %s, %s, %s or %s", clip(w), RetryFailure, RetryError, RetryRunnerLost, RetryTimeout)
 		}
 	}
-	if r.Max == 0 && len(r.When) > 0 {
-		return fmt.Errorf("retry when requires max > 0")
+	if r.Max == 0 && (len(r.When) > 0 || r.Delay != "" || r.Backoff != "") {
+		return fmt.Errorf("retry when/delay/backoff requires max > 0")
+	}
+	if r.Delay != "" {
+		d, err := time.ParseDuration(r.Delay)
+		if err != nil || d < time.Second || d > MaxRetryDelay {
+			return fmt.Errorf("retry delay must be between 1s and %s", MaxRetryDelay)
+		}
+	}
+	if r.Backoff != "" && r.Backoff != "fixed" && r.Backoff != "exponential" {
+		return fmt.Errorf("retry backoff %q: want fixed or exponential", clip(r.Backoff))
+	}
+	if r.Backoff != "" && r.Delay == "" {
+		return fmt.Errorf("retry backoff requires delay")
 	}
 	return nil
+}
+
+// NextDelay returns the wait duration before retry attempt autoCount (0-based),
+// capped at MaxRetryDelay. Returns 0 when no retry delay is configured.
+func (r *Retry) NextDelay(autoCount int) time.Duration {
+	if r == nil || r.Delay == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(r.Delay)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	if r.Backoff == "exponential" && autoCount > 0 {
+		shift := min(autoCount, 10)
+		d <<= shift
+	}
+	return min(d, MaxRetryDelay)
 }
 
 // Deploys reports whether the job may have external side effects (targets an
@@ -475,6 +536,12 @@ func (s *JobSpec) Deploys() bool {
 // get another attempt after autoCount previous automatic attempts. stale is
 // true when its runner stopped responding.
 func (s *JobSpec) AutoRetry(status string, stale bool, autoCount int) bool {
+	return s.AutoRetryReason(status, "", stale, autoCount)
+}
+
+// AutoRetryReason extends AutoRetry with a structured failure reason (such as
+// "timeout") so retry.when can match timeout failures specifically.
+func (s *JobSpec) AutoRetryReason(status, failureReason string, stale bool, autoCount int) bool {
 	if s.Deploys() || s.When == "manual" {
 		return false
 	}
@@ -482,16 +549,33 @@ func (s *JobSpec) AutoRetry(status string, stale bool, autoCount int) bool {
 	if s.Retry != nil {
 		r = *s.Retry
 	}
-	reason := RetryFailure
-	switch {
-	case stale:
-		reason = RetryRunnerLost
-	case status == store.StatusError:
-		reason = RetryError
-	case status != store.StatusFailure:
+	if autoCount >= r.Max {
 		return false
 	}
-	return autoCount < r.Max && (len(r.When) == 0 || slices.Contains(r.When, reason))
+	var reasons []string
+	switch {
+	case stale:
+		reasons = []string{RetryRunnerLost}
+	case status == store.StatusError:
+		reasons = []string{RetryError}
+	case status == store.StatusFailure:
+		if failureReason == "timeout" {
+			reasons = []string{RetryTimeout, RetryFailure}
+		} else {
+			reasons = []string{RetryFailure}
+		}
+	default:
+		return false
+	}
+	if len(r.When) == 0 {
+		return true
+	}
+	for _, want := range reasons {
+		if slices.Contains(r.When, want) {
+			return true
+		}
+	}
+	return false
 }
 
 // PackagePublish declares files produced by a job to upload to frg's package
@@ -697,6 +781,13 @@ type JobSpec struct {
 	Condition        string            `json:"condition,omitempty"`
 	FailFast         bool              `json:"fail_fast,omitempty"`
 	AllowFailure     bool              `json:"allow_failure,omitempty"`
+	Interruptible    bool              `json:"interruptible,omitempty"`
+	ResourceGroup    string            `json:"resource_group,omitempty"`
+	Stage            string            `json:"stage,omitempty"`
+	Paths            []string          `json:"paths,omitempty"`
+	SkipByPaths      bool              `json:"skip_by_paths,omitempty"`
+	ParallelIndex    int               `json:"parallel_index,omitempty"`
+	ParallelTotal    int               `json:"parallel_total,omitempty"`
 	Pipeline         string            `json:"pipeline"`
 	Key              string            `json:"key"`
 	Name             string            `json:"name"`
@@ -733,7 +824,7 @@ func Parse(data []byte) (*Pipeline, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(p.Include) > 0 || len(p.Inputs) > 0 {
+	if len(p.Include) > 0 {
 		return nil, fmt.Errorf("includes require a repository and commit")
 	}
 	if err := p.validate(); err != nil {
@@ -750,17 +841,28 @@ func decodePipeline(data []byte) (*Pipeline, error) {
 	if err := root.Decode(&p); err != nil {
 		return nil, err
 	}
-	// Recover declaration order of jobs for stable display.
+	// Recover declaration order of jobs and track whether `needs:` was
+	// explicitly specified (even as `needs: []` to bypass stage barriers).
 	if len(root.Content) > 0 {
 		m := root.Content[0]
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			if m.Content[i].Value == "jobs" {
-				jm := m.Content[i+1]
-				for k := 0; k+1 < len(jm.Content); k += 2 {
-					// not so for aliases: JobOrder then sorts
-					if key := jm.Content[k].Value; p.Jobs[key] != nil {
-						p.order = append(p.order, key)
+		if jm := child(m, "jobs"); jm != nil {
+			jm = target(jm)
+			for k := 0; k+1 < len(jm.Content); k += 2 {
+				key := target(jm.Content[k]).Value
+				if j := p.Jobs[key]; j != nil {
+					p.order = append(p.order, key)
+					if child(jm.Content[k+1], "needs") != nil {
+						j.needsSet = true
 					}
+				}
+			}
+		}
+		if tm := child(m, "templates"); tm != nil {
+			tm = target(tm)
+			for k := 0; k+1 < len(tm.Content); k += 2 {
+				key := target(tm.Content[k]).Value
+				if j := p.Templates[key]; j != nil && child(tm.Content[k+1], "needs") != nil {
+					j.needsSet = true
 				}
 			}
 		}
@@ -780,6 +882,32 @@ func decodePipeline(data []byte) (*Pipeline, error) {
 }
 
 func (p *Pipeline) validate() error {
+	if p.Version != 0 && p.Version != 1 {
+		return fmt.Errorf("unsupported pipeline version %d (supported: 1)", p.Version)
+	}
+	if p.Timeout != "" {
+		d, err := time.ParseDuration(p.Timeout)
+		if err != nil || d < time.Second || d > MaxPipelineTimeout {
+			return fmt.Errorf("pipeline timeout must be between 1s and %s", MaxPipelineTimeout)
+		}
+	}
+	if len(p.Inputs) > MaxPipelineInputs {
+		return fmt.Errorf("pipeline declares too many inputs (%d, max %d)", len(p.Inputs), MaxPipelineInputs)
+	}
+	seenInputEnv := map[string]bool{}
+	for name, spec := range p.Inputs {
+		if err := spec.Validate(name); err != nil {
+			return err
+		}
+		ek := inputEnvKey(name)
+		if seenInputEnv[ek] {
+			return fmt.Errorf("duplicate input %q", clip(name))
+		}
+		seenInputEnv[ek] = true
+	}
+	if err := p.resolveTemplatesAndStages(); err != nil {
+		return err
+	}
 	if c := p.Concurrency; c != nil && (strings.TrimSpace(c.Group) == "" || len(c.Group) > 128 || strings.ContainsAny(c.Group, "\x00\n\r")) {
 		return fmt.Errorf("concurrency group must be 1 to 128 bytes on one line")
 	}
@@ -922,16 +1050,31 @@ func (p *Pipeline) validate() error {
 				}
 			}
 		}
-		if j.When != "" && j.When != "manual" {
-			return fmt.Errorf("job %q: when must be manual", k)
+		switch j.When {
+		case "", "manual", "delayed", "always", "on_failure", "on_success", "never":
+		default:
+			return fmt.Errorf("job %q: when must be manual, delayed, always, on_failure, on_success, or never", k)
+		}
+		if j.When == "delayed" && j.Delay == "" {
+			return fmt.Errorf("job %q: when: delayed requires delay", k)
 		}
 		if j.Delay != "" {
 			delay, err := time.ParseDuration(j.Delay)
 			if err != nil || delay < time.Second || delay > MaxJobDelay {
 				return fmt.Errorf("job %q: delay must be between 1s and %s", k, MaxJobDelay)
 			}
-			if j.When != "" {
-				return fmt.Errorf("job %q: choose either when: manual or delay", k)
+			if j.When != "" && j.When != "delayed" {
+				return fmt.Errorf("job %q: choose either when: %s or delay", k, j.When)
+			}
+		}
+		if j.ResourceGroup != "" {
+			if err := store.ValidName(j.ResourceGroup); err != nil {
+				return fmt.Errorf("job %q resource_group %q: %w", k, j.ResourceGroup, err)
+			}
+		}
+		for _, pat := range j.Paths {
+			if strings.TrimSpace(pat) == "" || strings.IndexByte(pat, 0) >= 0 {
+				return fmt.Errorf("job %q: invalid path pattern %q", k, clip(pat))
 			}
 		}
 		if j.Environment != nil {
@@ -988,7 +1131,7 @@ func (p *Pipeline) validate() error {
 		if err := p.checkDownloads(k, j); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
 		}
-		totalJobs += len(j.cells())
+		totalJobs += len(j.cells()) * max(1, j.Parallel)
 		if totalJobs > MaxPipelineJobs {
 			return fmt.Errorf("pipeline expands to more than %d jobs", MaxPipelineJobs)
 		}
@@ -1121,6 +1264,16 @@ func (f *RefFilter) match(ev Event) bool {
 	return true
 }
 
+// anyPathMatches reports whether any changed file matches any glob pattern.
+func anyPathMatches(patterns, files []string) bool {
+	for _, cf := range files {
+		if globAny(patterns, cf) {
+			return true
+		}
+	}
+	return false
+}
+
 // globAny matches name against patterns; "**" matches across slashes.
 func globAny(patterns []string, name string) bool {
 	for _, p := range patterns {
@@ -1230,100 +1383,149 @@ func interpolate(s string, matrix map[string]string) string {
 	})
 }
 
-// Expand resolves matrices into concrete job specs, in declaration order.
+// Expand resolves matrices and parallel shards into concrete job specs, in declaration order.
 func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 	var out []JobSpec
 	for _, key := range p.JobOrder() {
 		j := p.Jobs[key]
+		shards := max(1, j.Parallel)
 		for _, cell := range j.cells() {
-			name := j.Name
-			if name == "" {
-				name = key
-			}
-			name = interpolate(name, cell)
-			if len(cell) > 0 && !strings.Contains(j.Name, "${{") {
-				name += " (" + cellLabel(cell) + ")"
-			}
-			env := map[string]string{}
-			for k, v := range p.Env {
-				env[k] = interpolate(v, cell)
-			}
-			for k, v := range j.Env {
-				env[k] = interpolate(v, cell)
-			}
-			for k, v := range cell {
-				env["MATRIX_"+strings.ToUpper(strings.ReplaceAll(k, "-", "_"))] = v
-			}
-			steps := make([]Step, len(j.Steps))
-			for i, s := range j.Steps {
-				steps[i] = Step{If: s.If, Timeout: s.Timeout, Name: interpolate(s.Name, cell), Run: interpolate(s.Run, cell)}
-				if steps[i].Name == "" {
-					first, _, _ := strings.Cut(strings.TrimSpace(steps[i].Run), "\n")
-					steps[i].Name = first
+			for shard := 1; shard <= shards; shard++ {
+				name := j.Name
+				if name == "" {
+					name = key
 				}
-			}
-			labels := make([]string, len(j.RunsOn))
-			for i, l := range j.RunsOn {
-				labels[i] = interpolate(l, cell)
-			}
-			var pkgs []PackagePublish
-			if len(j.Packages) > 0 {
-				pkgs = make([]PackagePublish, len(j.Packages))
-				for i, pk := range j.Packages {
-					files := make(StringList, len(pk.Files))
-					for fi, f := range pk.Files {
-						files[fi] = interpolate(f, cell)
-					}
-					typ := interpolate(pk.Type, cell)
-					if norm, err := NormalizePackageType(typ); err == nil {
-						typ = norm
-					}
-					pkgs[i] = PackagePublish{
-						Type:       typ,
-						Files:      files,
-						Dist:       interpolate(pk.Dist, cell),
-						Component:  interpolate(pk.Component, cell),
-						Group:      interpolate(pk.Group, cell),
-						Branch:     interpolate(pk.Branch, cell),
-						Repository: interpolate(pk.Repository, cell),
-						Name:       interpolate(pk.Name, cell),
-						Version:    interpolate(pk.Version, cell),
-						Replace:    pk.Replace,
-					}
+				name = interpolate(name, cell)
+				if len(cell) > 0 && !strings.Contains(j.Name, "${{") {
+					name += " (" + cellLabel(cell) + ")"
 				}
-			}
-			var services []Service
-			for _, name := range slices.Sorted(maps.Keys(j.Services)) {
-				svc := j.Services[name]
-				env := make(map[string]string, len(svc.Env))
-				for k, v := range svc.Env {
+				if shards > 1 {
+					name += fmt.Sprintf(" [%d/%d]", shard, shards)
+				}
+				env := map[string]string{}
+				for k, v := range p.Env {
 					env[k] = interpolate(v, cell)
 				}
-				services = append(services, Service{Name: name, Image: interpolate(svc.Image, cell), Env: env,
-					Ready: interpolate(svc.Ready, cell), ReadyTimeout: svc.ReadyTimeout})
+				for k, v := range j.Env {
+					env[k] = interpolate(v, cell)
+				}
+				for k, v := range cell {
+					env["MATRIX_"+strings.ToUpper(strings.ReplaceAll(k, "-", "_"))] = v
+				}
+				if shards > 1 {
+					env["CI_NODE_INDEX"] = fmt.Sprintf("%d", shard)
+					env["CI_NODE_TOTAL"] = fmt.Sprintf("%d", shards)
+					env["FRG_NODE_INDEX"] = fmt.Sprintf("%d", shard)
+					env["FRG_NODE_TOTAL"] = fmt.Sprintf("%d", shards)
+				}
+				steps := make([]Step, len(j.Steps))
+				for i, s := range j.Steps {
+					steps[i] = Step{If: s.If, Timeout: s.Timeout, Name: interpolate(s.Name, cell), Run: interpolate(s.Run, cell)}
+					if steps[i].Name == "" {
+						first, _, _ := strings.Cut(strings.TrimSpace(steps[i].Run), "\n")
+						steps[i].Name = first
+					}
+				}
+				labels := make([]string, len(j.RunsOn))
+				for i, l := range j.RunsOn {
+					labels[i] = interpolate(l, cell)
+				}
+				var pkgs []PackagePublish
+				if len(j.Packages) > 0 {
+					pkgs = make([]PackagePublish, len(j.Packages))
+					for i, pk := range j.Packages {
+						files := make(StringList, len(pk.Files))
+						for fi, f := range pk.Files {
+							files[fi] = interpolate(f, cell)
+						}
+						typ := interpolate(pk.Type, cell)
+						if norm, err := NormalizePackageType(typ); err == nil {
+							typ = norm
+						}
+						pkgs[i] = PackagePublish{
+							Type:       typ,
+							Files:      files,
+							Dist:       interpolate(pk.Dist, cell),
+							Component:  interpolate(pk.Component, cell),
+							Group:      interpolate(pk.Group, cell),
+							Branch:     interpolate(pk.Branch, cell),
+							Repository: interpolate(pk.Repository, cell),
+							Name:       interpolate(pk.Name, cell),
+							Version:    interpolate(pk.Version, cell),
+							Replace:    pk.Replace,
+						}
+					}
+				}
+				var services []Service
+				for _, name := range slices.Sorted(maps.Keys(j.Services)) {
+					svc := j.Services[name]
+					senv := make(map[string]string, len(svc.Env))
+					for k, v := range svc.Env {
+						senv[k] = interpolate(v, cell)
+					}
+					services = append(services, Service{Name: name, Image: interpolate(svc.Image, cell), Env: senv,
+						Ready: interpolate(svc.Ready, cell), ReadyTimeout: svc.ReadyTimeout})
+				}
+				var downloads []Download
+				for _, d := range j.Download {
+					downloads = append(downloads, d.expand(cell))
+				}
+				delay, _ := time.ParseDuration(j.Delay)
+				timeout := time.Hour
+				if j.Trigger != nil {
+					timeout = 0
+				} else if j.Timeout != "" {
+					timeout, _ = time.ParseDuration(j.Timeout)
+				}
+				envName, envURL := "", ""
+				if j.Environment != nil {
+					envName = interpolate(j.Environment.Name, cell)
+					envURL = interpolate(j.Environment.URL, cell)
+				}
+				cond := j.If
+				when := j.When
+				switch when {
+				case "always":
+					when = ""
+					if cond == "" {
+						cond = "always"
+					} else {
+						cond = "always && (" + cond + ")"
+					}
+				case "on_failure":
+					when = ""
+					if cond == "" {
+						cond = "failure"
+					} else {
+						cond = "failure && (" + cond + ")"
+					}
+				case "on_success":
+					when = ""
+					if cond == "" {
+						cond = "success"
+					} else {
+						cond = "success && (" + cond + ")"
+					}
+				case "delayed":
+					when = "" // delay duration controls delayed scheduling
+				}
+				interruptible := !(j.Deployment || envName != "")
+				if j.Interruptible != nil {
+					interruptible = *j.Interruptible
+				}
+				pIdx, pTot := 0, 0
+				if shards > 1 {
+					pIdx, pTot = shard, shards
+				}
+				out = append(out, JobSpec{
+					Pipeline: pipelineName, Key: key, Name: name, Stage: j.Stage, Image: interpolate(j.Image, cell),
+					Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
+					Labels: labels, Needs: j.Needs, Matrix: cell, Paths: j.Paths, ParallelIndex: pIdx, ParallelTotal: pTot,
+					Condition: cond, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Interruptible: interruptible, ResourceGroup: j.ResourceGroup,
+					Always: cond == "always" || j.When == "always",
+					When:   when, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment, Trigger: j.Trigger.expand(cell),
+				})
 			}
-			var downloads []Download
-			for _, d := range j.Download {
-				downloads = append(downloads, d.expand(cell))
-			}
-			delay, _ := time.ParseDuration(j.Delay)
-			timeout := time.Hour
-			if j.Trigger != nil {
-				timeout = 0
-			} else if j.Timeout != "" {
-				timeout, _ = time.ParseDuration(j.Timeout)
-			}
-			envName, envURL := "", ""
-			if j.Environment != nil {
-				envName = interpolate(j.Environment.Name, cell)
-				envURL = interpolate(j.Environment.URL, cell)
-			}
-			out = append(out, JobSpec{
-				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
-				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
-				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
-				When: j.When, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment, Trigger: j.Trigger.expand(cell),
-			})
 		}
 	}
 	return out
@@ -1398,6 +1600,21 @@ func (s *JobSpec) RunnerNeeds() string {
 		names[i] = svc.Name
 	}
 	return "services " + strings.Join(names, ", ") + " need a runner with the docker executor (docker or podman)"
+}
+
+// RequiredFeatures lists the runner capabilities required to execute this job.
+func (s *JobSpec) RequiredFeatures() []string {
+	var out []string
+	if len(s.Services) > 0 {
+		out = append(out, FeatureServices)
+	}
+	if len(s.Downloads) > 0 {
+		out = append(out, RunnerFeatureDownload)
+	}
+	if s.Cache != nil {
+		out = append(out, FeatureCache)
+	}
+	return out
 }
 
 // Missing lists the features that the job needs and a runner with have lacks.
