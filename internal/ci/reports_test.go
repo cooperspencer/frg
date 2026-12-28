@@ -117,13 +117,9 @@ func TestParseReportsValidation(t *testing.T) {
 		t.Errorf("too many patterns: err = %v", err)
 	}
 
-	// Unknown matrix reference inside reports warns during lint
-	p, err := Parse([]byte("jobs:\n  t:\n    image: alpine\n    steps: [true]\n    reports:\n      junit: '${{ matrix.nope }}.xml'\n"))
-	if err != nil {
-		t.Fatalf("Parse failed: %v", err)
-	}
-	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "no matrix value") {
-		t.Errorf("expected matrix warning, got %v", p.Warnings)
+	// Unknown matrix reference inside reports is rejected during strict validation
+	if _, err := Parse([]byte("jobs:\n  t:\n    image: alpine\n    steps: [true]\n    reports:\n      junit: '${{ matrix.nope }}.xml'\n")); err == nil || !strings.Contains(err.Error(), `line 6: job "t": there is no matrix value "nope"`) {
+		t.Errorf("expected matrix error with line number, got %v", err)
 	}
 }
 

@@ -162,7 +162,7 @@ func TestCacheValidation(t *testing.T) {
 	}
 }
 
-func TestCacheLintWarnings(t *testing.T) {
+func TestCacheStrictValidation(t *testing.T) {
 	yml := `jobs:
   a:
     image: alpine:3
@@ -173,14 +173,14 @@ func TestCacheLintWarnings(t *testing.T) {
       bogus: true
     steps: [true]
 `
-	p, err := Parse([]byte(yml))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
+	_, err := Parse([]byte(yml))
+	if err == nil {
+		t.Fatal("expected Parse error for invalid cache key and matrix ref")
 	}
-	got := strings.Join(p.Warnings, "\n")
-	for _, want := range []string{`unknown key "bogus" in jobs.a.cache`, `there is no matrix value "missing"`} {
+	got := err.Error()
+	for _, want := range []string{`line 8: unknown key "bogus" in jobs.a.cache`, `line 6: job "a": there is no matrix value "missing"`} {
 		if !strings.Contains(got, want) {
-			t.Errorf("warnings %q missing %q", got, want)
+			t.Errorf("error %q missing %q", got, want)
 		}
 	}
 }

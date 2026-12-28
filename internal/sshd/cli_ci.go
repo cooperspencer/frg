@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -76,7 +77,11 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	}
 	fmt.Fprintf(c.Out, "%s #%d: %s (%s %s @ %s)\n", run.Pipeline, run.Number, run.Status, run.Trigger, run.Ref, short(run.SHA, 8))
 	if run.Error != "" {
-		fmt.Fprintf(c.Out, "error: %s\n", run.Error)
+		if run.File != "" {
+			fmt.Fprintf(c.Out, "error (%s): %s\n", run.File, run.Error)
+		} else {
+			fmt.Fprintf(c.Out, "error: %s\n", run.Error)
+		}
 	}
 	c.printWarnings(run.Warnings)
 	jobs, err := c.F.Store.JobHistory(c.Ctx, run.ID)
@@ -417,7 +422,8 @@ func (x *ciLintCmd) Run(c *CLI) error {
 		return err
 	}
 	pipes, errs := c.F.CI.LoadPipelines(c.Ctx, g, sha)
-	for f, p := range pipes {
+	for _, f := range slices.Sorted(maps.Keys(pipes)) {
+		p := pipes[f]
 		jobs := p.Expand("")
 		fmt.Fprintf(c.Out, "ok    %s (%d job(s) after matrix expansion)\n", f, len(jobs))
 		for _, j := range jobs {
@@ -430,8 +436,8 @@ func (x *ciLintCmd) Run(c *CLI) error {
 		}
 		c.printWarnings(p.Warnings)
 	}
-	for f, e := range errs {
-		fmt.Fprintf(c.Out, "error %s: %v\n", f, e)
+	for _, f := range slices.Sorted(maps.Keys(errs)) {
+		fmt.Fprintf(c.Out, "error %s: %v\n", f, errs[f])
 	}
 	if len(pipes)+len(errs) == 0 {
 		fmt.Fprintln(c.Out, "no pipeline files found (.frg.yml or .frg/pipelines/*.yml)")

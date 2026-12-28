@@ -104,11 +104,6 @@ func (l *pipelineLoader) load(ctx context.Context, g *gitx.Repo, sha string, inc
 			p.Jobs[key] = fragment.Jobs[key]
 			p.order = append(p.order, key)
 		}
-		for _, w := range fragment.Warnings {
-			if len(p.Warnings) < maxWarnings {
-				p.Warnings = append(p.Warnings, clip(sub.File)+": "+w)
-			}
-		}
 	}
 	if len(l.stack) == 1 {
 		if err := p.validate(); err != nil {

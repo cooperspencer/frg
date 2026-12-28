@@ -36,6 +36,7 @@ func TestPipelineIncludes(t *testing.T) {
 		{"cycle.yml", "cycle"},
 		{"local.yml, local.yml", "duplicate"},
 		{"../other.yml", "invalid pipeline path"},
+		{"bad.yml", `include bad.yml: line 4: unknown key "tiemout" in jobs.bad`},
 		{strings.Replace(include, "version: 3", "version: true", 1), "must be"},
 		{strings.Replace(include, sha, "main", 1), "full commit"},
 		{strings.Replace(include, "owner/shared", "owner/app", 1), "not found"},
@@ -45,6 +46,7 @@ func TestPipelineIncludes(t *testing.T) {
 			".frg.yml":  []byte("include: [" + tc.inc + "]"),
 			"local.yml": []byte("jobs: {next: {image: x, needs: test, steps: [x]}}"),
 			"cycle.yml": []byte("include: [cycle.yml]"),
+			"bad.yml":   []byte("jobs:\n  bad:\n    image: x\n    tiemout: 5m\n    steps: [x]\n"),
 		}, "pipeline", sig, ref)
 		if err != nil {
 			t.Fatal(err)
