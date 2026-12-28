@@ -11,10 +11,29 @@ import (
 // ErrMetricsOff is returned when metrics.enabled is false.
 var ErrMetricsOff = errors.New("metrics are turned off (metrics.enabled)")
 
+// ErrPprofOff is returned when pprof.enabled is false.
+var ErrPprofOff = errors.New("profiling is turned off (pprof.enabled)")
+
 // IsMetricsToken reports whether token is the configured metrics token.
 func (f *Forge) IsMetricsToken(token string) bool {
 	want := f.Cfg.Metrics.Token
 	return want != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1
+}
+
+// AuthorizePprof enforces access control for /debug/pprof/* endpoints.
+// Profiling must be explicitly enabled (pprof.enabled) and callers must present
+// either metrics.token or a site-admin access token with the site-admin scope.
+func (f *Forge) AuthorizePprof(token string, actor *store.User) error {
+	if !f.Cfg.Pprof.Enabled {
+		return ErrPprofOff
+	}
+	if f.IsMetricsToken(token) {
+		return nil
+	}
+	if err := requireAdmin(actor); err != nil {
+		return err
+	}
+	return actor.Grant.Require(store.ScopeSite, store.AccessAdmin)
 }
 
 // Metrics returns installation-wide totals for monitoring. They may be read

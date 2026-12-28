@@ -995,4 +995,14 @@ ALTER TABLE jobs ADD COLUMN trigger_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN child_run_id INTEGER REFERENCES pipeline_runs(id) ON DELETE SET NULL;
 CREATE INDEX jobs_child_run ON jobs(child_run_id);
 `,
+
+	// 43: performance indexes for hot email lookups, open issue/PR counts,
+	// collaborator visibility checks, pending webhook deliveries, and OCI uploads.
+	`
+CREATE INDEX users_email ON users(lower(trim(email))) WHERE is_org=0 AND email<>'';
+CREATE INDEX issues_repo_open ON issues(repo_id, is_pr) WHERE state='open';
+CREATE INDEX collaborators_user ON collaborators(user_id);
+CREATE INDEX webhook_deliveries_hook_pending ON webhook_deliveries(hook_id) WHERE status='pending';
+CREATE INDEX oci_uploads_pkg ON oci_uploads(package_id);
+`,
 }

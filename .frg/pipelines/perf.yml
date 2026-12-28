@@ -1,0 +1,55 @@
+name: Performance Regression Suite
+
+on:
+  manual: true
+  schedule:
+    - cron: "0 3 * * 0"
+
+env:
+  FRG_PERF_MODE: allocs
+  FRG_PERF_MAX_TIME_PCT: "25"
+  FRG_PERF_MAX_BYTES_PCT: "10"
+  FRG_PERF_MAX_ALLOCS_PCT: "10"
+  COUNT: "3"
+  BENCHTIME: "500ms"
+
+jobs:
+  bench-amd64:
+    name: Benchmarks & leak check (linux/amd64)
+    image: golang:1.25
+    runs-on: [linux, amd64]
+    timeout: 30m
+    steps:
+      - name: Run benchmarks and compare against baseline
+        run: |
+          set -eu
+          OUT=bench-amd64.txt REPORT=perf-report-amd64.md \
+            BASELINE=docs/perf-baselines/linux-amd64.json \
+            RUN_LEAK_TEST=1 \
+            scripts/perf-bench.sh
+    artifacts:
+      - bench-amd64.txt
+      - perf-report-amd64.md
+
+  bench-arm64:
+    name: Benchmarks & leak check (linux/arm64)
+    image: golang:1.25
+    runs-on: [linux, arm64]
+    when: manual
+    timeout: 45m
+    steps:
+      - name: Run benchmarks and compare against baseline
+        run: |
+          set -eu
+          base=""
+          if [ -f docs/perf-baselines/linux-arm64.json ]; then
+            base="docs/perf-baselines/linux-arm64.json"
+          fi
+          OUT=bench-arm64.txt REPORT=perf-report-arm64.md \
+            BASELINE="$base" \
+            FRG_PERF_MODE="${FRG_PERF_MODE:-advisory}" \
+            RUN_LEAK_TEST=1 \
+            scripts/perf-bench.sh
+    artifacts:
+      - bench-arm64.txt
+      - perf-report-arm64.md

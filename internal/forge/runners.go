@@ -155,31 +155,53 @@ func (f *Forge) ClaimJob(ctx context.Context, runnerID int64, labels []string) (
 	if rn.Protected {
 		limit = 0 // the first ones may turn out not to be on a protected branch any more
 	}
-	jobs, err := f.Store.QueuedJobs(ctx, limit, f.mayTake(rn))
-	if err != nil {
-		return nil, err
+	baseMatch := f.mayTake(rn)
+	match := func(q *store.QueuedJob) bool {
+		if _, busy := f.claiming.Load(q.ID); busy {
+			return false
+		}
+		return baseMatch(q)
 	}
 	refused := map[int64]bool{}
-	for _, q := range jobs {
-		if rn.Protected {
-			no, seen := refused[q.RunID]
-			if !seen {
-				why, err := f.runNotProtected(ctx, q.RunID)
-				if err != nil {
-					return nil, err
+	for range 8 {
+		jobs, err := f.Store.QueuedJobs(ctx, limit, match)
+		if err != nil {
+			return nil, err
+		}
+		if len(jobs) == 0 {
+			return nil, store.ErrNotFound
+		}
+		contended := false
+		for _, q := range jobs {
+			if rn.Protected {
+				no, seen := refused[q.RunID]
+				if !seen {
+					why, err := f.runNotProtected(ctx, q.RunID)
+					if err != nil {
+						return nil, err
+					}
+					no = why != ""
+					refused[q.RunID] = no
 				}
-				no = why != ""
-				refused[q.RunID] = no
+				if no {
+					continue
+				}
 			}
-			if no {
+			if _, loaded := f.claiming.LoadOrStore(q.ID, struct{}{}); loaded {
+				contended = true
 				continue
 			}
+			j, err := f.CI.Assign(ctx, rn.ID, q.ID)
+			f.claiming.Delete(q.ID)
+			if errors.Is(err, store.ErrNotFound) {
+				contended = true
+				continue
+			}
+			return j, err
 		}
-		j, err := f.CI.Assign(ctx, rn.ID, q.ID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue // another runner was faster; the next poll finds more
+		if !contended || rn.Protected {
+			break
 		}
-		return j, err
 	}
 	return nil, store.ErrNotFound
 }

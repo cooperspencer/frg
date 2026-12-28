@@ -1,0 +1,296 @@
+{
+  "schema": 1,
+  "captured_at": "2026-12-28T20:50:04Z",
+  "goos": "linux",
+  "goarch": "amd64",
+  "cpu": "Intel(R) N150",
+  "go_version": "go1.27.5",
+  "git_commit": "00e4d1e",
+  "count": 3,
+  "benchtime": "500ms",
+  "benchmarks": {
+    "BenchmarkArtifactUploadDownload/download_4MiB": {
+      "samples": 3,
+      "ns_per_op": 2740258,
+      "bytes_per_op": 54587,
+      "allocs_per_op": 437,
+      "spread_pct": 1.23
+    },
+    "BenchmarkArtifactUploadDownload/upload_4MiB": {
+      "samples": 3,
+      "ns_per_op": 4660101,
+      "bytes_per_op": 122586,
+      "allocs_per_op": 1350,
+      "spread_pct": 5.39
+    },
+    "BenchmarkClaimNoMatch/queued=100": {
+      "samples": 3,
+      "ns_per_op": 391500,
+      "bytes_per_op": 19120,
+      "allocs_per_op": 859,
+      "spread_pct": 1.56
+    },
+    "BenchmarkClaimNoMatch/queued=1000": {
+      "samples": 3,
+      "ns_per_op": 2334505,
+      "bytes_per_op": 175041,
+      "allocs_per_op": 9549,
+      "spread_pct": 1.1
+    },
+    "BenchmarkClaimNoMatch/queued=5000": {
+      "samples": 3,
+      "ns_per_op": 11115043,
+      "bytes_per_op": 879046,
+      "allocs_per_op": 49549,
+      "spread_pct": 1.97
+    },
+    "BenchmarkClaimRunners/runners=1": {
+      "samples": 3,
+      "ns_per_op": 2129513,
+      "bytes_per_op": 32694,
+      "allocs_per_op": 666,
+      "spread_pct": 0.78
+    },
+    "BenchmarkClaimRunners/runners=50": {
+      "samples": 3,
+      "ns_per_op": 2229346,
+      "bytes_per_op": 40655,
+      "allocs_per_op": 888,
+      "spread_pct": 5.03
+    },
+    "BenchmarkClaimRunners/runners=8": {
+      "samples": 3,
+      "ns_per_op": 1978118,
+      "bytes_per_op": 34062,
+      "allocs_per_op": 702,
+      "spread_pct": 0.45
+    },
+    "BenchmarkCodeSearch/repos=1": {
+      "samples": 3,
+      "ns_per_op": 3271282,
+      "bytes_per_op": 89388,
+      "allocs_per_op": 176,
+      "spread_pct": 4.15
+    },
+    "BenchmarkCodeSearch/repos=10": {
+      "samples": 3,
+      "ns_per_op": 8087945,
+      "bytes_per_op": 871582,
+      "allocs_per_op": 1368,
+      "spread_pct": 3.33
+    },
+    "BenchmarkConcurrentHTTPMemory/concurrency=1": {
+      "samples": 3,
+      "ns_per_op": 3700399,
+      "bytes_per_op": 149980,
+      "allocs_per_op": 2119,
+      "spread_pct": 0.49
+    },
+    "BenchmarkConcurrentHTTPMemory/concurrency=32": {
+      "samples": 3,
+      "ns_per_op": 854621,
+      "bytes_per_op": 139172,
+      "allocs_per_op": 2139,
+      "spread_pct": 1.02
+    },
+    "BenchmarkConcurrentHTTPMemory/concurrency=8": {
+      "samples": 3,
+      "ns_per_op": 869681,
+      "bytes_per_op": 133967,
+      "allocs_per_op": 2130,
+      "spread_pct": 10.51
+    },
+    "BenchmarkConcurrentRunnerHTTP/runners=16": {
+      "samples": 3,
+      "ns_per_op": 424940,
+      "bytes_per_op": 16329,
+      "allocs_per_op": 275,
+      "spread_pct": 14.35
+    },
+    "BenchmarkConcurrentRunnerHTTP/runners=32": {
+      "samples": 3,
+      "ns_per_op": 356627,
+      "bytes_per_op": 16413,
+      "allocs_per_op": 274,
+      "spread_pct": 1.15
+    },
+    "BenchmarkConcurrentRunnerHTTP/runners=4": {
+      "samples": 3,
+      "ns_per_op": 369277,
+      "bytes_per_op": 16041,
+      "allocs_per_op": 272,
+      "spread_pct": 1.93
+    },
+    "BenchmarkGitCloneFetchPush/clone_http": {
+      "samples": 3,
+      "ns_per_op": 40020065,
+      "bytes_per_op": 375176,
+      "allocs_per_op": 1018,
+      "spread_pct": 1.53
+    },
+    "BenchmarkGitCloneFetchPush/fetch_http": {
+      "samples": 3,
+      "ns_per_op": 29754797,
+      "bytes_per_op": 243625,
+      "allocs_per_op": 715,
+      "spread_pct": 0.96
+    },
+    "BenchmarkGitCloneFetchPush/push_http": {
+      "samples": 3,
+      "ns_per_op": 98736846,
+      "bytes_per_op": 510264,
+      "allocs_per_op": 2602,
+      "spread_pct": 2.34
+    },
+    "BenchmarkLogStreaming/readers=1": {
+      "samples": 3,
+      "ns_per_op": 4604174,
+      "bytes_per_op": 77251,
+      "allocs_per_op": 1525,
+      "spread_pct": 4.29
+    },
+    "BenchmarkLogStreaming/readers=8": {
+      "samples": 3,
+      "ns_per_op": 7648372,
+      "bytes_per_op": 239144,
+      "allocs_per_op": 5039,
+      "spread_pct": 1.2
+    },
+    "BenchmarkMixedReadWriteContention/readers=16_writers=4": {
+      "samples": 3,
+      "ns_per_op": 83755,
+      "bytes_per_op": 2235,
+      "allocs_per_op": 46,
+      "spread_pct": 3.08
+    },
+    "BenchmarkMixedReadWriteContention/readers=4_writers=1": {
+      "samples": 3,
+      "ns_per_op": 92926,
+      "bytes_per_op": 2097,
+      "allocs_per_op": 43,
+      "spread_pct": 8.31
+    },
+    "BenchmarkOrchestratorAdvance/callers=1": {
+      "samples": 3,
+      "ns_per_op": 456321,
+      "bytes_per_op": 13811,
+      "allocs_per_op": 256,
+      "spread_pct": 0.47
+    },
+    "BenchmarkOrchestratorAdvance/callers=64": {
+      "samples": 3,
+      "ns_per_op": 629086,
+      "bytes_per_op": 14411,
+      "allocs_per_op": 268,
+      "spread_pct": 1.5
+    },
+    "BenchmarkOrchestratorAdvance/callers=8": {
+      "samples": 3,
+      "ns_per_op": 621895,
+      "bytes_per_op": 14397,
+      "allocs_per_op": 268,
+      "spread_pct": 3.23
+    },
+    "BenchmarkPRStatus/files=10": {
+      "samples": 3,
+      "ns_per_op": 4170817,
+      "bytes_per_op": 52255,
+      "allocs_per_op": 397,
+      "spread_pct": 8.13
+    },
+    "BenchmarkPRStatus/files=1000": {
+      "samples": 3,
+      "ns_per_op": 4189395,
+      "bytes_per_op": 67319,
+      "allocs_per_op": 649,
+      "spread_pct": 6.02
+    },
+    "BenchmarkPRStatus/files=5000": {
+      "samples": 3,
+      "ns_per_op": 4370955,
+      "bytes_per_op": 142690,
+      "allocs_per_op": 1794,
+      "spread_pct": 7.92
+    },
+    "BenchmarkReads/300_repositories/callers=1": {
+      "samples": 3,
+      "ns_per_op": 1314605,
+      "bytes_per_op": 180289,
+      "allocs_per_op": 4581,
+      "spread_pct": 0.31
+    },
+    "BenchmarkReads/300_repositories/callers=32": {
+      "samples": 3,
+      "ns_per_op": 493073,
+      "bytes_per_op": 180445,
+      "allocs_per_op": 4584,
+      "spread_pct": 1.67
+    },
+    "BenchmarkReads/300_repositories/callers=8": {
+      "samples": 3,
+      "ns_per_op": 474917,
+      "bytes_per_op": 180436,
+      "allocs_per_op": 4584,
+      "spread_pct": 2.05
+    },
+    "BenchmarkReads/an_issue_over_the_API/callers=1": {
+      "samples": 3,
+      "ns_per_op": 198669,
+      "bytes_per_op": 6368,
+      "allocs_per_op": 158,
+      "spread_pct": 0.15
+    },
+    "BenchmarkReads/an_issue_over_the_API/callers=32": {
+      "samples": 3,
+      "ns_per_op": 115318,
+      "bytes_per_op": 6949,
+      "allocs_per_op": 170,
+      "spread_pct": 3.5
+    },
+    "BenchmarkReads/an_issue_over_the_API/callers=8": {
+      "samples": 3,
+      "ns_per_op": 114093,
+      "bytes_per_op": 6948,
+      "allocs_per_op": 170,
+      "spread_pct": 2.66
+    },
+    "BenchmarkRepoBrowsing/blob_highlight": {
+      "samples": 3,
+      "ns_per_op": 6078352,
+      "bytes_per_op": 355149,
+      "allocs_per_op": 6814,
+      "spread_pct": 0.31
+    },
+    "BenchmarkRepoBrowsing/commits": {
+      "samples": 3,
+      "ns_per_op": 6681798,
+      "bytes_per_op": 186265,
+      "allocs_per_op": 2938,
+      "spread_pct": 8.56
+    },
+    "BenchmarkRepoBrowsing/home": {
+      "samples": 3,
+      "ns_per_op": 786569,
+      "bytes_per_op": 186167,
+      "allocs_per_op": 4147,
+      "spread_pct": 0.89
+    },
+    "BenchmarkRepoBrowsing/repo_root": {
+      "samples": 3,
+      "ns_per_op": 11924664,
+      "bytes_per_op": 289128,
+      "allocs_per_op": 4092,
+      "spread_pct": 3.42
+    },
+    "BenchmarkRunSchedules/repos=30": {
+      "samples": 3,
+      "ns_per_op": 35.76,
+      "spread_pct": 0.62
+    },
+    "BenchmarkRunSchedules/repos=300": {
+      "samples": 3,
+      "ns_per_op": 35.82,
+      "spread_pct": 0.08
+    }
+  }
+}

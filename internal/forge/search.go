@@ -204,41 +204,41 @@ func (f *Forge) SearchCode(ctx context.Context, actor *store.User, scope *store.
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
+	// Search most recently updated repositories first using a bounded worker pool
+	// so large installations never spawn one goroutine per repository.
+	sort.SliceStable(repos, func(i, j int) bool { return repos[i].UpdatedAt.After(repos[j].UpdatedAt) })
+
 	res := &CodeResult{Repos: len(repos)}
 	results := make([][]CodeMatch, len(repos))
 	truncated := make([]bool, len(repos))
-	var wg sync.WaitGroup
-	globalSem := f.grepSem()
-	localSem := make(chan struct{}, 4)
-	for i, r := range repos {
-		wg.Add(1)
-		go func(i int, r *store.Repo) {
-			defer wg.Done()
-			select {
-			case localSem <- struct{}{}:
-				defer func() { <-localSem }()
-			case <-ctx.Done():
-				truncated[i] = true
-				return
-			}
-			select {
-			case globalSem <- struct{}{}:
-				defer func() { <-globalSem }()
-			case <-ctx.Done():
-				truncated[i] = true
-				return
-			}
-			results[i], truncated[i] = f.grepRepo(ctx, r, q)
-		}(i, r)
+	if len(repos) > 0 {
+		globalSem := f.grepSem()
+		workers := min(4, len(repos))
+		jobs := make(chan int, len(repos))
+		for i := range repos {
+			jobs <- i
+		}
+		close(jobs)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					select {
+					case globalSem <- struct{}{}:
+					case <-ctx.Done():
+						truncated[i] = true
+						continue
+					}
+					results[i], truncated[i] = f.grepRepo(ctx, repos[i], q)
+					<-globalSem
+				}
+			}()
+		}
+		wg.Wait()
 	}
-	wg.Wait()
-	// most recently updated repositories first
-	order := make([]int, len(repos))
-	for i := range order {
-		order[i] = i
-	}
-	sort.SliceStable(order, func(a, b int) bool { return repos[order[a]].UpdatedAt.After(repos[order[b]].UpdatedAt) })
-	for _, i := range order {
+	for i := range repos {
 		if len(results[i]) > 0 {
 			res.Hits++
 		}
@@ -289,10 +289,6 @@ func pathspecs(paths []string) []string {
 // grepRepo returns up to q.PerRepo matches and whether it stopped early.
 func (f *Forge) grepRepo(ctx context.Context, r *store.Repo, q CodeQuery) ([]CodeMatch, bool) {
 	ref := "refs/heads/" + r.DefaultBranch
-	g := f.Git(r)
-	if _, err := g.ResolveRef(ctx, ref); err != nil {
-		return nil, false // empty repository
-	}
 	args := []string{"--git-dir", f.RepoPath(r), "grep", "-I", "-n", "-z", "--no-color", "--full-name"}
 	if !q.Case {
 		args = append(args, "-i")

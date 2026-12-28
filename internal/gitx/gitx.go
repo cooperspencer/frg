@@ -501,6 +501,36 @@ func IsBinary(b []byte) bool {
 	return bytes.IndexByte(b[:n], 0) >= 0
 }
 
+// ListPaths lists regular blob paths under any of paths at rev in a single
+// `git ls-tree` subprocess. Missing paths are ignored.
+func (r *Repo) ListPaths(ctx context.Context, rev string, paths ...string) ([]string, error) {
+	if err := safe(rev); err != nil {
+		return nil, err
+	}
+	args := []string{"ls-tree", "-r", "--name-only", "-z", "--end-of-options", rev, "--"}
+	for _, p := range paths {
+		p = strings.Trim(p, "/")
+		if p == "" {
+			continue
+		}
+		if err := safe(p); err != nil {
+			return nil, err
+		}
+		args = append(args, p)
+	}
+	out, err := r.run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	var res []string
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			res = append(res, f)
+		}
+	}
+	return res, nil
+}
+
 // FileSize is a blob entry's repo-relative path and uncompressed size in bytes.
 type FileSize struct {
 	Path string
@@ -597,6 +627,10 @@ type FileDiff struct {
 }
 
 // Diff returns per-file diffs between two revisions. If from is empty, the
+// MaxDiffBytes caps total unified diff bytes read from a single `git diff`
+// invocation so pathological huge diffs cannot exhaust server memory.
+const MaxDiffBytes = 64 << 20
+
 // commit `to` is diffed against its first parent (or the empty tree).
 func (r *Repo) Diff(ctx context.Context, from, to string) ([]FileDiff, error) {
 	if err := safe(from, to); err != nil {
@@ -610,14 +644,36 @@ func (r *Repo) Diff(ctx context.Context, from, to string) ([]FileDiff, error) {
 		if len(c.Parents) > 0 {
 			from = c.Parents[0]
 		} else {
-			from = "4b825dc642cb6eb9a060e54bf8d69288fbee4904" // empty tree
+			from = EmptyTree
 		}
 	}
-	out, err := r.run(ctx, nil, "diff", "--no-color", "--find-renames", "--patch", "--no-ext-diff", "--end-of-options", from, to, "--")
+	dctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := r.cmd(dctx, "diff", "--no-color", "--find-renames", "--patch", "--no-ext-diff", "--end-of-options", from, to, "--")
+	stdout, err := c.StdoutPipe()
 	if err != nil {
 		return nil, err
 	}
-	return ParsePatch(string(out)), nil
+	var stderr bytes.Buffer
+	c.Stderr = &stderr
+	if err := c.Start(); err != nil {
+		return nil, err
+	}
+	lr := &io.LimitedReader{R: stdout, N: MaxDiffBytes}
+	files := parsePatchReader(lr)
+	truncated := lr.N == 0
+	if truncated {
+		cancel()
+	}
+	err = c.Wait()
+	if err != nil && !truncated {
+		msg := strings.TrimSpace(stderr.String())
+		if strings.Contains(msg, "Not a valid object") || strings.Contains(msg, "unknown revision") || strings.Contains(msg, "bad object") || strings.Contains(msg, "bad revision") {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("git diff: %w: %s", err, msg)
+	}
+	return files, nil
 }
 
 // ChangedFiles lists the paths that differ between two revisions; a renamed
@@ -641,6 +697,10 @@ func (r *Repo) ChangedFiles(ctx context.Context, from, to string) ([]string, err
 
 // ParsePatch splits unified diff output into files.
 func ParsePatch(p string) []FileDiff {
+	return parsePatchReader(strings.NewReader(p))
+}
+
+func parsePatchReader(rd io.Reader) []FileDiff {
 	var files []FileDiff
 	var cur *FileDiff
 	var buf strings.Builder
@@ -651,8 +711,8 @@ func ParsePatch(p string) []FileDiff {
 		}
 		buf.Reset()
 	}
-	sc := bufio.NewScanner(strings.NewReader(p))
-	sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
+	sc := bufio.NewScanner(rd)
+	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	inHunk := false
 	for sc.Scan() {
 		l := sc.Text()
@@ -684,14 +744,16 @@ func ParsePatch(p string) []FileDiff {
 			cur.Binary = true
 		case strings.HasPrefix(l, "@@"):
 			inHunk = true
-			buf.WriteString(l + "\n")
+			buf.WriteString(l)
+			buf.WriteByte('\n')
 		case inHunk:
 			if strings.HasPrefix(l, "+") {
 				cur.Additions++
 			} else if strings.HasPrefix(l, "-") {
 				cur.Deletions++
 			}
-			buf.WriteString(l + "\n")
+			buf.WriteString(l)
+			buf.WriteByte('\n')
 		}
 	}
 	flush()

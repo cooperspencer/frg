@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -35,6 +37,22 @@ type Store struct {
 	// OnNotify is an optional hook called after RecordChangeEvent commits a new
 	// event (used by optional outbound email notifications). Nil when unused.
 	OnNotify func(ev Event, recipients []EmailRecipient)
+
+	avatarVerMu sync.RWMutex
+	avatarVer   map[string]string // bounded name -> avatar version cache
+	keyringGen  atomic.Uint64     // incremented when GPG/SSH keys or user identities change
+}
+
+// KeyringGen returns a monotonically increasing generation counter that bumps
+// whenever signing keys or user identities (name/email/deletion) change.
+func (s *Store) KeyringGen() uint64 { return s.keyringGen.Load() }
+
+func (s *Store) bumpKeyring() { s.keyringGen.Add(1) }
+
+func (s *Store) clearAvatarCache() {
+	s.avatarVerMu.Lock()
+	clear(s.avatarVer)
+	s.avatarVerMu.Unlock()
 }
 
 // pragmas are for every connection to the database.
@@ -355,6 +373,9 @@ func (s *Store) ListUsers(ctx context.Context) ([]*User, error) {
 
 func (s *Store) SetProfile(ctx context.Context, userID int64, fullName, email string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE users SET full_name=?, email=? WHERE id=?`, fullName, email, userID)
+	if err == nil {
+		s.bumpKeyring()
+	}
 	return err
 }
 
@@ -386,7 +407,7 @@ func (s *Store) AccountByEmail(ctx context.Context, email string) string {
 	if email = strings.TrimSpace(email); email == "" {
 		return ""
 	}
-	rows, err := s.read.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND lower(trim(email))=lower(?) LIMIT 2`, email)
+	rows, err := s.read.QueryContext(ctx, `SELECT name FROM users WHERE is_org=0 AND email<>'' AND lower(trim(email))=lower(?) LIMIT 2`, email)
 	if err != nil {
 		return ""
 	}
@@ -428,11 +449,19 @@ func (s *Store) RenameUser(ctx context.Context, id int64, name string) error {
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return fmt.Errorf("name %q is taken", name)
 	}
+	if err == nil {
+		s.clearAvatarCache()
+		s.bumpKeyring()
+	}
 	return err
 }
 
 func (s *Store) DeleteUser(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM users WHERE id=?`, id)
+	if err == nil {
+		s.clearAvatarCache()
+		s.bumpKeyring()
+	}
 	return err
 }
 
@@ -614,6 +643,9 @@ func (s *Store) AddSSHKeyWithAccess(ctx context.Context, userID int64, title, fi
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return fmt.Errorf("key is already registered")
 	}
+	if err == nil {
+		s.bumpKeyring()
+	}
 	return err
 }
 
@@ -648,7 +680,11 @@ func (s *Store) ChangeOwnKey(ctx context.Context, userID, keyID int64, access st
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.bumpKeyring()
+	return nil
 }
 
 func (s *Store) SetSSHKeyAccess(ctx context.Context, userID, keyID int64, access string) error {
@@ -674,6 +710,7 @@ func (s *Store) DeleteSSHKey(ctx context.Context, userID, keyID int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	s.bumpKeyring()
 	return nil
 }
 

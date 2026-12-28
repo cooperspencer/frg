@@ -304,6 +304,11 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		// itself when a client disconnects halfway through a push.
 		gitCtx = context.WithoutCancel(ctx)
 	}
+	release, serr := s.F.AcquireGitSlot(ctx)
+	if serr != nil {
+		return fail("%v", serr)
+	}
+	defer release()
 	args = append(args, strings.TrimPrefix(service, "git-"), path)
 	c := exec.CommandContext(gitCtx, "git", args...)
 	c.Stdin, c.Stdout, c.Stderr = sess, sess, stderr

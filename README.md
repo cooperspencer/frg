@@ -1555,6 +1555,14 @@ unfinished CI jobs and pipeline runs by status, database pool connections and wa
 (read via `runtime/metrics` without stop-the-world pauses), and resident memory on Linux. Database
 counts are read on demand in a single read-only snapshot transaction using indexed queries.
 
+### Profiling (`pprof`)
+
+Go profiling endpoints under `/debug/pprof/` (CPU, heap, allocations, goroutines, mutex, block, and
+execution traces) are **disabled by default** (`pprof.enabled: false`). When enabled, every endpoint
+requires `Authorization: Bearer <token>` with either `metrics.token` or a site-admin token carrying
+the `site-admin` scope. See [`docs/performance.md`](docs/performance.md#profiling-runbook) for
+configuration and `go tool pprof` / `go tool trace` commands.
+
 ### Backup and restore
 
 ```sh
@@ -1658,9 +1666,12 @@ make test     # unit + end-to-end tests (real git, SSH, HTTP and a shell-executo
 FRG_TEST_DOCKER=docker go test ./internal/e2e -run 'TestDocker|TestKilledRunner'   # jobs in real containers
 make lint     # formatting, go vet and staticcheck, as in CI
 make run      # serve with ./data
-make measure  # startup time, idle memory and idle CPU of a minimal server (Linux; RUNS, IDLE, REPOS, WEB, METRICS)
+make measure         # startup time, idle memory and idle CPU of a minimal server (Linux; RUNS, IDLE, REPOS, WEB, METRICS)
+make measure-runner  # separate server vs. runner idle RSS and CPU (Linux; RUNNERS, IDLE, EXECUTOR)
 scripts/measure-clones.sh   # simultaneous HTTP clone latency, peak RSS and git process count (Linux; CLONES, SOURCE)
-go test ./internal/forge ./internal/store -run '^$' -bench . -benchtime 3x   # claims, orchestrator, scheduling, PR views, DB reads
+make bench           # reproducible Go benchmark suite across forge, store, web, webui and e2e
+make perf-check      # run benchmarks and compare against docs/perf-baselines/linux-<arch>.json
 ```
 
-See [`docs/performance.md`](docs/performance.md) for benchmark methodology and reference measurements.
+See [`docs/performance.md`](docs/performance.md) for benchmark methodology, profiling instructions,
+confirmed optimizations, regression testing, and baseline measurements.

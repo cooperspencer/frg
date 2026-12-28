@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
@@ -66,6 +67,95 @@ func tokenClass(t chroma.TokenType) string {
 	return ""
 }
 
+const (
+	maxHighlightCacheEntries = 64
+	maxHighlightCacheBytes   = 8 << 20 // 8 MiB cap across cached highlighted files
+)
+
+type hlKey struct {
+	repoID int64
+	sha    string
+	path   string
+}
+
+type hlEntry struct {
+	lines []template.HTML
+	bytes int
+}
+
+// highlightCache is a bounded FIFO cache of syntax-highlighted blob lines
+// keyed by immutable (repoID, commitSHA, path).
+type highlightCache struct {
+	mu    sync.RWMutex
+	items map[hlKey]hlEntry
+	order []hlKey
+	bytes int
+}
+
+func (c *highlightCache) get(k hlKey) ([]template.HTML, bool) {
+	c.mu.RLock()
+	e, ok := c.items[k]
+	c.mu.RUnlock()
+	return e.lines, ok
+}
+
+func (c *highlightCache) put(k hlKey, lines []template.HTML) {
+	sz := 0
+	for _, l := range lines {
+		sz += len(l)
+	}
+	if sz > maxHighlightCacheBytes/4 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.items == nil {
+		c.items = make(map[hlKey]hlEntry, 16)
+	}
+	if old, ok := c.items[k]; ok {
+		c.bytes -= old.bytes
+		c.items[k] = hlEntry{lines: lines, bytes: sz}
+		c.bytes += sz
+		return
+	}
+	for len(c.order) >= maxHighlightCacheEntries || (len(c.order) > 0 && c.bytes+sz > maxHighlightCacheBytes) {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		if old, ok := c.items[evict]; ok {
+			c.bytes -= old.bytes
+			delete(c.items, evict)
+		}
+	}
+	c.items[k] = hlEntry{lines: lines, bytes: sz}
+	c.bytes += sz
+	c.order = append(c.order, k)
+}
+
+func writeHTMLEscaped(b *strings.Builder, s string) {
+	start := 0
+	for i := 0; i < len(s); i++ {
+		var esc string
+		switch s[i] {
+		case '&':
+			esc = "&amp;"
+		case '<':
+			esc = "&lt;"
+		case '>':
+			esc = "&gt;"
+		case '"':
+			esc = "&#34;"
+		case '\'':
+			esc = "&#39;"
+		default:
+			continue
+		}
+		b.WriteString(s[start:i])
+		b.WriteString(esc)
+		start = i + 1
+	}
+	b.WriteString(s[start:])
+}
+
 // highlightLines renders lines of code, each on its own: spans never cross
 // a line break. A nil lexer escapes only.
 func highlightLines(lx chroma.Lexer, lines []string) []template.HTML {
@@ -87,22 +177,33 @@ func highlightLines(lx chroma.Lexer, lines []string) []template.HTML {
 	li := 0
 	for tok := it(); tok != chroma.EOF; tok = it() {
 		class := tokenClass(tok.Type)
-		for i, part := range strings.Split(tok.Value, "\n") {
-			if i > 0 {
-				if li < len(lines) {
-					out[li] = template.HTML(b.String())
+		val := tok.Value
+		for {
+			nl := strings.IndexByte(val, '\n')
+			part := val
+			if nl >= 0 {
+				part = val[:nl]
+			}
+			if part != "" {
+				if class == "" {
+					writeHTMLEscaped(&b, part)
+				} else {
+					b.WriteString(`<span class="`)
+					b.WriteString(class)
+					b.WriteString(`">`)
+					writeHTMLEscaped(&b, part)
+					b.WriteString(`</span>`)
 				}
-				b.Reset()
-				li++
 			}
-			if part == "" {
-				continue
+			if nl < 0 {
+				break
 			}
-			if class == "" {
-				b.WriteString(html.EscapeString(part))
-			} else {
-				b.WriteString(`<span class="` + class + `">` + html.EscapeString(part) + `</span>`)
+			if li < len(lines) {
+				out[li] = template.HTML(b.String())
 			}
+			b.Reset()
+			li++
+			val = val[nl+1:]
 		}
 	}
 	if li < len(lines) {
@@ -386,37 +487,63 @@ func isMarkdown(name string) bool {
 // ansiHTML renders a job log: SGR colours become spans, every other escape
 // sequence is dropped, and a carriage return restarts its line (progress bars).
 func ansiHTML(b []byte) template.HTML {
-	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
-	for i, l := range lines {
-		l = strings.TrimRight(l, "\r")
-		if j := strings.LastIndexByte(l, '\r'); j >= 0 {
-			l = l[j+1:]
+	var norm strings.Builder
+	norm.Grow(len(b))
+	rest := b
+	for len(rest) > 0 {
+		nl := bytes.IndexByte(rest, '\n')
+		var line []byte
+		if nl >= 0 {
+			line = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			line = rest
+			rest = nil
 		}
-		lines[i] = l
+		line = bytes.TrimRight(line, "\r")
+		if j := bytes.LastIndexByte(line, '\r'); j >= 0 {
+			line = line[j+1:]
+		}
+		norm.Write(line)
+		if nl >= 0 {
+			norm.WriteByte('\n')
+		}
 	}
-	s := tui.SanitizeSGR(strings.ToValidUTF8(strings.Join(lines, "\n"), "\uFFFD"))
+	s := tui.SanitizeSGR(strings.ToValidUTF8(norm.String(), "\uFFFD"))
 	var out strings.Builder
+	out.Grow(len(s) + len(s)/8)
 	var fg string
 	var bold, dim bool
 	emit := func(t string) {
 		if t == "" {
 			return
 		}
-		var cl []string
-		if fg != "" {
-			cl = append(cl, fg)
-		}
-		if bold {
-			cl = append(cl, "a-b")
-		}
-		if dim {
-			cl = append(cl, "a-dim")
-		}
-		if len(cl) == 0 {
-			out.WriteString(html.EscapeString(t))
+		if fg == "" && !bold && !dim {
+			writeHTMLEscaped(&out, t)
 			return
 		}
-		out.WriteString(`<span class="` + strings.Join(cl, " ") + `">` + html.EscapeString(t) + `</span>`)
+		out.WriteString(`<span class="`)
+		needSpace := false
+		if fg != "" {
+			out.WriteString(fg)
+			needSpace = true
+		}
+		if bold {
+			if needSpace {
+				out.WriteByte(' ')
+			}
+			out.WriteString("a-b")
+			needSpace = true
+		}
+		if dim {
+			if needSpace {
+				out.WriteByte(' ')
+			}
+			out.WriteString("a-dim")
+		}
+		out.WriteString(`">`)
+		writeHTMLEscaped(&out, t)
+		out.WriteString(`</span>`)
 	}
 	for {
 		i := strings.Index(s, "\x1b[")

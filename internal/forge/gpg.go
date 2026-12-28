@@ -49,8 +49,18 @@ func (f *Forge) DeleteGPGKey(ctx context.Context, u *store.User, keyID int64) er
 	return f.Store.DeleteGPGKey(ctx, u.ID, keyID)
 }
 
-// LoadKeyring builds a verification keyring from all registered GPG and SSH keys.
+// LoadKeyring builds a verification keyring from all registered GPG and SSH keys,
+// caching the parsed keyring until signing keys or user identities change.
 func (f *Forge) LoadKeyring(ctx context.Context) (*sigverify.Keyring, error) {
+	gen := f.Store.KeyringGen()
+	f.keyringMu.RLock()
+	if f.keyring != nil && f.keyringGen == gen {
+		kr := f.keyring
+		f.keyringMu.RUnlock()
+		return kr, nil
+	}
+	f.keyringMu.RUnlock()
+
 	gpgKeys, err := f.Store.AllGPGKeys(ctx)
 	if err != nil {
 		return nil, err
@@ -83,7 +93,12 @@ func (f *Forge) LoadKeyring(ctx context.Context) (*sigverify.Keyring, error) {
 			PublicKey:   k.PublicKey,
 		}
 	}
-	return sigverify.NewKeyring(gpgRecs, sshRecs), nil
+	kr := sigverify.NewKeyring(gpgRecs, sshRecs)
+	f.keyringMu.Lock()
+	f.keyring = kr
+	f.keyringGen = gen
+	f.keyringMu.Unlock()
+	return kr, nil
 }
 
 // VerifyCommits populates Verification and Account on every commit in cs, loading the

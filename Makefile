@@ -1,4 +1,4 @@
-.PHONY: build dist test run vet lint clean measure
+.PHONY: build dist test run vet lint clean measure measure-runner bench perf-check
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -34,6 +34,19 @@ lint: vet
 # Settings: RUNS, IDLE, REPOS, WEB, METRICS (see scripts/measure-idle.sh).
 measure:
 	scripts/measure-idle.sh
+
+# Separate server vs. runner RSS and idle CPU measurement (Linux).
+# Settings: RUNNERS, IDLE, EXECUTOR (see scripts/measure-runner.sh).
+measure-runner:
+	scripts/measure-runner.sh
+
+# Reproducible Go benchmark suite (see scripts/perf-bench.sh).
+bench:
+	scripts/perf-bench.sh
+
+# Run benchmarks and compare against the architecture's recorded baseline JSON.
+perf-check:
+	BASELINE=docs/perf-baselines/linux-$$(go env GOARCH).json scripts/perf-bench.sh
 
 run: build
 	./bin/frg serve

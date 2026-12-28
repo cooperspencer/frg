@@ -7,6 +7,7 @@ package webui
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"embed"
@@ -38,19 +39,59 @@ type UI struct {
 	assets map[string]asset
 	ver    string // changes with the assets: they are cached forever
 	cross  *http.CrossOriginProtection
+	hl     highlightCache
 }
 
 type asset struct {
 	typ  string
 	body []byte
+	gz   []byte
+}
+
+func gzipBytes(b []byte) []byte {
+	var buf bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+	if err != nil {
+		return nil
+	}
+	if _, err := zw.Write(b); err != nil {
+		return nil
+	}
+	if err := zw.Close(); err != nil {
+		return nil
+	}
+	if buf.Len() >= len(b) {
+		return nil
+	}
+	return buf.Bytes()
+}
+
+func makeAsset(typ string, body []byte) asset {
+	return asset{typ: typ, body: body, gz: gzipBytes(body)}
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		enc := strings.TrimSpace(part)
+		name, params, hasParams := strings.Cut(enc, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		if hasParams && strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0") &&
+			!strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0.") {
+			return false
+		}
+		return true
+	}
+	return false
 }
 
 func New(f *forge.Forge) *UI {
 	u := &UI{F: f, mux: http.NewServeMux(), sys: http.NewServeMux(), pages: map[string]*template.Template{}, assets: map[string]asset{}}
 	css, js := mustRead("assets/app.css"), mustRead("assets/app.js")
-	u.assets["app.css"] = asset{"text/css; charset=utf-8", append([]byte(tui.ThemeCSS()), css...)}
-	u.assets["app.js"] = asset{"text/javascript; charset=utf-8", js}
-	u.assets["icon.svg"] = asset{"image/svg+xml", mustRead("assets/icon.svg")}
+	u.assets["app.css"] = makeAsset("text/css; charset=utf-8", append([]byte(tui.ThemeCSS()), css...))
+	u.assets["app.js"] = makeAsset("text/javascript; charset=utf-8", js)
+	u.assets["icon.svg"] = makeAsset("image/svg+xml", mustRead("assets/icon.svg"))
 	h := sha256.New()
 	h.Write(u.assets["app.css"].body)
 	h.Write(js)
@@ -321,12 +362,19 @@ func (u *UI) asset(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	w.Header().Set("Content-Type", a.typ)
-	w.Header().Set("ETag", `"`+u.ver+`"`)
+	w.Header().Add("Vary", "Accept-Encoding")
 	if r.URL.Query().Get("v") == u.ver {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	} else {
 		w.Header().Set("Cache-Control", "no-cache")
 	}
+	if len(a.gz) > 0 && acceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("ETag", `"`+u.ver+`-gz"`)
+		http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.gz))
+		return
+	}
+	w.Header().Set("ETag", `"`+u.ver+`"`)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(a.body))
 }
 
@@ -467,6 +515,7 @@ func (u *UI) repo(r *http.Request, tab, title string) (page, *gitx.Repo, error) 
 type refPath struct {
 	Name string // as in URLs
 	Rev  string // for git: a full ref name, or a commit
+	SHA  string // resolved 40-char commit SHA when available from refs
 	Path string
 	Kind string // branch | tag | commit
 }
@@ -490,11 +539,11 @@ func splitRef(ctx context.Context, g *gitx.Repo, refs map[string]string, rest, d
 	segs := strings.Split(rest, "/")
 	for i := len(segs); i > 0; i-- {
 		name, p := strings.Join(segs[:i], "/"), strings.Join(segs[i:], "/")
-		if _, ok := refs["refs/heads/"+name]; ok {
-			return refPath{name, "refs/heads/" + name, p, "branch"}, nil
+		if sha, ok := refs["refs/heads/"+name]; ok {
+			return refPath{name, "refs/heads/" + name, sha, p, "branch"}, nil
 		}
-		if _, ok := refs["refs/tags/"+name]; ok {
-			return refPath{name, "refs/tags/" + name, p, "tag"}, nil
+		if sha, ok := refs["refs/tags/"+name]; ok {
+			return refPath{name, "refs/tags/" + name, sha, p, "tag"}, nil
 		}
 	}
 	if isSHA(segs[0]) {
@@ -502,7 +551,7 @@ func splitRef(ctx context.Context, g *gitx.Repo, refs map[string]string, rest, d
 		if err != nil {
 			return refPath{}, err
 		}
-		return refPath{segs[0], sha, strings.Join(segs[1:], "/"), "commit"}, nil
+		return refPath{segs[0], sha, sha, strings.Join(segs[1:], "/"), "commit"}, nil
 	}
 	return refPath{}, store.ErrNotFound
 }
