@@ -600,7 +600,7 @@ func TestWebActivityGraph(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	count := func(who *store.User) string {
+	count := func(who *store.User) (int, string) {
 		t.Helper()
 		cs, err := e.f.Contributions(ctx, who, e.admin.ID, time.Now().AddDate(-1, 0, 0))
 		if err != nil {
@@ -610,15 +610,17 @@ func TestWebActivityGraph(t *testing.T) {
 		for _, c := range cs {
 			n += c.Count
 		}
-		return fmt.Sprintf("%d contributions in the last year", n)
+		return n, fmt.Sprintf("%d contributions in the last year", n)
 	}
-	all, public := count(e.admin), count(nil)
+	allN, all := count(e.admin)
+	_, public := count(nil)
 	if all == public {
 		t.Fatalf("the test needs contributions to a private repository: %s", all)
 	}
 	a, b, out := e.signIn(t, e.admin), e.signIn(t, bob), e.browser(t)
 	body := a.ok("start page", 200, "/")(a.get("/"))
-	has(t, "start page", body, all, `class="h4" title="`, "busiest "+time.Now().Format("Jan 2"))
+	todayTip := fmt.Sprintf(`class="h4" aria-label="%d contributions on %s"`, allN, time.Now().Format("Jan 2, 2006"))
+	has(t, "start page", body, all, todayTip, "busiest "+time.Now().Format("Jan 2"))
 	if n := strings.Count(body, " on "+time.Now().Format("Jan 2, 2006")); n != 1 {
 		t.Errorf("today is in the graph %d times", n)
 	}
