@@ -348,7 +348,14 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 		b, _ := json.Marshal(s)
 		blocked := s.Condition != "" || s.When != "" || s.Delay > 0 || s.Environment != "" || s.Trigger != nil || s.SkipByPaths
 		gated = gated || blocked
-		jobs = append(jobs, store.NewJob{Blocked: blocked, Key: s.Key, Name: s.Name, Spec: string(b), Needs: s.Needs, Labels: s.Labels, Environment: s.Environment, EnvironmentURL: s.EnvironmentURL, TriggerJSON: triggerJSON})
+		intr := s.Interruptible
+		jobs = append(jobs, store.NewJob{
+			Blocked: blocked, Key: s.Key, Name: s.Name, Stage: s.Stage,
+			ResourceGroup: s.ResourceGroup, Interruptible: &intr, AllowFailure: s.AllowFailure,
+			RequiredFeatures: s.RequiredFeatures(),
+			Spec:             string(b), Needs: s.Needs, Labels: s.Labels,
+			Environment: s.Environment, EnvironmentURL: s.EnvironmentURL, TriggerJSON: triggerJSON,
+		})
 	}
 	status := ""
 	if t.Hold {
@@ -364,11 +371,18 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 	if p.Concurrency != nil {
 		group = *p.Concurrency
 	}
+	var timeoutAt time.Time
+	if td := p.TimeoutDuration(); td > 0 {
+		timeoutAt = time.Now().Add(td)
+	}
 	r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
 		Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings,
-		Protected: t.Protected, IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON}, t.ActorID, jobs)
+		Protected: t.Protected, IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON, TimeoutAt: timeoutAt}, t.ActorID, jobs)
 	if err != nil {
 		return nil, err
+	}
+	if !timeoutAt.IsZero() {
+		o.wakeTimer()
 	}
 	if gated && !t.Hold {
 		if err := o.Advance(ctx, r.ID); err != nil { // wakes runners & executes triggers
@@ -859,25 +873,38 @@ func (o *Orchestrator) LogComplete(runID int64) {
 }
 
 func (o *Orchestrator) JobFinished(ctx context.Context, j *store.Job, status string, exitCode int) error {
-	return o.finish(ctx, j, status, exitCode, false)
+	return o.finish(ctx, j, status, exitCode, "", false)
 }
 
-func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, stale bool) error {
+// JobFinishedWithReason records a job's terminal status, exit code, and
+// structured failure reason (e.g. script_failure, timeout, checkout_failed).
+func (o *Orchestrator) JobFinishedWithReason(ctx context.Context, j *store.Job, status string, exitCode int, failureReason string) error {
+	return o.finish(ctx, j, status, exitCode, failureReason, false)
+}
+
+func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, exitCode int, failureReason string, stale bool) error {
 	unlock := o.runs.lock(j.RunID)
 	var spec JobSpec
 	retryReason := ""
+	var retryDelay time.Duration
 	if (status == store.StatusFailure || status == store.StatusError) && j.Attempt < store.MaxAttempts &&
-		json.Unmarshal([]byte(j.Spec), &spec) == nil && spec.AutoRetry(status, stale, j.AutoCount) {
+		json.Unmarshal([]byte(j.Spec), &spec) == nil && spec.AutoRetryReason(status, failureReason, stale, j.AutoCount) {
 		if stale {
 			retryReason = store.RetryRequeue
 		} else {
 			retryReason = store.RetryAuto
 		}
+		if spec.Retry != nil {
+			retryDelay = spec.Retry.NextDelay(j.AutoCount)
+		}
 	}
-	nextID, err := o.Store.FinishAttempt(ctx, j, status, exitCode, stale, retryReason)
+	nextID, err := o.Store.FinishAttemptWithReason(ctx, j, status, exitCode, failureReason, stale, retryReason, retryDelay)
 	if err != nil {
 		unlock()
 		return err
+	}
+	if retryDelay > 0 && nextID > 0 {
+		o.wakeTimer()
 	}
 	if o.JobEnded != nil {
 		o.JobEnded(j.ID)
@@ -885,7 +912,11 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 	if stale {
 		msg := fmt.Sprintf("\n\x1b[31m[frg] runner %q stopped responding; job marked as error\x1b[0m\n", j.Runner)
 		if nextID > 0 {
-			msg += fmt.Sprintf("\x1b[33m[frg] requeued as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)
+			if retryDelay > 0 {
+				msg += fmt.Sprintf("\x1b[33m[frg] requeued as attempt %d (#%d) after %s backoff\x1b[0m\n", j.Attempt+1, nextID, retryDelay)
+			} else {
+				msg += fmt.Sprintf("\x1b[33m[frg] requeued as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)
+			}
 		} else if spec.When == "manual" {
 			msg += "\x1b[33m[frg] not requeued automatically: manual jobs must be retried and started manually\x1b[0m\n"
 		} else if spec.Deploys() {
@@ -893,7 +924,11 @@ func (o *Orchestrator) finish(ctx context.Context, j *store.Job, status string, 
 		}
 		o.Logs.Append(j.ID, []byte(msg))
 	} else if nextID > 0 {
-		o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[33m[frg] automatically retrying as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)))
+		if retryDelay > 0 {
+			o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[33m[frg] automatically retrying as attempt %d (#%d) after %s backoff\x1b[0m\n", j.Attempt+1, nextID, retryDelay)))
+		} else {
+			o.Logs.Append(j.ID, []byte(fmt.Sprintf("\n\x1b[33m[frg] automatically retrying as attempt %d (#%d)\x1b[0m\n", j.Attempt+1, nextID)))
+		}
 	}
 	if nextID > 0 {
 		// The archived job is excluded from Store.Jobs in advance(), so wake its
@@ -926,6 +961,11 @@ func (o *Orchestrator) Approve(ctx context.Context, runID int64) error {
 }
 
 func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
+	return o.CancelWithReason(ctx, runID, "", "")
+}
+
+// CancelWithReason cancels a run while recording cancel_reason and cancelled_by.
+func (o *Orchestrator) CancelWithReason(ctx context.Context, runID int64, reason, actor string) error {
 	unlock := o.runs.lock(runID)
 	var jobIDs []int64
 	if o.JobEnded != nil {
@@ -935,7 +975,7 @@ func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 			}
 		}
 	}
-	if err := o.Store.CancelRun(ctx, runID); err != nil {
+	if err := o.Store.CancelRunWithReason(ctx, runID, reason, actor); err != nil {
 		unlock()
 		return err
 	}
@@ -954,6 +994,31 @@ func (o *Orchestrator) Cancel(ctx context.Context, runID int64) error {
 		return err
 	}
 	fu.cancelChilds = append(fu.cancelChilds, cancelChilds...)
+	o.doFollowUp(ctx, fu)
+	return nil
+}
+
+// CancelJob cancels a single active job in runID.
+func (o *Orchestrator) CancelJob(ctx context.Context, runID, jobID int64, reason string) error {
+	unlock := o.runs.lock(runID)
+	changed, err := o.Store.CancelJob(ctx, runID, jobID, reason)
+	if err != nil {
+		unlock()
+		return err
+	}
+	if !changed {
+		unlock()
+		return store.ErrNotFound
+	}
+	if o.JobEnded != nil {
+		o.JobEnded(jobID)
+	}
+	o.wakeTimer()
+	fu, err := o.advance(ctx, runID, true)
+	unlock()
+	if err != nil {
+		return err
+	}
 	o.doFollowUp(ctx, fu)
 	return nil
 }
@@ -1098,21 +1163,12 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 		return
 	}
 	for _, j := range jobs {
-		if err := o.finish(ctx, j, store.StatusError, -1, true); err != nil && err != store.ErrNotFound {
+		if err := o.finish(ctx, j, store.StatusError, -1, "runner_lost", true); err != nil && err != store.ErrNotFound {
 			o.Log.Error().Err(err).Int64("job", j.ID).Msg("reap")
 		}
 	}
 	// Recover any trigger jobs stranded by a server crash before linking their child run.
-	if stranded, err := o.Store.StaleUnlinkedTriggerJobs(ctx, d); err == nil {
-		for _, j := range stranded {
-			if children, err := o.Store.ChildRunsByParentJob(ctx, j.ID); err == nil && len(children) > 0 {
-				_ = o.Store.SetJobChildRun(ctx, j.ID, children[0].ID)
-				continue
-			}
-			o.Logs.Append(j.ID, []byte("\x1b[31m[frg] trigger did not complete before server restart\x1b[0m\n"))
-			o.finishTriggerAndAdvance(ctx, j, store.StatusError)
-		}
-	}
+	o.recoverStrandedTriggers(ctx, d)
 	// Sweep runs whose jobs were cancelled while blocked etc. Publish nothing
 	// unless a run actually changed.
 	ids, _ := o.Store.ActiveRunIDs(ctx)
@@ -1128,45 +1184,95 @@ func (o *Orchestrator) Reap(ctx context.Context) {
 	}
 }
 
+func (o *Orchestrator) recoverStrandedTriggers(ctx context.Context, minAge time.Duration) {
+	stranded, err := o.Store.StaleUnlinkedTriggerJobs(ctx, minAge)
+	if err != nil {
+		return
+	}
+	for _, j := range stranded {
+		if children, err := o.Store.ChildRunsByParentJob(ctx, j.ID); err == nil && len(children) > 0 {
+			_ = o.Store.SetJobChildRun(ctx, j.ID, children[0].ID)
+			continue
+		}
+		o.Logs.Append(j.ID, []byte("\x1b[31m[frg] trigger did not complete before server restart\x1b[0m\n"))
+		o.finishTriggerAndAdvance(ctx, j, store.StatusError)
+	}
+}
+
+func (o *Orchestrator) expirePipelineTimeout(ctx context.Context, runID int64) error {
+	if jobs, err := o.Store.Jobs(ctx, runID); err == nil {
+		for _, j := range jobs {
+			if !store.IsTerminal(j.Status) {
+				o.Logs.Append(j.ID, []byte("\n\x1b[31m[frg] pipeline exceeded its configured timeout; cancelling run\x1b[0m\n"))
+			}
+		}
+	}
+	return o.CancelWithReason(ctx, runID, "pipeline_timeout", "system")
+}
+
 func (o *Orchestrator) Loop(ctx context.Context) {
+	// Immediately recover any trigger jobs stranded by a prior crash.
+	o.recoverStrandedTriggers(ctx, 0)
+
 	t := time.NewTicker(15 * time.Second)
 	defer t.Stop()
 	wake := o.timerWake()
 	timer := time.NewTimer(time.Hour)
 	timer.Stop()
 	defer timer.Stop()
+	var nextKind string // "delay" | "timeout"
 	var id, runID int64
 	var alarm <-chan time.Time
 	refresh := true
 	for {
 		if refresh {
-			var due time.Time
-			var err error
-			id, runID, due, err = o.Store.NextDelayed(ctx)
-			refresh = err != nil
+			delayJobID, delayRunID, delayDue, derr := o.Store.NextDelayed(ctx)
+			toRunID, toDue, terr := o.Store.NextPipelineTimeout(ctx)
+			refresh = derr != nil || terr != nil
 			alarm = nil
-			if err != nil {
+			nextKind = ""
+			if derr != nil || terr != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				o.Log.Error().Err(err).Msg("finding next delayed job")
-			} else if id != 0 {
-				d := time.Until(due)
-				if d < 0 {
-					d = 0
+				if derr != nil {
+					o.Log.Error().Err(derr).Msg("finding next delayed job")
 				}
-				timer.Reset(d)
-				alarm = timer.C
+				if terr != nil {
+					o.Log.Error().Err(terr).Msg("finding next pipeline timeout")
+				}
 			} else {
-				timer.Stop()
+				var due time.Time
+				if delayJobID != 0 {
+					nextKind, id, runID, due = "delay", delayJobID, delayRunID, delayDue
+				}
+				if toRunID != 0 && (nextKind == "" || toDue.Before(due)) {
+					nextKind, id, runID, due = "timeout", 0, toRunID, toDue
+				}
+				if nextKind != "" {
+					d := time.Until(due)
+					if d < 0 {
+						d = 0
+					}
+					timer.Reset(d)
+					alarm = timer.C
+				} else {
+					timer.Stop()
+				}
 			}
 		}
 		select {
 		case <-wake:
 			refresh = true
 		case <-alarm:
-			if err := o.releaseDelayed(ctx, runID, id); err != nil && !errors.Is(err, store.ErrNotFound) {
-				o.Log.Error().Err(err).Msg("starting delayed job")
+			var err error
+			if nextKind == "timeout" {
+				err = o.expirePipelineTimeout(ctx, runID)
+			} else {
+				err = o.releaseDelayed(ctx, runID, id)
+			}
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				o.Log.Error().Err(err).Str("kind", nextKind).Msg("timer action failed")
 				// Don't spin if the database is temporarily unwritable.
 				timer.Reset(time.Second)
 			} else {
@@ -1265,7 +1371,13 @@ func (o *Orchestrator) supersede(ctx context.Context, r *store.Run) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := o.Cancel(ctx, id); err != nil {
+		// Respect non-interruptible running jobs: once a job with
+		// `interruptible: false` is running, superseded auto-cancel will not
+		// abort the older pipeline.
+		if protected, err := o.Store.RunHasNonInterruptibleRunning(ctx, id); err == nil && protected {
+			continue
+		}
+		if err := o.CancelWithReason(ctx, id, "superseded", "system"); err != nil {
 			return err
 		}
 	}

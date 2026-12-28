@@ -1458,7 +1458,36 @@ func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo,
 	if f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	return f.CI.Cancel(ctx, run.ID)
+	who := ""
+	if actor != nil {
+		who = actor.Name
+	}
+	return f.CI.CancelWithReason(ctx, run.ID, "manual", who)
+}
+
+// CancelJob cancels a single active job within run.
+func (f *Forge) CancelJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64) error {
+	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return ErrForbidden
+	}
+	if run.RepoID != r.ID {
+		return store.ErrNotFound
+	}
+	if err := f.CI.CancelJob(ctx, run.ID, jobID, "manual"); err != nil {
+		return err
+	}
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s cancelled job #%d of pipeline %s #%d", actor.Name, jobID, run.Pipeline, run.Number))
+	return nil
+}
+
+// ActiveQueue returns currently running, queued, manual, delayed, or review
+// jobs across repositories readable by actor.
+func (f *Forge) ActiveQueue(ctx context.Context, actor *store.User, limit int) ([]store.ActiveQueueItem, error) {
+	repos, err := f.VisibleRepos(ctx, actor)
+	if err != nil || len(repos) == 0 {
+		return nil, err
+	}
+	return f.Store.ActiveQueueJobs(ctx, repos, limit)
 }
 
 func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, failedOnly bool) error {

@@ -1005,4 +1005,23 @@ CREATE INDEX collaborators_user ON collaborators(user_id);
 CREATE INDEX webhook_deliveries_hook_pending ON webhook_deliveries(hook_id) WHERE status='pending';
 CREATE INDEX oci_uploads_pkg ON oci_uploads(package_id);
 `,
+
+	// 44: CI/CD engine upgrades — pipeline timeouts & cancellation reasons,
+	// job stages, exclusive resource locks, interruptible flags, allow_failure,
+	// structured failure reasons, and required runner capabilities.
+	`
+ALTER TABLE pipeline_runs ADD COLUMN timeout_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipeline_runs ADD COLUMN cancel_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_runs ADD COLUMN cancelled_by TEXT NOT NULL DEFAULT '';
+CREATE INDEX runs_timeout ON pipeline_runs(timeout_at) WHERE timeout_at > 0 AND status IN ('pending','running','approval');
+
+ALTER TABLE jobs ADD COLUMN stage TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN resource_group TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN resource_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN interruptible INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE jobs ADD COLUMN allow_failure INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE jobs ADD COLUMN failure_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN req_features TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX jobs_resource_lock ON jobs(resource_key) WHERE archived=0 AND status='running' AND resource_key<>'';
+`,
 }

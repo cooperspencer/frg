@@ -1602,6 +1602,21 @@ func (s *JobSpec) RunnerNeeds() string {
 	return "services " + strings.Join(names, ", ") + " need a runner with the docker executor (docker or podman)"
 }
 
+// RequiredFeatures lists the runner capabilities required to execute this job.
+func (s *JobSpec) RequiredFeatures() []string {
+	var out []string
+	if len(s.Services) > 0 {
+		out = append(out, FeatureServices)
+	}
+	if len(s.Downloads) > 0 {
+		out = append(out, RunnerFeatureDownload)
+	}
+	if s.Cache != nil {
+		out = append(out, FeatureCache)
+	}
+	return out
+}
+
 // Missing lists the features that the job needs and a runner with have lacks.
 func (s *JobSpec) Missing(have []string) []string {
 	var out []string
