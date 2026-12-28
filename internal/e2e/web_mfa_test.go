@@ -175,7 +175,14 @@ func (b *browser) addApp() (secret, page string) {
 	if m == nil || !strings.Contains(body, `src="data:image/png;base64,`) {
 		b.t.Fatal("no key or QR code")
 	}
-	page = b.ok("confirm app", 200, secPage)(b.post(secPage, "do", "app-confirm", "ticket", field(b.t, body, "ticket"), "code", appCode(b.t, m[1], -1)))
+	step := time.Now().Unix() / 30
+	code, respBody, at := b.post(secPage, "do", "app-confirm", "ticket", field(b.t, body, "ticket"), "code", appCode(b.t, m[1], -1))
+	// If the 30-second TOTP step rolled over between generating step-1 and
+	// server verification, the code is now two steps old; retry once in the new step.
+	if code == 422 && time.Now().Unix()/30 != step {
+		code, respBody, at = b.post(secPage, "do", "app-confirm", "ticket", field(b.t, respBody, "ticket"), "code", appCode(b.t, m[1], -1))
+	}
+	page = b.ok("confirm app", 200, secPage)(code, respBody, at)
 	return m[1], page
 }
 
