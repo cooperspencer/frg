@@ -21,7 +21,7 @@ and secrets — without a browser.
 - **Scriptable** — every TUI action is also an SSH command (`ssh host pr merge acme/api 12`) and a JSON HTTP API.
 - **Git-native** — plain bare repositories on disk, standard git over SSH and smart HTTP. No proprietary format.
 - **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman runners, streaming logs, artifacts, secrets.
-- **Package registry** — container images (`docker push`), generic files, and signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), with repository permissions.
+- **Package registry** — container images (`docker push`), generic files, signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), and language package registries (**npm**, **PyPI**, and **Go module proxy**), with repository permissions.
 - **Git LFS** — per repository, over HTTP and SSH, including file locking (`git lfs lock`), fetched automatically in CI.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
@@ -907,9 +907,10 @@ and never expire. Tokens can't create tokens.
 
 frg includes a package registry: **container images** (anything that speaks the OCI/Docker
 registry API — docker, podman, buildx, skopeo, crane), **generic files** (any file, by name and
-version, over plain HTTP), and **signed Linux package repositories** for **Debian/Ubuntu (APT `.deb`)**,
-**RHEL/Fedora/SUSE (YUM/DNF `.rpm`)**, and **Alpine Linux (APK `.apk`)**. Content is deduplicated in
-one blob store under `data/packages/`.
+version, over plain HTTP), **signed Linux package repositories** for **Debian/Ubuntu (APT `.deb`)**,
+**RHEL/Fedora/SUSE (YUM/DNF `.rpm`)**, and **Alpine Linux (APK `.apk`)**, and **language package
+registries** for **npm**, **PyPI** (PEP 503 / PEP 691 + `twine`), and **Go modules** (`GOPROXY`).
+Content is deduplicated in one blob store under `data/packages/`.
 
 **Ownership and permissions.** Packages belong to a user or organization. A package named after
 one of the owner's repositories — `acme/api`, or `acme/api/worker` — is *linked* to it and uses its
@@ -967,6 +968,30 @@ apk update && apk add api
 For private Linux repositories, supply HTTP Basic credentials (username + API token) via
 `/etc/apt/auth.conf.d/` (APT), `username=`/`password=` in the `.repo` file (DNF), or
 `https://user:token@…` (APK).
+
+**Language package registries (npm, PyPI, Go module proxy).** All three share the same blob store,
+permissions (scoped `@owner/repo` npm packages and `<host>/owner/repo` Go modules link to their
+matching repository), storage quotas, retention policies, and garbage collection:
+
+```sh
+# npm — configure scoped (or default) registry and publish/install
+npm config set @acme:registry https://git.example.com/api/packages/acme/npm/
+npm config set //git.example.com/api/packages/acme/npm/:_authToken "$TOKEN"
+npm publish
+npm install @acme/api
+npm dist-tag add @acme/api@1.4.0-rc.1 next
+
+# PyPI — upload wheels/sdists with twine and install via PEP 503 / PEP 691 simple index
+twine upload --repository-url https://git.example.com/api/packages/acme/pypi/ -u alice -p "$TOKEN" dist/*
+pip install --extra-index-url https://git.example.com/api/packages/acme/pypi/simple/ api
+
+# Go module proxy — publish a module zip and fetch via GOPROXY (supports !a case-encoding)
+curl -u alice:$TOKEN -T mod-v1.4.0.zip \
+  https://git.example.com/api/packages/acme/go/upload
+# or explicitly: PUT /api/packages/acme/go/<escaped-module>/@v/<escaped-version>.zip
+export GOPROXY="https://git.example.com/api/packages/acme/go,direct"
+go get example.com/MyMod@v1.4.0
+```
 
 Browse them in the TUI (Home › Packages, or a repository's Packages tab: `d` delete a tag/file,
 `D` a version, `X` the package) or with `ssh host package list|show|usage|quota|rm|key|expire|gc`.
@@ -1042,7 +1067,7 @@ jobs:
 - Deleting a tag or package frees space at the next garbage collection (hourly, or
   `ssh host package gc` as admin). Untagged manifests stay pullable by digest until deleted or
   expired by retention.
-- Not yet: other formats (npm, PyPI, Maven, Cargo, Go modules).
+- Not yet: other formats (Maven, Cargo).
 
 ## Code search
 

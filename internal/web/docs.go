@@ -318,8 +318,34 @@ Alpine / APK repositories (signed with an auto-generated per-owner RSA key):
     PUT    /api/packages/{owner}/alpine/{branch}/{repo}[?replace=1]
     DELETE /api/packages/{owner}/alpine/{branch}/{repo}/{arch}/{file}
 
+npm registry (scoped @scope/name and unscoped packages):
+
+    PUT    /api/packages/{owner}/npm/{pkg}                         publish packument + tarball attachment(s)
+    GET    /api/packages/{owner}/npm/{pkg}                         package metadata (packument)
+    GET    /api/packages/{owner}/npm/{pkg}/-/{filename}            tarball download
+    GET    /api/packages/{owner}/npm/-/package/{pkg}/dist-tags     list dist-tags
+    PUT    /api/packages/{owner}/npm/-/package/{pkg}/dist-tags/{tag}
+    DELETE /api/packages/{owner}/npm/-/package/{pkg}/dist-tags/{tag}
+
+PyPI repository (PEP 503 HTML / PEP 691 JSON simple index + twine upload):
+
+    POST   /api/packages/{owner}/pypi[/][?replace=1]               twine multipart upload (:action=file_upload)
+    GET    /api/packages/{owner}/pypi/simple[/]                    simple index root
+    GET    /api/packages/{owner}/pypi/simple/{name}[/]             simple index for a package
+    GET    /api/packages/{owner}/pypi/files/{name}/{version}/{file}
+
+Go module proxy (GOPROXY protocol with !a case-encoding):
+
+    PUT    /api/packages/{owner}/go/upload[?replace=1]             upload module .zip (inferred from go.mod)
+    PUT    /api/packages/{owner}/go/{module...}/@v/{version}.zip[?replace=1]
+    GET    /api/packages/{owner}/go/{module...}/@v/list
+    GET    /api/packages/{owner}/go/{module...}/@v/{version}.info
+    GET    /api/packages/{owner}/go/{module...}/@v/{version}.mod
+    GET    /api/packages/{owner}/go/{module...}/@v/{version}.zip
+    GET    /api/packages/{owner}/go/{module...}/@latest
+
     GET    /api/v1/packages[/{owner}]                              packages you can read
-    GET    /api/v1/packages/{owner}/{type}/{name}                  tags (with referrers) or files (container|generic|debian|rpm|alpine)
+    GET    /api/v1/packages/{owner}/{type}/{name}                  tags (with referrers) or files (container|generic|debian|rpm|alpine|npm|pypi|go)
     GET    /api/v1/packages/{owner}/usage                          owner storage usage, quota and retention policy
     PUT    /api/v1/packages/{owner}/quota                          {max_bytes?, keep_days?, keep_versions?} (-1 = server default, 0 = unlimited; site admin)
     POST   /api/v1/packages/gc                                     expire old versions and run package garbage collection (site admin)

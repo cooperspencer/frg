@@ -937,4 +937,18 @@ CREATE INDEX lfs_locks_owner ON lfs_locks(owner_id);
 
 ALTER TABLE users ADD COLUMN email_notifications INTEGER NOT NULL DEFAULT 0;
 `,
+
+	// 40: language package registries (npm, PyPI, Go module proxy): per-file
+	// metadata on pkg_files and npm dist-tags.
+	`
+ALTER TABLE pkg_files ADD COLUMN metadata TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE pkg_dist_tags (
+	package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+	tag        TEXT NOT NULL,
+	version    TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (package_id, tag)
+);
+`,
 }

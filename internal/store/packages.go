@@ -16,11 +16,19 @@ const (
 	PkgDebian    = "debian"
 	PkgRPM       = "rpm"
 	PkgAlpine    = "alpine"
+	PkgNPM       = "npm"
+	PkgPyPI      = "pypi"
+	PkgGo        = "go"
 )
 
 // IsLinuxPkg reports whether typ is one of the Linux repository package types.
 func IsLinuxPkg(typ string) bool {
 	return typ == PkgDebian || typ == PkgRPM || typ == PkgAlpine
+}
+
+// IsLangPkg reports whether typ is one of the language package registry types.
+func IsLangPkg(typ string) bool {
+	return typ == PkgNPM || typ == PkgPyPI || typ == PkgGo
 }
 
 // ErrExists: the thing being created already exists.
@@ -91,6 +99,11 @@ func (s *Store) Packages(ctx context.Context, ownerID int64) ([]*Package, error)
 		return s.queryPackages(ctx, pkgSelect+` ORDER BY u.name, p.name, p.type`)
 	}
 	return s.queryPackages(ctx, pkgSelect+` WHERE p.owner_id=? ORDER BY p.name, p.type`, ownerID)
+}
+
+// PackagesByOwnerType lists all packages of a specific type belonging to ownerID.
+func (s *Store) PackagesByOwnerType(ctx context.Context, ownerID int64, typ string) ([]*Package, error) {
+	return s.queryPackages(ctx, pkgSelect+` WHERE p.owner_id=? AND p.type=? ORDER BY p.name`, ownerID, typ)
 }
 
 func (s *Store) TouchPackage(ctx context.Context, id int64) {
@@ -349,7 +362,7 @@ func (s *Store) DeleteTag(ctx context.Context, pkgID int64, tag string) error {
 	return nil
 }
 
-// ------------------------------------------------------------------ generic
+// ------------------------------------------------------------------ generic & language files
 
 type PkgFile struct {
 	PackageID int64
@@ -357,40 +370,45 @@ type PkgFile struct {
 	Filename  string
 	Digest    string
 	Size      int64
+	Metadata  string
 	Creator   string
 	CreatedAt time.Time
 }
 
 func (s *Store) AddFile(ctx context.Context, f *PkgFile) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO pkg_files(package_id,version,filename,digest,size,creator,created_at) VALUES (?,?,?,?,?,?,?)`,
-		f.PackageID, f.Version, f.Filename, f.Digest, f.Size, f.Creator, now())
+	ts := now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pkg_files(package_id,version,filename,digest,size,metadata,creator,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		f.PackageID, f.Version, f.Filename, f.Digest, f.Size, f.Metadata, f.Creator, ts)
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return ErrExists
 	}
 	if err == nil {
+		f.CreatedAt = time.Unix(ts, 0)
 		s.TouchPackage(ctx, f.PackageID)
 	}
 	return err
 }
 
 func (s *Store) UpsertFile(ctx context.Context, f *PkgFile) error {
+	ts := now()
 	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO pkg_files(package_id,version,filename,digest,size,creator,created_at) VALUES (?,?,?,?,?,?,?)
+		INSERT INTO pkg_files(package_id,version,filename,digest,size,metadata,creator,created_at) VALUES (?,?,?,?,?,?,?,?)
 		ON CONFLICT(package_id,version,filename) DO UPDATE SET
-			digest=excluded.digest, size=excluded.size, creator=excluded.creator, created_at=excluded.created_at`,
-		f.PackageID, f.Version, f.Filename, f.Digest, f.Size, f.Creator, now())
+			digest=excluded.digest, size=excluded.size, metadata=excluded.metadata, creator=excluded.creator, created_at=excluded.created_at`,
+		f.PackageID, f.Version, f.Filename, f.Digest, f.Size, f.Metadata, f.Creator, ts)
 	if err == nil {
+		f.CreatedAt = time.Unix(ts, 0)
 		s.TouchPackage(ctx, f.PackageID)
 	}
 	return err
 }
 
-const fileCols = `package_id, version, filename, digest, size, creator, created_at`
+const fileCols = `package_id, version, filename, digest, size, metadata, creator, created_at`
 
 func scanFile(sc interface{ Scan(...any) error }) (*PkgFile, error) {
 	var f PkgFile
 	var c int64
-	if err := sc.Scan(&f.PackageID, &f.Version, &f.Filename, &f.Digest, &f.Size, &f.Creator, &c); err != nil {
+	if err := sc.Scan(&f.PackageID, &f.Version, &f.Filename, &f.Digest, &f.Size, &f.Metadata, &f.Creator, &c); err != nil {
 		return nil, notFound(err)
 	}
 	f.CreatedAt = time.Unix(c, 0)
@@ -399,6 +417,29 @@ func scanFile(sc interface{ Scan(...any) error }) (*PkgFile, error) {
 
 func (s *Store) File(ctx context.Context, pkgID int64, version, filename string) (*PkgFile, error) {
 	return scanFile(s.read.QueryRowContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? AND version=? AND filename=?`, pkgID, version, filename))
+}
+
+// FileByFilename finds a file within pkgID by filename regardless of version.
+func (s *Store) FileByFilename(ctx context.Context, pkgID int64, filename string) (*PkgFile, error) {
+	return scanFile(s.read.QueryRowContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? AND filename=?`, pkgID, filename))
+}
+
+// FilesByVersion lists all files of one version of a package.
+func (s *Store) FilesByVersion(ctx context.Context, pkgID int64, version string) ([]*PkgFile, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT `+fileCols+` FROM pkg_files WHERE package_id=? AND version=? ORDER BY filename`, pkgID, version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*PkgFile
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // Files lists a package's files, newest version first.
@@ -435,6 +476,59 @@ func (s *Store) DeleteFiles(ctx context.Context, pkgID int64, version, filename 
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ------------------------------------------------------------------ dist-tags (npm)
+
+type DistTag struct {
+	Tag       string
+	Version   string
+	UpdatedAt time.Time
+}
+
+func (s *Store) DistTags(ctx context.Context, pkgID int64) ([]DistTag, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT tag, version, updated_at FROM pkg_dist_tags WHERE package_id=? ORDER BY tag`, pkgID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []DistTag
+	for rows.Next() {
+		var t DistTag
+		var u int64
+		if err := rows.Scan(&t.Tag, &t.Version, &u); err != nil {
+			return nil, err
+		}
+		t.UpdatedAt = time.Unix(u, 0)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SetDistTag(ctx context.Context, pkgID int64, tag, version string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO pkg_dist_tags(package_id,tag,version,updated_at) VALUES (?,?,?,?)
+		ON CONFLICT(package_id,tag) DO UPDATE SET version=excluded.version, updated_at=excluded.updated_at`, pkgID, tag, version, now())
+	if err == nil {
+		s.TouchPackage(ctx, pkgID)
+	}
+	return err
+}
+
+func (s *Store) DeleteDistTag(ctx context.Context, pkgID int64, tag string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM pkg_dist_tags WHERE package_id=? AND tag=?`, pkgID, tag)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	s.TouchPackage(ctx, pkgID)
+	return nil
+}
+
+func (s *Store) DeleteDistTagsForVersion(ctx context.Context, pkgID int64, version string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM pkg_dist_tags WHERE package_id=? AND version=?`, pkgID, version)
+	return err
 }
 
 // ------------------------------------------------------------------ GC

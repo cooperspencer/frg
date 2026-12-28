@@ -47,7 +47,7 @@ func (x *packageListCmd) Run(c *CLI) error {
 }
 
 type packageShowCmd struct {
-	Type    string `enum:"container,generic,debian,rpm,alpine," default:"" help:"Package type (container, generic, debian, rpm, alpine) when multiple exist."`
+	Type    string `enum:"container,generic,debian,rpm,alpine,npm,pypi,go," default:"" help:"Package type (container, generic, debian, rpm, alpine, npm, pypi, go) when multiple exist."`
 	Package string `arg:"" placeholder:"owner/name"`
 }
 
@@ -109,12 +109,34 @@ func (x *packageShowCmd) Run(c *CLI) error {
 		if err != nil {
 			return err
 		}
+		if p.Type == store.PkgNPM {
+			if tags, err := c.F.Store.DistTags(c.Ctx, p.ID); err == nil && len(tags) > 0 {
+				var parts []string
+				for _, t := range tags {
+					parts = append(parts, t.Tag+"="+t.Version)
+				}
+				fmt.Fprintf(c.Out, "dist-tags: %s\n", strings.Join(parts, ", "))
+			}
+		}
 		fmt.Fprintln(c.Out)
 		for _, f := range files {
 			fmt.Fprintf(c.Out, "%-12s %-32s %8s  sha256:%s  %s\n", f.Version, f.Filename, human(f.Size), shortDigest(f.Digest), ts(f.CreatedAt))
 		}
 		if len(files) > 0 {
-			fmt.Fprintf(c.Out, "\ndownload: curl -LO %s\n", c.F.GenericURL(p, files[0].Version, files[0].Filename))
+			fmt.Fprintln(c.Out)
+			switch p.Type {
+			case store.PkgNPM:
+				fmt.Fprintf(c.Out, "registry: %s/\n", c.F.NPMBaseURL(p.Owner))
+				fmt.Fprintf(c.Out, "install:  npm install %s\n", p.Name)
+			case store.PkgPyPI:
+				fmt.Fprintf(c.Out, "pip:   pip install --extra-index-url %s %s\n", c.F.PyPISimpleURL(p.Owner), p.Name)
+				fmt.Fprintf(c.Out, "twine: twine upload --repository-url %s/ dist/*\n", c.F.PyPIBaseURL(p.Owner))
+			case store.PkgGo:
+				fmt.Fprintf(c.Out, "proxy: GOPROXY=%s,direct\n", c.F.GoBaseURL(p.Owner))
+				fmt.Fprintf(c.Out, "get:   go get %s@%s\n", p.Name, files[0].Version)
+			default:
+				fmt.Fprintf(c.Out, "download: curl -LO %s\n", c.F.GenericURL(p, files[0].Version, files[0].Filename))
+			}
 		}
 	}
 	return nil
@@ -134,7 +156,7 @@ func linuxChannel(typ string, f *store.LinuxPkgFile) string {
 }
 
 type packageRmCmd struct {
-	Type    string `enum:"container,generic,debian,rpm,alpine," default:"" help:"Package type when multiple exist."`
+	Type    string `enum:"container,generic,debian,rpm,alpine,npm,pypi,go," default:"" help:"Package type when multiple exist."`
 	Package string `arg:"" placeholder:"owner/name"`
 	Version string `arg:"" optional:"" placeholder:"tag|digest|version" help:"Only this tag, digest or version."`
 	File    string `arg:"" optional:"" help:"Only this file of a version."`

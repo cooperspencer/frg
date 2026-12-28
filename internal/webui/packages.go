@@ -69,8 +69,18 @@ func (u *UI) pkgRows(ctx context.Context, p *store.Package) ([]pkgRow, error) {
 		if err != nil {
 			return nil, err
 		}
+		var tagsByVer map[string][]string
+		if p.Type == store.PkgNPM {
+			if tags, err := u.F.Store.DistTags(ctx, p.ID); err == nil && len(tags) > 0 {
+				tagsByVer = make(map[string][]string, len(tags))
+				for _, t := range tags {
+					tagsByVer[t.Version] = append(tagsByVer[t.Version], t.Tag)
+				}
+			}
+		}
 		for _, f := range files {
-			out = append(out, pkgRow{Version: f.Version, File: f.Filename, Digest: f.Digest, Size: f.Size, By: f.Creator, When: f.CreatedAt})
+			kind := strings.Join(tagsByVer[f.Version], ", ")
+			out = append(out, pkgRow{Version: f.Version, File: f.Filename, Digest: f.Digest, Kind: kind, Size: f.Size, By: f.Creator, When: f.CreatedAt})
 		}
 	}
 	return out, nil
@@ -193,6 +203,28 @@ func (u *UI) pkgUsage(p *store.Package, rows []pkgRow) []usage {
 		return []usage{{"Trust the signing key", fmt.Sprintf("curl -fsSL %s/api/packages/%s/alpine/key -o /etc/apk/keys/%s", f.Cfg.HTTP.PublicURL, p.Owner, f.AlpineKeyName(p.Owner))},
 			{"Add this line to /etc/apk/repositories", f.AlpineBaseURL(p.Owner, dist, comp)},
 			{"Install it", "apk add " + p.Name}}
+	case store.PkgNPM:
+		cfg := fmt.Sprintf("npm config set registry %s/", f.NPMBaseURL(p.Owner))
+		if strings.HasPrefix(p.Name, "@") {
+			if scope, _, ok := strings.Cut(p.Name, "/"); ok {
+				cfg = fmt.Sprintf("npm config set %s:registry %s/", scope, f.NPMBaseURL(p.Owner))
+			}
+		}
+		return []usage{{"Configure registry", cfg}, {"Install it", "npm install " + p.Name}}
+	case store.PkgPyPI:
+		return []usage{
+			{"Install with pip", fmt.Sprintf("pip install --extra-index-url %s %s", f.PyPISimpleURL(p.Owner), p.Name)},
+			{"Upload with twine", fmt.Sprintf("twine upload --repository-url %s/ dist/*", f.PyPIBaseURL(p.Owner))},
+		}
+	case store.PkgGo:
+		ver := "latest"
+		if len(rows) > 0 {
+			ver = last.Version
+		}
+		return []usage{
+			{"Configure GOPROXY", fmt.Sprintf("export GOPROXY=%s,direct", f.GoBaseURL(p.Owner))},
+			{"Fetch module", fmt.Sprintf("go get %s@%s", p.Name, ver)},
+		}
 	}
 	return []usage{{"Download it", "curl -LO " + f.GenericURL(p, last.Version, last.File)}}
 }
