@@ -198,7 +198,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
     GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports, merge_blockers,
                                                 merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale
-    GET    .../pulls/{n}/reports                bounded test summaries, failing tests and coverage delta
+    GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body}
@@ -242,7 +242,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 roll back an environment to a previous successful deployment
     GET    .../deployments                      deployment history across all environments (?limit=&before=)
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
-    GET    .../runs/{n}/reports                 bounded test and coverage report summaries for the run
+    GET    .../runs/{n}/reports                 bounded test, coverage and security (SARIF) report summaries for the run
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
                                                 breaks if you lose access meanwhile (works for previous attempts too)
@@ -328,7 +328,7 @@ each job request.
     POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
     POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}
     POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
-    POST /api/v1/runner/jobs/{id}/report?attempt=N      bounded JSON test/coverage summary
+    POST /api/v1/runner/jobs/{id}/report?attempt=N      bounded JSON test/coverage/security summary
 
 ## Git
     git clone http(s)://<host>/<owner>/<repo>.git

@@ -168,44 +168,48 @@ type runDTO struct {
 }
 
 type jobReportDTO struct {
-	Run           int64            `json:"run"`
-	Pipeline      string           `json:"pipeline"`
-	JobID         int64            `json:"job_id"`
-	Job           string           `json:"job"`
-	HasTests      bool             `json:"has_tests,omitempty"`
-	Tests         int              `json:"tests"`
-	Passed        int              `json:"passed"`
-	Failed        int              `json:"failed"`
-	Skipped       int              `json:"skipped"`
-	Coverage      *float64         `json:"coverage,omitempty"`
-	CoverageDelta *float64         `json:"coverage_delta,omitempty"`
-	Covered       int64            `json:"covered,omitempty"`
-	Lines         int64            `json:"lines,omitempty"`
-	BaseCovered   int64            `json:"base_covered,omitempty"`
-	BaseLines     int64            `json:"base_lines,omitempty"`
-	Failures      []ci.TestFailure `json:"failures,omitempty"`
-	Problems      []string         `json:"problems,omitempty"`
-	Summary       string           `json:"summary"`
+	Run           int64                `json:"run"`
+	Pipeline      string               `json:"pipeline"`
+	JobID         int64                `json:"job_id"`
+	Job           string               `json:"job"`
+	HasTests      bool                 `json:"has_tests,omitempty"`
+	Tests         int                  `json:"tests"`
+	Passed        int                  `json:"passed"`
+	Failed        int                  `json:"failed"`
+	Skipped       int                  `json:"skipped"`
+	Coverage      *float64             `json:"coverage,omitempty"`
+	CoverageDelta *float64             `json:"coverage_delta,omitempty"`
+	Covered       int64                `json:"covered,omitempty"`
+	Lines         int64                `json:"lines,omitempty"`
+	BaseCovered   int64                `json:"base_covered,omitempty"`
+	BaseLines     int64                `json:"base_lines,omitempty"`
+	Failures      []ci.TestFailure     `json:"failures,omitempty"`
+	Security      *ci.SecurityReport   `json:"security,omitempty"`
+	SecurityDelta *forge.SecurityDelta `json:"security_delta,omitempty"`
+	Problems      []string             `json:"problems,omitempty"`
+	Summary       string               `json:"summary"`
 }
 
 func toJobReports(in []*forge.JobReport) []jobReportDTO {
 	out := make([]jobReportDTO, 0, len(in))
 	for _, r := range in {
 		dto := jobReportDTO{
-			JobID:       r.JobID,
-			Job:         r.Job,
-			HasTests:    r.HasTests,
-			Tests:       r.Tests,
-			Passed:      r.Passed(),
-			Failed:      r.Failed,
-			Skipped:     r.Skipped,
-			Covered:     r.Covered,
-			Lines:       r.Lines,
-			BaseCovered: r.BaseCovered,
-			BaseLines:   r.BaseLines,
-			Failures:    r.Failures,
-			Problems:    r.Problems,
-			Summary:     r.Summary(),
+			JobID:         r.JobID,
+			Job:           r.Job,
+			HasTests:      r.HasTests,
+			Tests:         r.Tests,
+			Passed:        r.Passed(),
+			Failed:        r.Failed,
+			Skipped:       r.Skipped,
+			Covered:       r.Covered,
+			Lines:         r.Lines,
+			BaseCovered:   r.BaseCovered,
+			BaseLines:     r.BaseLines,
+			Failures:      r.Failures,
+			Security:      r.Security,
+			SecurityDelta: r.BaseSecurity,
+			Problems:      r.Problems,
+			Summary:       r.Summary(),
 		}
 		if r.Run != nil {
 			dto.Run = r.Run.Number

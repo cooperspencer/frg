@@ -290,6 +290,14 @@ func (p *RunPage) renderLog() {
 			if more := rep.Failed - len(rep.Failures); more > 0 {
 				rb.WriteString(p.ctx.St.Faint.Render(fmt.Sprintf("  … and %d more failed test(s)", more)) + "\n")
 			}
+			if rep.Security != nil {
+				for _, f := range rep.Security.Findings {
+					rb.WriteString("  " + renderSecurityFindingLine(p.ctx.St, f) + "\n")
+				}
+				if more := rep.Security.MoreFindings(); more > 0 {
+					rb.WriteString(p.ctx.St.Faint.Render(fmt.Sprintf("  … and %d more security finding(s)", more)) + "\n")
+				}
+			}
 			for _, prob := range rep.Problems {
 				rb.WriteString(p.ctx.St.Faint.Render("  note: "+SanitizeLine(prob)) + "\n")
 			}
@@ -298,6 +306,20 @@ func (p *RunPage) renderLog() {
 	}
 	raw = p.warnings + raw
 	p.log.SetContent(renderTerminal(raw, p.log.Width(), p.ctx.St))
+}
+
+func renderSecurityFindingLine(st *Styles, f ci.SecurityFinding) string {
+	line := SanitizeLine(f.Headline())
+	switch ci.NormalizeSeverity(f.Severity) {
+	case ci.SeverityCritical, ci.SeverityHigh:
+		return st.StatusFail.Render(line)
+	case ci.SeverityMedium:
+		return st.StatusRun.Render(line)
+	case ci.SeverityLow:
+		return st.StatusWait.Render(line)
+	default:
+		return st.Subtle.Render(line)
+	}
 }
 
 // renderTerminal emulates carriage returns (progress bars), strips dangerous

@@ -23,8 +23,9 @@
   {{if and .Repo.CanWrite (terminal .Job.Status) (not .Job.Archived) (ne .Job.Status "skipped")}}<form method="post" action="{{path (printf "%s/runs/%d/retry" .Repo.Path .Run.Number)}}"><input type="hidden" name="job" value="{{.Job.ID}}"><button class="btn">Retry job</button></form>{{end}}
   <a class="btn" href="{{path (printf "%s/runs/%d/jobs/%d/log" .Repo.Path .Run.Number .Job.ID)}}">Raw</a><a class="btn" href="{{path (printf "%s/runs/%d/jobs/%d/spec" .Repo.Path .Run.Number .Job.ID)}}">Definition</a></header>
   {{with .JobReport}}<div class="pad reports">
-    <p><b>Report:</b> <span{{if .Failed}} class="bad-t"{{else}} class="ok-t"{{end}}>{{.Summary}}</span></p>
+    <p><b>Report:</b> <span{{if .HasAlerts}} class="bad-t"{{else if .HasWarnings}} class="warn-t"{{else}} class="ok-t"{{end}}>{{.Summary}}</span></p>
     {{if .Failures}}<ul class="report-fails">{{range .Failures}}<li><span class="bad-t">✗</span> <code>{{.Title}}</code>{{with .Message}} — <span class="meta">{{.}}</span>{{end}}</li>{{end}}{{if .MoreFailures}}<li class="meta">… and {{.MoreFailures}} more failed test(s)</li>{{end}}</ul>{{end}}
+    {{if and .Security .Security.Findings}}<ul class="report-fails">{{range .Security.Findings}}<li><span class="sev sev-{{.Severity}}">{{.Severity}}</span>{{if .New}} <span class="pill bad">new</span>{{end}}{{with .RuleID}} <code>{{.}}</code>{{end}}{{with .Location}} <span class="meta">({{.}})</span>{{end}} — {{.Message}}{{with .Tool}} <span class="meta">[{{.}}]</span>{{end}}</li>{{end}}{{if .Security.MoreFindings}}<li class="meta">… and {{.Security.MoreFindings}} more security finding(s)</li>{{end}}</ul>{{end}}
     {{if .Problems}}<ul class="report-fails">{{range .Problems}}<li class="meta">note: {{.}}</li>{{end}}</ul>{{end}}
   </div>{{end}}
   {{if .Cut}}<p class="none pad">Only the end of this log is shown. Open the raw log for all of it.</p>{{end}}

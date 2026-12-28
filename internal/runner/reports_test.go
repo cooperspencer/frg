@@ -162,6 +162,13 @@ func TestHostileReportsRejected(t *testing.T) {
 		{"go negative stmts", func(r *ci.TestReport, s string) error { return parseGoCoverage(r, strings.NewReader(s)) }, "mode: set\na.go:1.1,2.2 -1 1\n"},
 		{"go bad span", func(r *ci.TestReport, s string) error { return parseGoCoverage(r, strings.NewReader(s)) }, "mode: set\na.go:bad 1 1\n"},
 		{"go huge single line", func(r *ci.TestReport, s string) error { return parseGoCoverage(r, strings.NewReader(s)) }, "mode: set\n" + strings.Repeat("a", 70<<10) + ":1.1,2.2 1 1\n"},
+		{"sarif empty", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, ""},
+		{"sarif invalid json", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, "{not-json"},
+		{"sarif trailing data", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, `{"version":"2.1.0","runs":[]}junk`},
+		{"sarif wrong version", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, `{"version":"1.0.0","runs":[]}`},
+		{"sarif missing runs", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, `{"version":"2.1.0"}`},
+		{"sarif excessive depth", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, strings.Repeat(`{"a":`, ci.MaxReportJSONDepth+5) + "1" + strings.Repeat("}", ci.MaxReportJSONDepth+5)},
+		{"sarif too many runs", func(r *ci.TestReport, s string) error { return parseSARIF(r, strings.NewReader(s)) }, `{"version":"2.1.0","runs":[` + strings.Repeat(`{},`, ci.MaxSARIFRuns) + `{}]}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -195,6 +202,183 @@ func TestHostileReportsRejected(t *testing.T) {
 			t.Errorf("oversized file: err = %v", err)
 		}
 	})
+
+	t.Run("oversized sarif file", func(t *testing.T) {
+		ws := t.TempDir()
+		p := filepath.Join(ws, "big.sarif")
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(ci.MaxSARIFFileSize + 1); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+		root, err := os.OpenRoot(ws)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		var rep ci.TestReport
+		if _, err := parseWorkspaceReportLimit(root, "big.sarif", ci.MaxSARIFFileSize, ci.MaxReportTotalRaw, &rep, parseSARIF); err == nil || !strings.Contains(err.Error(), "size limit") {
+			t.Errorf("oversized sarif file: err = %v", err)
+		}
+	})
+}
+
+func TestParseSARIF(t *testing.T) {
+	// Includes UTF-8 BOM, string & numeric CVSS security-severity on rule & result,
+	// level fallback, ruleIndex lookup, extensions rule, suppressed result, pass result,
+	// and file:// URI normalization.
+	sarif := "\xef\xbb\xbf" + `{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "gosec",
+          "rules": [
+            {
+              "id": "G201",
+              "shortDescription": {"text": "SQL query construction using format string"},
+              "defaultConfiguration": {"level": "error"},
+              "properties": {"security-severity": "9.8"}
+            },
+            {
+              "id": "G401",
+              "defaultConfiguration": {"level": "error"}
+            }
+          ]
+        },
+        "extensions": [
+          {
+            "name": "extra",
+            "rules": [
+              {
+                "id": "EXT1",
+                "properties": {"security-severity": 5.5}
+              }
+            ]
+          }
+        ]
+      },
+      "results": [
+        {
+          "ruleIndex": 0,
+          "message": {"text": "Unsanitized SQL query"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "file://./internal/db/query.go"}, "region": {"startLine": 42}}}]
+        },
+        {
+          "ruleId": "G401",
+          "message": {"text": "Use of weak crypto MD5"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "pkg/hash.go"}, "region": {"startLine": 12}}}]
+        },
+        {
+          "ruleId": "EXT1",
+          "level": "note",
+          "message": {"text": "Medium via numeric CVSS on extension rule"},
+          "locations": [{"physicalLocation": {"artifactLocation": {"uri": "pkg/ext.go"}, "region": {"startLine": 7}}}]
+        },
+        {
+          "ruleId": "L1",
+          "level": "note",
+          "message": {"text": "Low via level note"}
+        },
+        {
+          "ruleId": "I1",
+          "level": "none",
+          "message": {"text": "Info via level none"}
+        },
+        {
+          "ruleId": "SUP1",
+          "level": "error",
+          "message": {"text": "Suppressed finding"},
+          "suppressions": [{"kind": "inSource", "status": "accepted"}]
+        },
+        {
+          "ruleId": "REJ1",
+          "level": "warning",
+          "properties": {"security-severity": "7.5"},
+          "message": {"text": "Rejected suppression still counts"},
+          "suppressions": [{"kind": "inSource", "status": "rejected"}]
+        },
+        {
+          "ruleId": "PASS1",
+          "kind": "pass",
+          "message": {"text": "Passed check should be ignored"}
+        }
+      ]
+    }
+  ]
+}`
+	var rep ci.TestReport
+	if err := parseSARIF(&rep, strings.NewReader(sarif)); err != nil {
+		t.Fatalf("parseSARIF: %v", err)
+	}
+	if rep.Security == nil {
+		t.Fatal("expected non-nil Security report")
+	}
+	s := rep.Security
+	if len(s.Tools) != 1 || s.Tools[0] != "gosec" {
+		t.Errorf("tools = %+v", s.Tools)
+	}
+	if s.Critical != 1 || s.High != 2 || s.Medium != 1 || s.Low != 1 || s.Info != 1 || s.Total() != 6 {
+		t.Errorf("counts = crit=%d high=%d med=%d low=%d info=%d total=%d", s.Critical, s.High, s.Medium, s.Low, s.Info, s.Total())
+	}
+	if len(s.Findings) != 6 {
+		t.Fatalf("findings len = %d", len(s.Findings))
+	}
+	if f := s.Findings[0]; f.Severity != ci.SeverityCritical || f.RuleID != "G201" || f.File != "internal/db/query.go" || f.Line != 42 || f.Tool != "gosec" {
+		t.Errorf("finding[0] = %+v", f)
+	}
+	if f := s.Findings[1]; f.Severity != ci.SeverityHigh || f.RuleID != "G401" {
+		t.Errorf("finding[1] = %+v", f)
+	}
+	if f := s.Findings[2]; f.Severity != ci.SeverityHigh || f.RuleID != "REJ1" {
+		t.Errorf("finding[2] = %+v", f)
+	}
+	if f := s.Findings[3]; f.Severity != ci.SeverityMedium || f.RuleID != "EXT1" {
+		t.Errorf("finding[3] = %+v", f)
+	}
+	if f := s.Findings[4]; f.Severity != ci.SeverityLow || f.RuleID != "L1" {
+		t.Errorf("finding[4] = %+v", f)
+	}
+	if f := s.Findings[5]; f.Severity != ci.SeverityInfo || f.RuleID != "I1" {
+		t.Errorf("finding[5] = %+v", f)
+	}
+}
+
+func TestParseSARIFPriorityAndBounds(t *testing.T) {
+	// 120 low findings followed by 4 critical findings: critical findings must NOT be dropped.
+	var results []string
+	for range 120 {
+		results = append(results, `{"ruleId":"LOW","level":"note","message":{"text":"low finding"}}`)
+	}
+	for range 4 {
+		results = append(results, `{"ruleId":"CRIT","level":"error","properties":{"security-severity":"9.9"},"message":{"text":"crit \u001b[31m<script>"}}`)
+	}
+	sarif := `{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"trivy"}},"results":[` + strings.Join(results, ",") + `]}]}`
+
+	var rep ci.TestReport
+	if err := parseSARIF(&rep, strings.NewReader(sarif)); err != nil {
+		t.Fatalf("parseSARIF: %v", err)
+	}
+	s := rep.Security
+	if s.Critical != 4 || s.Low != 120 || s.Total() != 124 {
+		t.Errorf("counts = crit=%d low=%d total=%d", s.Critical, s.Low, s.Total())
+	}
+	if len(s.Findings) != ci.MaxSecurityFindings {
+		t.Fatalf("retained = %d, want %d", len(s.Findings), ci.MaxSecurityFindings)
+	}
+	for i := range 4 {
+		if s.Findings[i].Severity != ci.SeverityCritical {
+			t.Errorf("finding[%d] severity = %s, want critical", i, s.Findings[i].Severity)
+		}
+		if strings.Contains(s.Findings[i].Message, "\x1b") {
+			t.Errorf("ANSI leaked: %q", s.Findings[i].Message)
+		}
+	}
 }
 
 func TestCollectReportsWorkspaceConfinementAndUpload(t *testing.T) {
@@ -213,6 +397,9 @@ func TestCollectReportsWorkspaceConfinementAndUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(ws, "cover.out"), []byte("mode: set\np/a.go:1.1,2.2 4 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws, "scan.sarif"), []byte(`{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"gosec"}},"results":[{"ruleId":"G101","level":"error","message":{"text":"Hardcoded creds"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"auth.go"},"region":{"startLine":9}}}]}]}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,6 +424,7 @@ func TestCollectReportsWorkspaceConfinementAndUpload(t *testing.T) {
 			Reports: &ci.Reports{
 				JUnit:      ci.StringList{"out/*.xml"},
 				GoCoverage: ci.StringList{"cover.out"},
+				SARIF:      ci.StringList{"scan.sarif"},
 			},
 		},
 	}
@@ -252,6 +440,9 @@ func TestCollectReportsWorkspaceConfinementAndUpload(t *testing.T) {
 	}
 	if len(uploaded.Failures) != 1 || uploaded.Failures[0].Name != "TestBad" || uploaded.Failures[0].Message != "boom" {
 		t.Errorf("failures = %+v", uploaded.Failures)
+	}
+	if uploaded.Security == nil || uploaded.Security.High != 1 || len(uploaded.Security.Findings) != 1 || uploaded.Security.Findings[0].RuleID != "G101" {
+		t.Errorf("security = %+v", uploaded.Security)
 	}
 	// The symlink escaping workspace must have been recorded as a problem and NEVER read.
 	if len(uploaded.Problems) != 1 || !strings.Contains(uploaded.Problems[0], "escape.xml") {
