@@ -84,7 +84,7 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		return err
 	}
 	w := c.table()
-	fmt.Fprintln(w, "ID\tJOB\tATTEMPT\tSTATUS\tRUNNER\tDURATION")
+	fmt.Fprintln(w, "ID\tJOB\tENV\tATTEMPT\tSTATUS\tRUNNER\tDURATION")
 	for _, j := range jobs {
 		attempt := strconv.Itoa(j.Attempt)
 		if j.RetryReason != "" {
@@ -93,7 +93,7 @@ func (x *ciViewCmd) Run(c *CLI) error {
 		if j.Archived {
 			attempt += " (previous)"
 		}
-		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, attempt, j.Status, j.Runner, j.Duration())
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\t%s\n", j.ID, j.Name, j.Environment, attempt, j.Status, j.Runner, j.Duration())
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -109,6 +109,9 @@ func (x *ciViewCmd) Run(c *CLI) error {
 	for _, j := range jobs {
 		if j.ManualBy != "" {
 			fmt.Fprintf(c.Out, "%s (#%d): started by %s\n", j.Name, j.ID, j.ManualBy)
+		}
+		if j.Environment != "" && j.ApprovedBy != "" {
+			fmt.Fprintf(c.Out, "%s (#%d): environment %s approved by %s\n", j.Name, j.ID, j.Environment, j.ApprovedBy)
 		}
 		if s := waiting[j.ID]; s != "" {
 			fmt.Fprintf(c.Out, "%s: %s\n", j.Name, s)

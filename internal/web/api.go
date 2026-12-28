@@ -223,20 +223,24 @@ func toJobReports(in []*forge.JobReport) []jobReportDTO {
 }
 
 type jobDTO struct {
-	ID          int64      `json:"id"`
-	Key         string     `json:"key"`
-	Name        string     `json:"name"`
-	Status      string     `json:"status"`
-	Runner      string     `json:"runner,omitempty"`
-	ExitCode    int        `json:"exit_code"`
-	Attempt     int        `json:"attempt"`
-	RetryReason string     `json:"retry_reason,omitempty"`
-	ManualBy    string     `json:"manual_by,omitempty"`
-	DueAt       *time.Time `json:"due_at,omitempty"`
-	Needs       []string   `json:"needs,omitempty"`
-	Started     *time.Time `json:"started_at,omitempty"`
-	Finished    *time.Time `json:"finished_at,omitempty"`
-	Waiting     string     `json:"waiting,omitempty"` // queued, manual or delayed: what for
+	ID             int64      `json:"id"`
+	Key            string     `json:"key"`
+	Name           string     `json:"name"`
+	Status         string     `json:"status"`
+	Runner         string     `json:"runner,omitempty"`
+	ExitCode       int        `json:"exit_code"`
+	Attempt        int        `json:"attempt"`
+	RetryReason    string     `json:"retry_reason,omitempty"`
+	ManualBy       string     `json:"manual_by,omitempty"`
+	Environment    string     `json:"environment,omitempty"`
+	EnvironmentURL string     `json:"environment_url,omitempty"`
+	ApprovedBy     string     `json:"approved_by,omitempty"`
+	ApprovedAt     *time.Time `json:"approved_at,omitempty"`
+	DueAt          *time.Time `json:"due_at,omitempty"`
+	Needs          []string   `json:"needs,omitempty"`
+	Started        *time.Time `json:"started_at,omitempty"`
+	Finished       *time.Time `json:"finished_at,omitempty"`
+	Waiting        string     `json:"waiting,omitempty"` // queued, review, manual or delayed: what for
 }
 
 func optTime(t time.Time) *time.Time {
@@ -254,7 +258,9 @@ func toRun(r *store.Run) runDTO {
 
 func toJob(j *store.Job) jobDTO {
 	return jobDTO{ID: j.ID, Key: j.Key, Name: j.Name, Status: j.Status, Runner: j.Runner, ExitCode: j.ExitCode, Attempt: j.Attempt,
-		RetryReason: j.RetryReason, ManualBy: j.ManualBy, DueAt: optTime(j.DueAt), Needs: j.Needs, Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
+		RetryReason: j.RetryReason, ManualBy: j.ManualBy, Environment: j.Environment, EnvironmentURL: j.EnvironmentURL,
+		ApprovedBy: j.ApprovedBy, ApprovedAt: optTime(j.ApprovedAt), DueAt: optTime(j.DueAt), Needs: j.Needs,
+		Started: optTime(j.StartedAt), Finished: optTime(j.FinishedAt)}
 }
 
 // ---------------------------------------------------------------- routes
@@ -359,10 +365,23 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/runs/{n}/rerun", "ci:write", s.rerunRun)
 	h("POST "+R+"/runs/{n}/jobs/{id}/start", "ci:write", s.startJob)
 	h("POST "+R+"/runs/{n}/jobs/{id}/retry", "ci:write", s.retryJob)
+	h("POST "+R+"/runs/{n}/jobs/{id}/approve", "ci:write", s.approveDeployment)
+	h("POST "+R+"/runs/{n}/jobs/{id}/reject", "ci:write", s.rejectDeployment)
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
 	h("GET "+R+"/runs/{n}/reports", "ci:read", s.listRunReports)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
+
+	h("GET "+R+"/environments", "ci:read", s.listEnvironments)
+	h("GET "+R+"/environments/{env}", "ci:read", s.getEnvironment)
+	h("PUT "+R+"/environments/{env}", "admin", s.putEnvironment)
+	h("DELETE "+R+"/environments/{env}", "admin", s.deleteEnvironment)
+	h("GET "+R+"/environments/{env}/secrets", "admin", s.listEnvironmentSecrets)
+	h("PUT "+R+"/environments/{env}/secrets/{name}", "admin", s.putEnvironmentSecret)
+	h("DELETE "+R+"/environments/{env}/secrets/{name}", "admin", s.deleteEnvironmentSecret)
+	h("GET "+R+"/environments/{env}/deployments", "ci:read", s.listDeployments)
+	h("POST "+R+"/environments/{env}/deployments/{id}/rollback", "ci:write", s.rollbackDeployment)
+	h("GET "+R+"/deployments", "ci:read", s.listDeployments)
 
 	h("GET "+R+"/mirrors", "admin", s.listMirrors)
 	h("POST "+R+"/mirrors", "admin", s.createMirror)

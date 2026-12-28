@@ -245,16 +245,34 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 	var runners []*store.Runner
 	why, checked := "", false
 	for _, j := range jobs {
+		if j.Status == store.StatusReview {
+			out[j.ID] = "Waiting for deployment approval for " + j.Environment + "."
+			continue
+		}
 		if j.Status == store.StatusManual {
 			out[j.ID] = "Waiting for a writer to start this job."
 			continue
 		}
 		if j.Status == store.StatusDelayed {
-			out[j.ID] = "Waiting until " + j.DueAt.UTC().Format(time.RFC3339) + "."
+			if j.EnvWaited && j.Environment != "" {
+				out[j.ID] = "Waiting for environment " + j.Environment + " timer until " + j.DueAt.UTC().Format(time.RFC3339) + "."
+			} else {
+				out[j.ID] = "Waiting until " + j.DueAt.UTC().Format(time.RFC3339) + "."
+			}
 			continue
 		}
 		if j.Status != store.StatusQueued {
 			continue
+		}
+		if j.Environment != "" {
+			if j.EnvironmentID == 0 {
+				out[j.ID] = "Environment " + j.Environment + " no longer exists."
+				continue
+			}
+			if busy, err := f.Store.EnvironmentBusy(ctx, j.EnvironmentID, j.ID); err == nil && busy {
+				out[j.ID] = "Waiting for an active deployment to " + j.Environment + " to finish."
+				continue
+			}
 		}
 		if runners == nil {
 			var err error

@@ -1,0 +1,21 @@
+{{define "content"}}
+<div class="bar">
+  <h1>Deployments{{with .SelectedEnv}} · {{.}}{{end}}</h1>
+  <span class="grow"></span>
+  {{if .Repo.IsAdmin}}<a class="btn" href="{{path .Repo.Path}}/settings/environments">Configure environments</a>{{end}}
+</div>
+{{if .Envs}}<nav class="tabs sub" aria-label="Environments">
+  <a href="{{path .Repo.Path}}/deployments"{{if eq .SelectedEnv ""}} aria-current="page"{{end}}>All</a>
+  {{range .Envs}}<a href="{{path $.Repo.Path}}/deployments?env={{.Name}}"{{if eq $.SelectedEnv .Name}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+</nav>{{end}}
+{{if .Deployments}}<ul class="list">{{range .Deployments}}<li class="row">
+  <span class="stc">{{template "status" .Status}}</span>
+  <span class="grow">
+    <span class="ti"><a href="{{path (printf "%s/runs/%d" $.Repo.Path .RunNumber)}}?job={{.JobID}}">#{{.ID}} · {{.Environment}}</a>{{if .RollbackOf}} <span class="pill">rollback of #{{.RollbackOf}}</span>{{end}}</span>
+    <span class="meta">run #{{.RunNumber}} · job #{{.JobID}} (attempt {{.Attempt}}) · <code>{{ref .Ref}}</code> · <a href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}"><code>{{sha .SHA}}</code></a>{{with .Actor}} · by {{.}}{{end}}{{with .Approver}} · approved by {{.}}{{end}}{{with .RejectedBy}} · rejected by {{.}}{{end}}{{with .RejectComment}} ({{.}}){{end}}{{with .URL}} · <a href="{{.}}" rel="noopener noreferrer">{{.}}</a>{{end}}</span>
+  </span>
+  <span class="when">{{template "time" .CreatedAt}}</span>
+  {{if and $.Repo.CanWrite (eq .Status "success")}}<form method="post" action="{{path $.Repo.Path}}/deployments/rollback"><input type="hidden" name="env" value="{{.Environment}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">Rollback</button></form>{{end}}
+</li>{{end}}</ul>
+{{else}}<p class="empty">No deployments recorded yet.</p>{{end}}
+{{end}}

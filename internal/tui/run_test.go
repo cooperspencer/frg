@@ -203,3 +203,111 @@ func TestRunPageStartManualJob(t *testing.T) {
 		t.Fatalf("started view missing starter:\n%s", v)
 	}
 }
+
+func TestRunPageDeploymentApprovalAndRejection(t *testing.T) {
+	cfg := config.Default()
+	cfg.DataDir = t.TempDir()
+	f, err := forge.New(cfg, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	ctx := context.Background()
+	admin, err := f.Store.CreateUser(ctx, "admin", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approver, err := f.Store.CreateUser(ctx, "approver", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := f.CreateRepo(ctx, admin, "admin", "app", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetCollaborator(ctx, r.ID, approver.ID, "write"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.SetEnvironment(ctx, admin, r, store.Environment{
+		Name:      "production",
+		Refs:      []string{"refs/heads/main"},
+		Approvers: []string{"approver"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "deploy", Ref: "refs/heads/main", SHA: "abc12345"}, admin.ID, []store.NewJob{
+		{Key: "deploy", Name: "deploy", Spec: `{"environment":"production"}`, Blocked: true, Environment: "production"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CI.Advance(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	st := stylesFor(colorprofile.TrueColor)
+	t.Cleanup(st.Close)
+	p := NewRunPage(&Ctx{F: f, User: approver, St: st, Ctx: ctx}, r, run)
+	t.Cleanup(p.Close)
+	p.SetSize(140, 20)
+	p.Init()
+	v := ansi.Strip(p.View())
+	if !strings.Contains(v, "[production]") || !strings.Contains(v, "Waiting for deployment approval for production") {
+		t.Fatalf("review view:\n%s", v)
+	}
+	// Press A -> confirm dialog -> confirm approves the deployment.
+	_, cmd := p.Update(tea.KeyPressMsg{Code: 'A', Text: "A"})
+	if cmd == nil {
+		t.Fatal("A key returned nil cmd")
+	}
+	pm, ok := cmd().(pushMsg)
+	if !ok {
+		t.Fatalf("expected pushMsg for confirm dialog")
+	}
+	cp, ok := pm.p.(*ConfirmPage)
+	if !ok {
+		t.Fatalf("expected *ConfirmPage, got %T", pm.p)
+	}
+	cp.onYes()()
+	jobs, err := f.Store.Jobs(ctx, run.ID)
+	if err != nil || len(jobs) != 1 || jobs[0].Status != store.StatusQueued || jobs[0].ApprovedBy != "approver" {
+		t.Fatalf("after approving: %+v %v", jobs, err)
+	}
+	p.reload()
+	if v := ansi.Strip(p.View()); !strings.Contains(v, "approved by approver") {
+		t.Fatalf("approved view missing approver:\n%s", v)
+	}
+
+	// Second run: press x -> reject form -> rejects deployment.
+	run2, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "deploy", Ref: "refs/heads/main", SHA: "def67890"}, admin.ID, []store.NewJob{
+		{Key: "deploy", Name: "deploy", Spec: `{"environment":"production"}`, Blocked: true, Environment: "production"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.CI.Advance(ctx, run2.ID); err != nil {
+		t.Fatal(err)
+	}
+	p2 := NewRunPage(&Ctx{F: f, User: approver, St: st, Ctx: ctx}, r, run2)
+	t.Cleanup(p2.Close)
+	p2.SetSize(140, 20)
+	p2.Init()
+	_, xcmd := p2.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	if xcmd == nil {
+		t.Fatal("x key returned nil cmd")
+	}
+	xpm, ok := xcmd().(pushMsg)
+	if !ok {
+		t.Fatalf("expected pushMsg for reject form")
+	}
+	fp, ok := xpm.p.(*FormPage)
+	if !ok {
+		t.Fatalf("expected *FormPage, got %T", xpm.p)
+	}
+	if _, err := fp.submit(map[string]string{"Reason": "not ready"}); err != nil {
+		t.Fatalf("reject submit: %v", err)
+	}
+	jobs2, _ := f.Store.Jobs(ctx, run2.ID)
+	if len(jobs2) != 1 || jobs2[0].Status != store.StatusCancelled {
+		t.Fatalf("after rejecting: %+v", jobs2)
+	}
+}

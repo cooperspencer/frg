@@ -74,14 +74,20 @@ type BackupResult struct {
 	Problems []string
 }
 
+type repoKey struct {
+	id   int64
+	wiki bool
+}
+
 type backup struct {
-	*Forge // only with Cfg, Store and Log
-	ctx    context.Context
-	snap   *store.Store
-	tmp    string // for the snapshot and the refs
-	out    *archiveWriter
-	res    *BackupResult
-	noRefs map[int64]error // why saveRefs failed, by repository
+	*Forge  // only with Cfg, Store and Log
+	ctx     context.Context
+	snap    *store.Store
+	tmp     string // for the snapshot and the refs
+	out     *archiveWriter
+	res     *BackupResult
+	noRefs  map[int64]error         // why saveRefs failed, by repository
+	repoCfg map[repoKey]os.FileInfo // config stat at saveRefs time, to detect reused repo IDs
 }
 
 // Backup writes a backup of cfg's data directory to w.
@@ -96,7 +102,7 @@ func Backup(ctx context.Context, cfg *config.Config, log zerolog.Logger, w io.Wr
 		return nil, err
 	}
 	defer lock.Close()
-	b := &backup{Forge: &Forge{Cfg: cfg, Store: live, Log: log}, ctx: ctx, tmp: cfg.Path(".backup"), res: &BackupResult{}, noRefs: map[int64]error{}}
+	b := &backup{Forge: &Forge{Cfg: cfg, Store: live, Log: log}, ctx: ctx, tmp: cfg.Path(".backup"), res: &BackupResult{}, noRefs: map[int64]error{}, repoCfg: map[repoKey]os.FileInfo{}}
 	if err := os.RemoveAll(b.tmp); err != nil { // of one that was killed
 		return nil, err
 	}
@@ -168,7 +174,16 @@ func (b *backup) snapshot() error {
 		b.snap.Close()
 		return err
 	}
-	for _, r := range repos { // created in between
+	for _, r := range repos { // created in between, or repo ID reused after delete
+		if saved[r.ID] {
+			if cfg, ok := b.repoCfg[repoKey{r.ID, false}]; ok {
+				if cur, err := os.Stat(filepath.Join(b.RepoPath(r), "config")); err == nil && sameConfig(cfg, cur) {
+					continue
+				}
+			}
+			delete(saved, r.ID)
+			delete(b.noRefs, r.ID)
+		}
 		save(r)
 	}
 	return nil
@@ -186,10 +201,17 @@ func (b *backup) refsDir(r *store.Repo, wiki bool) string {
 func (b *backup) saveRefs(r *store.Repo) error {
 	for _, wiki := range []bool{false, true} {
 		dir := b.refsDir(r, wiki)
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return err
 		}
 		err := b.inRepo(r, wiki, func(path string) error {
+			cfgInfo, err := os.Stat(filepath.Join(path, "config"))
+			if err != nil {
+				return err
+			}
 			for _, name := range []string{"config", "HEAD"} {
 				c, err := os.ReadFile(filepath.Join(path, name))
 				if err != nil {
@@ -206,7 +228,11 @@ func (b *backup) saveRefs(r *store.Repo) error {
 			if err != nil {
 				return err
 			}
-			return errors.Join(gitx.Open(path).WriteRefs(b.ctx, f), f.Close())
+			if err := errors.Join(gitx.Open(path).WriteRefs(b.ctx, f), f.Close()); err != nil {
+				return err
+			}
+			b.repoCfg[repoKey{r.ID, wiki}] = cfgInfo
+			return nil
 		})
 		if err != nil {
 			os.RemoveAll(dir)
@@ -233,11 +259,11 @@ func (b *backup) inRepo(r *store.Repo, wiki bool, fn func(path string) error) er
 		if wiki {
 			path = b.WikiPath(now)
 		}
-		if err = fn(path); err == nil || b.ctx.Err() != nil {
+		if err = fn(path); err == nil || b.ctx.Err() != nil || errors.Is(err, store.ErrNotFound) {
 			return err
 		}
-		if fileExists(filepath.Join(path, "HEAD")) {
-			return err // not because of a new name
+		if cur, cerr := b.Store.RepoByID(b.ctx, r.ID); cerr == nil && cur.FullName() == now.FullName() && fileExists(filepath.Join(path, "HEAD")) {
+			return err // not because of a rename or deletion
 		}
 		if wiki && now.FullName() == name && fileExists(b.RepoPath(now)) {
 			return errNoWiki
@@ -299,6 +325,12 @@ func (b *backup) writeRepo(r *store.Repo) error {
 		}
 		done := map[string]bool{}
 		copyObjects := func(from string) error {
+			savedCfg, hasCfg := b.repoCfg[repoKey{r.ID, wiki}]
+			if curCfg, err := os.Stat(filepath.Join(from, "config")); err != nil {
+				return err
+			} else if hasCfg && !sameConfig(savedCfg, curCfg) {
+				return store.ErrNotFound // deleted and rowid reused by another repo
+			}
 			if !fileExists(filepath.Join(from, "HEAD")) {
 				return os.ErrNotExist
 			}
@@ -308,8 +340,21 @@ func (b *backup) writeRepo(r *store.Repo) error {
 			err := gitx.Open(from).CopyObjects(b.ctx, done, func(name string) error {
 				return b.out.file(b.rel(path, name), filepath.Join(from, name))
 			})
-			if err == nil && !fileExists(filepath.Join(from, "HEAD")) {
-				err = os.ErrNotExist // it was moved away in between
+			if err == nil {
+				cur, dberr := b.Store.RepoByID(b.ctx, r.ID)
+				if dberr != nil {
+					return dberr // deleted while copying objects
+				}
+				curPath := b.RepoPath(cur)
+				if wiki {
+					curPath = b.WikiPath(cur)
+				}
+				if curCfg, cerr := os.Stat(filepath.Join(from, "config")); cerr == nil && hasCfg && !sameConfig(savedCfg, curCfg) {
+					return store.ErrNotFound // deleted and rowid reused while copying objects
+				}
+				if curPath != from || !fileExists(filepath.Join(from, "HEAD")) {
+					err = os.ErrNotExist // renamed or moved away in between
+				}
 			}
 			return err
 		}
@@ -336,6 +381,10 @@ func (b *backup) writeRepo(r *store.Repo) error {
 		b.res.Repos++
 	}
 	return nil
+}
+
+func sameConfig(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime())
 }
 
 // rel is the name in the archive of a file in the data directory.

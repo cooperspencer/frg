@@ -644,10 +644,11 @@ anchors there.
 
 ### Secrets
 
-- **Scopes**: repository secrets (repo admins), and user/organization secrets that every
-  repository of that owner inherits (the user, or the org's owners). A repository secret overrides
-  an inherited one with the same name. Manage them in the TUI (repo Settings, Orgs › Secrets,
-  Account), with `ssh host secret set|list|protect|unprotect|rm owner/name|owner …`, or the API.
+- **Scopes**: environment secrets (repo admins, scoped to one deployment environment),
+  repository secrets (repo admins), and user/organization secrets that every
+  repository of that owner inherits (the user, or the org's owners). Environment secrets override
+  repository secrets, which override inherited owner secrets of the same name. Manage them in the TUI (repo Settings, Orgs › Secrets,
+  Account), with `ssh host secret set|list|protect|unprotect|rm owner/name|owner …`, `ssh host env secret …`, or the API.
 - **Names** are upper-cased: letters, digits and `_`, not starting with a digit. `CI`, `FRG_*` and
   `MATRIX_*` are reserved.
 - **Least exposure**: a job receives only the secrets it lists under `secrets:`, as environment
@@ -666,8 +667,75 @@ anchors there.
   branch or tag pattern, look at what already matches it: those branches and tags count from then on.
   Repository admins decide the rules, so they can also reach the owner's protected secrets.
 - **Fork PRs** run the pipeline **without secrets**, and their job token can't push packages.
-- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner and name.
+- **Encrypted at rest** with AES-256-GCM, each value bound to its repository/owner/environment and name.
+  Included in backups, verification, restores, and `frg admin rekey`.
   See [Security notes](#security-notes) for where the key lives.
+
+### Deployment environments
+
+Configure named deployment environments (such as `staging` or `production`) per repository to
+control which branches or tags may deploy, require approvals, isolate environment-scoped secrets,
+serialize active deployments, and track deployment history with rollback.
+
+Reference an environment on a job in `.frg.yml` (supports `${{ matrix.* }}` interpolation):
+
+```yaml
+jobs:
+  deploy:
+    image: alpine:3.20
+    needs: [test]
+    environment:
+      name: production
+      url: https://app.example.com
+    secrets: [PROD_DEPLOY_KEY]
+    steps:
+      - ./scripts/deploy.sh
+```
+
+Or use the shorthand `environment: production`. Jobs with `environment:` are treated as
+deployments and are never automatically retried or requeued if a runner disappears.
+
+- **Allowed branches and tags**: restrict an environment to specific branch or tag patterns
+  (for example `refs/heads/main`, `refs/tags/v*`, or bare branch globs like `release/*`).
+  Deployments from disallowed refs fail closed before claiming a runner. Pull requests
+  (including fork PRs) can never deploy to environments or access environment secrets.
+  Enable `--protected` (`protected_only`) to additionally require a matching
+  [branch or tag protection rule](#branch-protection).
+- **Required approvers & no self-approval**: list repository writers or admins who may approve
+  deployments to the environment. When approvers are configured, deployment jobs pause in the
+  `review` state—consuming no runner, surviving server restarts, and withholding all secrets
+  until approved. Each approval is bound to the exact commit SHA, job attempt ID, and
+  environment revision; modifying environment policy or secrets expires pending approvals before
+  a runner can claim the job. By default, **self-approval is refused**: the user who pushed,
+  started, retried, or triggered a rollback cannot approve their own deployment. Pass
+  `--allow-self-approve` (or tick *Allow self-approval* in the web UI/TUI) to explicitly opt in
+  on single-user installations.
+- **Wait timer**: optionally configure a wait timer (`--wait 5m`) using the server's single
+  persisted timer. Environment wait timers survive restarts and cannot be skipped via manual job
+  start.
+- **One deployment at a time**: active deployments to the same environment are serialized—a
+  newer deployment queues cleanly until the active deployment finishes. Different environments
+  deploy independently.
+- **Environment-scoped secrets**: secrets set on an environment override repository and owner
+  secrets of the same name for jobs targeting that environment. They are encrypted at rest with
+  AES-256-GCM (included in backups, verification, and `frg admin rekey`) and are never sent to a
+  runner until the deployment is approved and actively running.
+- **Deployment history & rollback**: every deployment records its deployment ID, environment,
+  run/job/attempt, commit SHA, ref, actor, approver or rejector, URL, status, and timestamps.
+  Roll back an environment to any previous successful deployment from history; rollback starts a
+  fresh deployment attempt for that commit and saved job spec, records who triggered the
+  rollback, and enforces all current environment rules and approvals.
+- **Interfaces**:
+  - **SSH CLI**: `env list|set|rm`, `env secret list|set|rm`, `env deployments`, `env approve`,
+    `env reject`, `env rollback`, plus environment and approval status in `ci view`.
+  - **Web UI**: *Settings › Environments* (configure environments and environment secrets),
+    *Pipelines › Deployments* (history and rollback), and *Approve deployment* / *Reject* buttons
+    on the run page.
+  - **TUI**: `A` / `x` on the run page to approve or reject a waiting deployment, `D` on the
+    Pipelines tab for deployment history and rollback, and `E` / `enter` on the Settings tab to
+    configure environments and environment secrets.
+  - **REST API**: `/api/v1/repos/{owner}/{repo}/environments/...`,
+    `/deployments`, and `/runs/{n}/jobs/{id}/approve|reject` (see `/api/v1/docs`).
 
 ### Mirrors
 

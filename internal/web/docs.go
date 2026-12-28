@@ -70,6 +70,14 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RedeliverWebhook | POST .../hooks/{id}/deliveries/{delivery}/redeliver | admin | yes | yes | yes |
 | StartJob | POST .../runs/{n}/jobs/{id}/start | ci:write | yes | yes | yes |
 | RetryJob | POST .../runs/{n}/jobs/{id}/retry | ci:write | yes | yes | yes |
+| SetEnvironment | PUT .../environments/{env} | admin | yes | yes | yes |
+| DeleteEnvironment | DELETE .../environments/{env} | admin | yes | yes | yes |
+| SetEnvironmentSecret | PUT .../environments/{env}/secrets/{name} | admin | yes | yes | yes |
+| DeleteEnvironmentSecret | DELETE .../environments/{env}/secrets/{name} | admin | yes | yes | yes |
+| ApproveDeployment | POST .../runs/{n}/jobs/{id}/approve | ci:write | yes | yes | yes |
+| RejectDeployment | POST .../runs/{n}/jobs/{id}/reject | ci:write | yes | yes | yes |
+| Deployments | GET .../environments/{env}/deployments | ci:read | yes | yes | yes |
+| RollbackDeployment | POST .../environments/{env}/deployments/{id}/rollback | ci:write | yes | yes | yes |
 
 ## Code search
     GET    /api/v1/search/code?q=&repo=owner/name&limit=
@@ -220,6 +228,19 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../runs/{n}/rerun?failed=true
     POST   .../runs/{n}/jobs/{id}/start         start one waiting manual (or delayed) job
     POST   .../runs/{n}/jobs/{id}/retry         retry one current finished job (and its skipped dependents)
+    POST   .../runs/{n}/jobs/{id}/approve       approve a deployment job waiting for review
+    POST   .../runs/{n}/jobs/{id}/reject        {comment?} reject a deployment job waiting for review
+    GET    .../environments                     list deployment environments (readers)
+    GET    .../environments/{env}               get one deployment environment (readers)
+    PUT    .../environments/{env}               {url?, refs?, approvers?, wait_seconds?, allow_self_approve?, protected_only?} (repo admin)
+    DELETE .../environments/{env}               delete an environment and its secrets (repo admin)
+    GET    .../environments/{env}/secrets       list environment secret names (repo admin)
+    PUT    .../environments/{env}/secrets/{name} {value} set an environment-scoped secret (repo admin)
+    DELETE .../environments/{env}/secrets/{name} delete an environment-scoped secret (repo admin)
+    GET    .../environments/{env}/deployments   deployment history for an environment (?limit=&before=)
+    POST   .../environments/{env}/deployments/{id}/rollback
+                                                roll back an environment to a previous successful deployment
+    GET    .../deployments                      deployment history across all environments (?limit=&before=)
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
     GET    .../runs/{n}/reports                 bounded test and coverage report summaries for the run
     GET    .../artifacts/{id}                   download

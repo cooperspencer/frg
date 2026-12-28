@@ -208,6 +208,7 @@ func (u *UI) routes() {
 	h(R+"/board", u.board)
 	h(R+"/runs", u.runs)
 	h(R+"/runs/{n}", u.run)
+	h(R+"/deployments", u.deployments)
 	h(R+"/releases", u.releases)
 	h(R+"/wiki", u.wiki)
 	h(R+"/wiki/{page...}", u.wiki)
@@ -241,6 +242,7 @@ func (u *UI) routes() {
 	me("POST", R+"/wiki", u.saveWiki)
 	me("POST", R+"/wiki/{page...}", u.saveWiki)
 	me("POST", R+"/runs/{n}/{action}", u.runAction)
+	me("POST", R+"/deployments/rollback", u.rollbackDeployment)
 	for _, m := range []*http.ServeMux{u.mux, u.sys} {
 		m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { u.fail(w, r, store.ErrNotFound) })
 	}
@@ -248,7 +250,7 @@ func (u *UI) routes() {
 
 // repoPages are the path segments after owner/name that belong to the web UI.
 var repoPages = map[string]bool{"tree": true, "blob": true, "raw": true, "commits": true, "commit": true, "branches": true,
-	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "releases": true, "wiki": true, "fork": true, "watch": true,
+	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "deployments": true, "releases": true, "wiki": true, "fork": true, "watch": true,
 	"settings": true, "packages": true, "activity": true}
 
 // Owns reports whether a request is certainly for a web page. Ask before

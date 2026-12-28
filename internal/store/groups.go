@@ -33,8 +33,19 @@ func (s *Store) SupersededRuns(ctx context.Context, r *Run) ([]int64, error) {
 
 // StopMatrix cancels the remaining cells after a fail-fast failure.
 func (s *Store) StopMatrix(ctx context.Context, runID int64, key string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET cancel_req=1,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET cancel_req=1,
  status=CASE WHEN status='running' THEN status ELSE 'cancelled' END
- WHERE run_id=? AND key=? AND archived=0 AND status IN ('queued','blocked','manual','delayed','running')`, runID, key)
-	return err
+ WHERE run_id=? AND key=? AND archived=0 AND status IN ('queued','blocked','manual','delayed','review','running')`, runID, key); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE deployments SET status='cancelled', finished_at=?
+ WHERE run_id=? AND status IN ('waiting','review','queued') AND job_id IN (SELECT id FROM jobs WHERE run_id=? AND key=? AND status='cancelled')`, now(), runID, runID, key); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

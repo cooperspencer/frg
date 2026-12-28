@@ -48,6 +48,7 @@ type root struct {
 	Board         boardCmds   `cmd:"" help:"Kanban board columns."`
 	Release       releaseCmds `cmd:"" help:"Releases."`
 	CI            ciCmds      `cmd:"" name:"ci" help:"Pipelines and runs."`
+	Env           envCmds     `cmd:"" name:"env" help:"Deployment environments, approvals, secrets and history."`
 	Mirror        mirrorCmds  `cmd:"" help:"Pull and push mirrors."`
 	Webhook       webhookCmds `cmd:"" help:"Webhooks of a repository or owner (admin)."`
 	Protect       protectCmds `cmd:"" help:"Protection of branches and tags."`

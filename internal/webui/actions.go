@@ -483,6 +483,26 @@ func (u *UI) runAction(w http.ResponseWriter, r *http.Request) error {
 			return e
 		}
 		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, nj.ID))
+	case "approve-deployment":
+		id, e := strconv.ParseInt(r.PostFormValue("job"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		j, e := u.F.ApproveDeployment(ctx, me, p.Repo.Repo, run, id)
+		if e != nil {
+			return e
+		}
+		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, j.ID))
+	case "reject-deployment":
+		id, e := strconv.ParseInt(r.PostFormValue("job"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		j, e := u.F.RejectDeployment(ctx, me, p.Repo.Repo, run, id, line(r, "comment"))
+		if e != nil {
+			return e
+		}
+		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, j.ID))
 	case "rerun-failed":
 		err = u.F.RerunRun(ctx, me, p.Repo.Repo, run, true)
 	default:
@@ -492,6 +512,23 @@ func (u *UI) runAction(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	return see(w, r, fmt.Sprintf("%s/runs/%d", p.Repo.Path(), n))
+}
+
+func (u *UI) rollbackDeployment(w http.ResponseWriter, r *http.Request) error {
+	ctx, me := r.Context(), viewer(r)
+	p, _, err := u.repo(r, "runs", "")
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	dep, err := u.F.RollbackDeployment(ctx, me, p.Repo.Repo, line(r, "env"), id)
+	if err != nil {
+		return err
+	}
+	return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), dep.RunNumber, dep.JobID))
 }
 
 // jobOf finds a job and makes sure it belongs to the run in the URL.
