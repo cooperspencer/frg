@@ -251,10 +251,10 @@
 
 {{/* activityGraph */}}
 {{define "graph"}}<section class="card pad graph"><header><h2>{{.Summary}}</h2>
-  <span class="meta grow">{{if gt .Streak 1}}{{.Streak}}-day streak · {{end}}{{if .Total}}busiest {{.Busiest.Format "Jan 2"}} ({{.Most}}){{end}}</span>
+  <span class="meta grow" data-heat-out>{{if gt .Streak 1}}{{.Streak}}-day streak · {{end}}{{if .Total}}busiest {{.Busiest.Format "Jan 2"}} ({{.Most}}){{end}}</span>
   <span class="meta legend">Less {{range .Levels}}<i class="h{{.}}"></i>{{end}} More</span></header>
 <div class="heatbox" tabindex="0" role="group" aria-label="Contributions per day"><div class="heat"><div class="wd"><span>Mon</span><span>Wed</span><span>Fri</span></div>
-{{- range .Weeks}}<div><b>{{.Month}}</b>{{range .Days}}<i class="h{{.Level}}" title="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
+{{- range .Weeks}}<div><b>{{.Month}}</b>{{range .Days}}<i class="h{{.Level}}" aria-label="{{.Title}}"></i>{{end}}</div>{{end}}</div></div></section>{{end}}
 
 {{/* profile picture: Name, Next (the page to come back to) */}}
 {{define "picform"}}<section class="card pad picform">{{template "avatar" .Name}}<div class="grow"><h2>Picture</h2>

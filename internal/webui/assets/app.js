@@ -51,6 +51,20 @@
     $("[data-hotkey]")?.focus();
   });
 
+  // heatmap: also reflect the hovered or tapped day in the header (handy on touch/narrow screens)
+  for (const g of document.querySelectorAll(".graph")) {
+    const out = $("[data-heat-out]", g);
+    if (!out) continue;
+    const base = out.textContent;
+    const show = (e) => {
+      const tip = e.target.closest?.(".heat i[aria-label]")?.getAttribute("aria-label");
+      if (tip) out.textContent = tip;
+    };
+    g.addEventListener("mouseover", show);
+    g.addEventListener("click", show);
+    $(".heat", g)?.addEventListener("mouseleave", () => { out.textContent = base; });
+  }
+
   // the account menu closes on a click elsewhere and on Escape
   const menu = $(".menu");
   document.addEventListener("click", (e) => { if (menu?.open && !menu.contains(e.target)) menu.open = false; });
