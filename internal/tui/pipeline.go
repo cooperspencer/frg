@@ -83,6 +83,10 @@ func (s *Styles) Trigger(kind string) string {
 		icon, c = "▶", s.th.Pink
 	case "schedule":
 		icon, c = "◷", s.th.Teal
+	case "child":
+		icon, c = "↳", s.th.Accent2
+	case "pipeline":
+		icon, c = "⇉", s.th.Accent
 	}
 	return lipgloss.NewStyle().Foreground(s.col(c)).Render(icon + " " + kind)
 }

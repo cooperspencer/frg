@@ -27,9 +27,11 @@ type RunPage struct {
 	jobs *List
 	all  []*store.Job // for the stage graph
 	// waiting: what queued jobs wait for, by ID
-	waiting map[int64]string
-	reports map[int64]*forge.JobReport
-	log     viewport.Model
+	waiting  map[int64]string
+	reports  map[int64]*forge.JobReport
+	parent   *forge.RunLink
+	children map[int64][]*forge.RunLink
+	log      viewport.Model
 
 	jobID    int64
 	attempt  int
@@ -101,6 +103,8 @@ func (p *RunPage) loadJobs() {
 	}
 	jobs, _ := f.Store.JobHistory(c, p.run.ID)
 	p.all, p.waiting = nil, f.WaitingFor(c, p.repo, p.run, jobs)
+	p.parent = f.ParentRunLink(c, p.ctx.User, p.run)
+	p.children = f.ChildRunLinks(c, p.ctx.User, jobs)
 	p.reports = map[int64]*forge.JobReport{}
 	if reps, err := f.RunReports(c, p.ctx.User, p.repo, p.run); err == nil {
 		for _, rep := range reps {
@@ -115,6 +119,14 @@ func (p *RunPage) loadJobs() {
 		name := st.JobName(j, SanitizeLine(j.Name))
 		if j.Environment != "" {
 			name += st.Accent.Render(" [" + SanitizeLine(j.Environment) + "]")
+		}
+		if links := p.children[j.ID]; len(links) > 0 {
+			ch := links[0]
+			label := fmt.Sprintf(" → #%d", ch.Number)
+			if ch.Repo != p.repo.FullName() {
+				label = fmt.Sprintf(" → %s #%d", SanitizeLine(ch.Repo), ch.Number)
+			}
+			name += st.Accent.Render(label)
 		}
 		if j.Archived {
 			name += st.Faint.Render(fmt.Sprintf(" (previous #%d, attempt %d)", j.ID, j.Attempt))
@@ -279,6 +291,13 @@ func (p *RunPage) renderLog() {
 	if j := p.selectedJob(); j != nil {
 		if p.ctx.F.CanDebugJob(p.ctx.Ctx, p.ctx.User, p.repo, p.run, j) {
 			raw = p.ctx.St.Faint.Render("Debug: ") + p.ctx.St.Accent.Render(p.ctx.F.DebugCommand(p.repo, p.run.Number, j.ID)) + "\n\n" + raw
+		}
+		if links := p.children[j.ID]; len(links) > 0 {
+			var cb strings.Builder
+			for _, ch := range links {
+				cb.WriteString(p.ctx.St.Bold.Render("Triggered: ") + SanitizeLine(ch.Repo) + " · " + SanitizeLine(ch.Pipeline) + fmt.Sprintf(" #%d (%s)\n", ch.Number, ch.Status))
+			}
+			raw = cb.String() + "\n" + raw
 		}
 		if rep := p.reports[j.ID]; rep != nil {
 			var rb strings.Builder
@@ -567,6 +586,13 @@ func (p *RunPage) View() string {
 	if r.Actor != "" {
 		head += sep + st.Subtle.Render("by "+SanitizeLine(r.Actor))
 	}
+	if p.parent != nil {
+		plabel := fmt.Sprintf("#%d", p.parent.Number)
+		if p.parent.Repo != p.repo.FullName() {
+			plabel = fmt.Sprintf("%s #%d", SanitizeLine(p.parent.Repo), p.parent.Number)
+		}
+		head += sep + st.Accent.Render("parent "+plabel)
+	}
 	head = ansi.Truncate(head, p.w, "…")
 	follow := st.Faint.Render("follow off")
 	if p.follow {
@@ -577,6 +603,10 @@ func (p *RunPage) View() string {
 		jobTitle = st.StatusIcon(j.Status) + " " + st.JobName(j, SanitizeLine(j.Name))
 		if j.Environment != "" {
 			jobTitle += st.Accent.Render(" · env " + SanitizeLine(j.Environment))
+		}
+		if links := p.children[j.ID]; len(links) > 0 {
+			ch := links[0]
+			jobTitle += st.Accent.Render(fmt.Sprintf(" · → %s #%d (%s)", SanitizeLine(ch.Repo), ch.Number, ch.Status))
 		}
 		if j.Archived {
 			jobTitle += st.Faint.Render(fmt.Sprintf(" · attempt %d (previous)", j.Attempt))

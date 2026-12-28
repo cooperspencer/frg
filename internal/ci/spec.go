@@ -5,6 +5,7 @@ package ci
 
 import (
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"path"
@@ -39,6 +40,12 @@ const (
 	MaxDownloadNames = 100 // maximum artifact names per download entry
 	MaxJobTimeout    = 24 * time.Hour
 	MaxJobDelay      = 7 * 24 * time.Hour // 168h
+
+	MaxTriggerDepth      = 3        // depth 0 -> 1 -> 2 -> 3; depth > 3 rejected
+	MaxTriggerInputs     = 64       // maximum input entries per trigger job
+	MaxTriggerInputBytes = 4096     // maximum bytes per trigger input value
+	MaxTriggerInputsSum  = 64 << 10 // maximum total input bytes per trigger job
+	MaxTriggerFanout     = 16       // maximum downstream runs created by one trigger job
 )
 
 func IsPipelineFile(p string) bool {
@@ -186,6 +193,132 @@ type Job struct {
 	Environment *EnvironmentRef     `yaml:"environment"`
 	Deployment  bool                `yaml:"deployment"`
 	If          string              `yaml:"if"` // "always" runs even if needs failed
+	Trigger     *JobTrigger         `yaml:"trigger"`
+}
+
+// JobTrigger configures a job that launches a child pipeline (local file in
+// the same repository and commit) or a cross-project pipeline (in another
+// repository). Mutually exclusive with runner execution fields like steps and
+// image.
+type JobTrigger struct {
+	Include  string            `yaml:"include" json:"include,omitempty"`
+	Project  string            `yaml:"project" json:"project,omitempty"`
+	Branch   string            `yaml:"branch" json:"branch,omitempty"`
+	Pipeline string            `yaml:"pipeline" json:"pipeline,omitempty"`
+	Strategy string            `yaml:"strategy" json:"strategy,omitempty"` // "" | "fire" | "depend"
+	Inputs   map[string]string `yaml:"inputs" json:"inputs,omitempty"`
+}
+
+// Depend reports whether the trigger job waits for and mirrors the status of
+// its child/downstream run(s).
+func (t *JobTrigger) Depend() bool {
+	return t != nil && t.Strategy == "depend"
+}
+
+func (t *JobTrigger) expand(cell map[string]string) *JobTrigger {
+	if t == nil {
+		return nil
+	}
+	cp := &JobTrigger{
+		Include:  interpolate(t.Include, cell),
+		Project:  interpolate(t.Project, cell),
+		Branch:   interpolate(t.Branch, cell),
+		Pipeline: interpolate(t.Pipeline, cell),
+		Strategy: interpolate(t.Strategy, cell),
+	}
+	if len(t.Inputs) > 0 {
+		cp.Inputs = make(map[string]string, len(t.Inputs))
+		for k, v := range t.Inputs {
+			cp.Inputs[k] = interpolate(v, cell)
+		}
+	}
+	return cp
+}
+
+func (t *JobTrigger) validate() error {
+	if t == nil {
+		return nil
+	}
+	if t.Include == "" && t.Project == "" {
+		return fmt.Errorf("trigger requires either include or project")
+	}
+	if t.Include != "" && t.Project != "" {
+		return fmt.Errorf("trigger cannot set both include and project")
+	}
+	switch t.Strategy {
+	case "", "depend", "fire":
+	default:
+		return fmt.Errorf("trigger strategy %q: want \"depend\" or \"fire\" (or omit)", clip(t.Strategy))
+	}
+	if t.Include != "" {
+		if t.Branch != "" || t.Pipeline != "" {
+			return fmt.Errorf("trigger branch and pipeline are only valid with trigger project")
+		}
+		if len(t.Include) > 512 || !fs.ValidPath(t.Include) || t.Include == "." || strings.ContainsAny(t.Include, "\\\x00") {
+			return fmt.Errorf("trigger include %q must be a relative path inside the repository", clip(t.Include))
+		}
+	}
+	if t.Project != "" {
+		owner, repo, ok := strings.Cut(t.Project, "/")
+		if !ok || strings.Contains(repo, "/") || store.ValidUserName(owner) != nil || store.ValidName(repo) != nil {
+			return fmt.Errorf("trigger project %q must be owner/repo", clip(t.Project))
+		}
+		if t.Branch != "" {
+			if len(t.Branch) > 256 || strings.HasPrefix(t.Branch, "-") || strings.Contains(t.Branch, "..") || strings.Contains(t.Branch, "@{") || strings.ContainsAny(t.Branch, " \t\r\n\x00~^:\\?*[") {
+				return fmt.Errorf("trigger branch %q is invalid", clip(t.Branch))
+			}
+			for _, r := range t.Branch {
+				if unicode.IsControl(r) {
+					return fmt.Errorf("trigger branch %q contains control characters", clip(t.Branch))
+				}
+			}
+		}
+		if t.Pipeline != "" {
+			if len(t.Pipeline) > 256 || strings.ContainsAny(t.Pipeline, "\r\n\x00\\") {
+				return fmt.Errorf("trigger pipeline %q is invalid", clip(t.Pipeline))
+			}
+			for _, r := range t.Pipeline {
+				if unicode.IsControl(r) {
+					return fmt.Errorf("trigger pipeline %q contains control characters", clip(t.Pipeline))
+				}
+			}
+			if strings.Contains(t.Pipeline, "/") && (!fs.ValidPath(t.Pipeline) || t.Pipeline == ".") {
+				return fmt.Errorf("trigger pipeline %q must be a relative path inside the repository", clip(t.Pipeline))
+			}
+		}
+	}
+	if len(t.Inputs) > MaxTriggerInputs {
+		return fmt.Errorf("trigger has too many inputs (%d, max %d)", len(t.Inputs), MaxTriggerInputs)
+	}
+	seen := make(map[string]bool, len(t.Inputs))
+	total := 0
+	for k, v := range t.Inputs {
+		if err := ValidEnvName(k); err != nil {
+			return fmt.Errorf("trigger input %q: %w", clip(k), err)
+		}
+		if len(k) > 100 {
+			return fmt.Errorf("trigger input %q is too long (max 100 characters)", clip(k))
+		}
+		norm := "INPUT_" + strings.ToUpper(k)
+		if err := ValidEnvName(norm); err != nil {
+			return fmt.Errorf("trigger input %q: %w", clip(k), err)
+		}
+		if seen[norm] {
+			return fmt.Errorf("duplicate trigger input %q", clip(k))
+		}
+		seen[norm] = true
+		if strings.IndexByte(v, 0) >= 0 {
+			return fmt.Errorf("trigger input %q: value contains NUL byte", clip(k))
+		}
+		if len(v) > MaxTriggerInputBytes {
+			return fmt.Errorf("trigger input %q: value too large (max %d bytes)", clip(k), MaxTriggerInputBytes)
+		}
+		total += len(v)
+		if total > MaxTriggerInputsSum {
+			return fmt.Errorf("trigger inputs exceed maximum total size (%d bytes)", MaxTriggerInputsSum)
+		}
+	}
+	return nil
 }
 
 // Service is a container that runs beside a job's own (docker executor only),
@@ -589,6 +722,7 @@ type JobSpec struct {
 	EnvironmentURL   string            `json:"environment_url,omitempty"`
 	Deployment       bool              `json:"deployment,omitempty"`
 	Always           bool              `json:"always,omitempty"`
+	Trigger          *JobTrigger       `json:"trigger,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
 	// its job token may not push packages.
 	Fork bool `json:"fork,omitempty"`
@@ -675,14 +809,45 @@ func (p *Pipeline) validate() error {
 		if j == nil {
 			return fmt.Errorf("job %q is empty", k)
 		}
-		if j.Image == "" {
-			return fmt.Errorf("job %q: image is required", k)
-		}
-		if !ValidImage(j.Image) {
-			return fmt.Errorf("job %q: invalid image %q", k, j.Image)
-		}
-		if len(j.Steps) == 0 {
-			return fmt.Errorf("job %q: at least one step is required", k)
+		if j.Trigger != nil {
+			switch {
+			case j.Image != "":
+				return fmt.Errorf("job %q: trigger cannot be combined with image", k)
+			case len(j.Steps) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with steps", k)
+			case len(j.Services) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with services", k)
+			case j.Cache != nil:
+				return fmt.Errorf("job %q: trigger cannot be combined with cache", k)
+			case len(j.Artifacts) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with artifacts", k)
+			case j.Reports != nil:
+				return fmt.Errorf("job %q: trigger cannot be combined with reports", k)
+			case len(j.Download) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with download", k)
+			case len(j.Packages) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with packages", k)
+			case len(j.Secrets) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with secrets", k)
+			case len(j.RunsOn) > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with runs-on", k)
+			case j.Environment != nil || j.Deployment:
+				return fmt.Errorf("job %q: trigger cannot be combined with environment or deployment", k)
+			case j.KeepArtifactDays > 0:
+				return fmt.Errorf("job %q: trigger cannot be combined with keep_artifact_days", k)
+			case j.Timeout != "":
+				return fmt.Errorf("job %q: trigger cannot be combined with timeout", k)
+			}
+		} else {
+			if j.Image == "" {
+				return fmt.Errorf("job %q: image is required", k)
+			}
+			if !ValidImage(j.Image) {
+				return fmt.Errorf("job %q: invalid image %q", k, j.Image)
+			}
+			if len(j.Steps) == 0 {
+				return fmt.Errorf("job %q: at least one step is required", k)
+			}
 		}
 		if len(j.Steps) > MaxJobSteps {
 			return fmt.Errorf("job %q: too many steps (%d, max %d)", k, len(j.Steps), MaxJobSteps)
@@ -749,6 +914,13 @@ func (p *Pipeline) validate() error {
 		}
 		if err := j.checkControls(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
+		}
+		if j.Trigger != nil {
+			for _, cell := range j.cells() {
+				if err := j.Trigger.expand(cell).validate(); err != nil {
+					return fmt.Errorf("job %q: %w", k, err)
+				}
+			}
 		}
 		if j.When != "" && j.When != "manual" {
 			return fmt.Errorf("job %q: when must be manual", k)
@@ -897,6 +1069,10 @@ func (p *Pipeline) Matches(ev Event) bool {
 		return true
 	}
 	switch ev.Kind {
+	case "child":
+		return true
+	case "pipeline":
+		return p.On.Manual || (p.On.Push != nil && p.On.Push.match(ev))
 	case "manual":
 		return p.On.Manual
 	case "push", "tag":
@@ -1132,7 +1308,9 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 			}
 			delay, _ := time.ParseDuration(j.Delay)
 			timeout := time.Hour
-			if j.Timeout != "" {
+			if j.Trigger != nil {
+				timeout = 0
+			} else if j.Timeout != "" {
 				timeout, _ = time.ParseDuration(j.Timeout)
 			}
 			envName, envURL := "", ""
@@ -1144,7 +1322,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				Pipeline: pipelineName, Key: key, Name: name, Image: interpolate(j.Image, cell),
 				Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
 				Labels: labels, Needs: j.Needs, Matrix: cell, Condition: j.If, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Always: j.If == "always",
-				When: j.When, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment,
+				When: j.When, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment, Trigger: j.Trigger.expand(cell),
 			})
 		}
 	}

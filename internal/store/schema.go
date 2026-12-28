@@ -981,4 +981,18 @@ CREATE INDEX oidc_states_user ON oidc_states(link_user_id);
 ALTER TABLE web_sessions ADD COLUMN external_id INTEGER REFERENCES external_identities(id) ON DELETE CASCADE;
 CREATE INDEX web_sessions_external ON web_sessions(external_id);
 `,
+
+	// 42: child pipelines and cross-project pipeline triggers.
+	`
+ALTER TABLE pipeline_runs ADD COLUMN parent_run_id INTEGER REFERENCES pipeline_runs(id) ON DELETE SET NULL;
+ALTER TABLE pipeline_runs ADD COLUMN parent_job_id INTEGER REFERENCES jobs(id) ON DELETE SET NULL;
+ALTER TABLE pipeline_runs ADD COLUMN depth INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pipeline_runs ADD COLUMN inputs_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_runs ADD COLUMN is_fork INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX runs_parent_run ON pipeline_runs(parent_run_id);
+CREATE INDEX runs_parent_job ON pipeline_runs(parent_job_id);
+ALTER TABLE jobs ADD COLUMN trigger_json TEXT NOT NULL DEFAULT '';
+ALTER TABLE jobs ADD COLUMN child_run_id INTEGER REFERENCES pipeline_runs(id) ON DELETE SET NULL;
+CREATE INDEX jobs_child_run ON jobs(child_run_id);
+`,
 }

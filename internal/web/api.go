@@ -150,26 +150,29 @@ func toIssue(i *store.Issue) issueDTO {
 }
 
 type runDTO struct {
-	Number      int64          `json:"number"`
-	Pipeline    string         `json:"pipeline"`
-	File        string         `json:"file"`
-	Trigger     string         `json:"trigger"`
-	Ref         string         `json:"ref"`
-	SHA         string         `json:"sha"`
-	HeadSHA     string         `json:"head_sha,omitempty"`
-	BaseSHA     string         `json:"base_sha,omitempty"`
-	MergeResult bool           `json:"merge_result,omitempty"`
-	PR          int64          `json:"pr_number,omitempty"`
-	Actor       string         `json:"actor,omitempty"`
-	Status      string         `json:"status"`
-	Error       string         `json:"error,omitempty"`
-	Warnings    []string       `json:"warnings,omitempty"`
-	Created     time.Time      `json:"created_at"`
-	Started     *time.Time     `json:"started_at,omitempty"`
-	Finished    *time.Time     `json:"finished_at,omitempty"`
-	History     []jobDTO       `json:"previous_attempts,omitempty"`
-	Jobs        []jobDTO       `json:"jobs,omitempty"`
-	Reports     []jobReportDTO `json:"reports,omitempty"`
+	Number          int64          `json:"number"`
+	Pipeline        string         `json:"pipeline"`
+	File            string         `json:"file"`
+	Trigger         string         `json:"trigger"`
+	Ref             string         `json:"ref"`
+	SHA             string         `json:"sha"`
+	HeadSHA         string         `json:"head_sha,omitempty"`
+	BaseSHA         string         `json:"base_sha,omitempty"`
+	MergeResult     bool           `json:"merge_result,omitempty"`
+	PR              int64          `json:"pr_number,omitempty"`
+	Actor           string         `json:"actor,omitempty"`
+	Status          string         `json:"status"`
+	Error           string         `json:"error,omitempty"`
+	Warnings        []string       `json:"warnings,omitempty"`
+	ParentRunID     int64          `json:"parent_run_id,omitempty"`
+	ParentRepo      string         `json:"parent_repo,omitempty"`
+	ParentRunNumber int64          `json:"parent_run_number,omitempty"`
+	Created         time.Time      `json:"created_at"`
+	Started         *time.Time     `json:"started_at,omitempty"`
+	Finished        *time.Time     `json:"finished_at,omitempty"`
+	History         []jobDTO       `json:"previous_attempts,omitempty"`
+	Jobs            []jobDTO       `json:"jobs,omitempty"`
+	Reports         []jobReportDTO `json:"reports,omitempty"`
 }
 
 type jobReportDTO struct {
@@ -247,6 +250,10 @@ type jobDTO struct {
 	ApprovedAt     *time.Time `json:"approved_at,omitempty"`
 	DueAt          *time.Time `json:"due_at,omitempty"`
 	Needs          []string   `json:"needs,omitempty"`
+	ChildRunID     int64      `json:"child_run_id,omitempty"`
+	ChildRepo      string     `json:"child_repo,omitempty"`
+	ChildRunNumber int64      `json:"child_run_number,omitempty"`
+	ChildStatus    string     `json:"child_status,omitempty"`
 	Started        *time.Time `json:"started_at,omitempty"`
 	Finished       *time.Time `json:"finished_at,omitempty"`
 	Waiting        string     `json:"waiting,omitempty"` // queued, review, manual or delayed: what for
@@ -1566,7 +1573,11 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request, u *store.User)
 	}
 	out := []runDTO{}
 	for _, run := range runs {
-		out = append(out, toRun(run))
+		d := toRun(run)
+		if p := s.F.ParentRunLink(r.Context(), u, run); p != nil {
+			d.ParentRunID, d.ParentRepo, d.ParentRunNumber = p.RunID, p.Repo, p.Number
+		}
+		out = append(out, d)
 	}
 	writeJSON(w, 200, out)
 	return nil
@@ -1603,9 +1614,16 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 		return err
 	}
 	d := toRun(run)
+	if p := s.F.ParentRunLink(r.Context(), u, run); p != nil {
+		d.ParentRunID, d.ParentRepo, d.ParentRunNumber = p.RunID, p.Repo, p.Number
+	}
 	waiting := s.F.WaitingFor(r.Context(), rp, run, jobs)
+	children := s.F.ChildRunLinks(r.Context(), u, jobs)
 	for _, j := range jobs {
 		x := toJob(j)
+		if links := children[j.ID]; len(links) > 0 {
+			x.ChildRunID, x.ChildRepo, x.ChildRunNumber, x.ChildStatus = links[0].RunID, links[0].Repo, links[0].Number, links[0].Status
+		}
 		if j.Archived {
 			d.History = append(d.History, x)
 			continue

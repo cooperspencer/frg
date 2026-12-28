@@ -81,6 +81,9 @@ func (p *Pipeline) lintFile(root *yaml.Node) error {
 				}
 			}
 		}
+		if tn := child(n, "trigger"); tn != nil && tn.Tag == "!!null" {
+			v.add(tn, "%s: trigger requires include or project", where)
+		}
 		if j.If != "" {
 			if _, err := cond.matches(j.If, j.Needs); err != nil {
 				v.add(child(n, "if"), "%s: %v", where, err)

@@ -46,7 +46,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | DeleteBranch | DELETE .../branches/{name...} | code:write | — | yes | yes |
 | DeleteTag | DELETE .../tags/{name...} | code:write | — | yes | yes |
 | DeleteRelease | DELETE .../releases/{name...} | code:write | — | yes | yes |
-| LoadPipelines | GET .../ci/lint | code:read ci:read | yes | yes | yes |
+| LintPipelines | GET .../ci/lint | code:read ci:read | yes | — | yes |
 | WatchRepo | PUT .../watch | issues:write | yes | yes | yes |
 | WatchRepo | DELETE .../watch | issues:write | yes | yes | yes |
 | ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
@@ -231,9 +231,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../releases                         {tag, target?, title?, notes?}
 
 ## CI/CD
-    GET    .../runs?limit=
+    GET    .../runs?limit=                      includes parent_run_id, parent_repo, parent_run_number when triggered by a readable parent run
     POST   .../runs                             {ref?, pipeline?}   manual trigger
-    GET    .../runs/{n}                         run + jobs + previous_attempts + reports; "warnings" lists parts of the pipeline file that have no effect
+    GET    .../runs/{n}                         run + jobs + previous_attempts + reports; includes parent_run_id/parent_repo/parent_run_number and per-job child_run_id/child_repo/child_run_number/child_status for child and cross-project triggers; "warnings" lists parts of the pipeline file that have no effect
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)
     POST   .../runs/{n}/cancel
     POST   .../runs/{n}/rerun?failed=true

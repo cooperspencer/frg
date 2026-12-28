@@ -421,29 +421,34 @@ func (s *Store) DeleteRunner(ctx context.Context, id int64) error {
 // ------------------------------------------------------------------ runs
 
 type Run struct {
-	Group      string
-	Supersede  bool
-	ID         int64
-	RepoID     int64
-	Number     int64
-	Pipeline   string
-	File       string
-	Trigger    string
-	Ref        string
-	SHA        string
-	HeadSHA    string // merge-result run: PR head SHA
-	BaseSHA    string // merge-result run: target base branch SHA
-	PRNumber   int64
-	ActorID    int64
-	Actor      string
-	Status     string
-	Error      string
-	Warnings   []string // parts of the pipeline file that have no effect
-	Protected  bool     // started on a protected branch or tag; see forge.JobSecrets
-	ChangeID   int64    // for CreateRun: the ref change that starts it, once
-	CreatedAt  time.Time
-	StartedAt  time.Time
-	FinishedAt time.Time
+	Group       string
+	Supersede   bool
+	ID          int64
+	RepoID      int64
+	Number      int64
+	Pipeline    string
+	File        string
+	Trigger     string
+	Ref         string
+	SHA         string
+	HeadSHA     string // merge-result run: PR head SHA
+	BaseSHA     string // merge-result run: target base branch SHA
+	PRNumber    int64
+	ActorID     int64
+	Actor       string
+	Status      string
+	Error       string
+	Warnings    []string // parts of the pipeline file that have no effect
+	Protected   bool     // started on a protected branch or tag; see forge.JobSecrets
+	IsFork      bool     // PR from a fork: secrets are withheld, cross-project triggers forbidden
+	ChangeID    int64    // for CreateRun: the ref change that starts it, once
+	ParentRunID int64    // parent pipeline run (child or cross-project trigger)
+	ParentJobID int64    // trigger job in parent run that launched this run
+	Depth       int      // trigger nesting depth (0 = root run)
+	InputsJSON  string   // JSON-encoded map[string]string passed by parent trigger
+	CreatedAt   time.Time
+	StartedAt   time.Time
+	FinishedAt  time.Time
 }
 
 func (r *Run) IsMergeResult() bool { return r.HeadSHA != "" && r.BaseSHA != "" }
@@ -502,6 +507,8 @@ type Job struct {
 	ApproverID     int64
 	ApprovedAt     time.Time
 	RollbackOf     int64
+	TriggerJSON    string // JSON-encoded ci.JobTrigger (non-empty for trigger jobs)
+	ChildRunID     int64  // primary child/downstream pipeline run created by this trigger job
 	DueAt          time.Time
 	Heartbeat      time.Time
 	StartedAt      time.Time
@@ -520,14 +527,14 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.head_sha, r.base_sha, r.pr_number, COALESCE(r.actor_id,0), COALESCE(u.name,''),
-	r.status, r.error, r.warnings, r.protected, r.concurrency_group, r.supersede, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.protected, r.is_fork, r.concurrency_group, r.supersede, COALESCE(r.parent_run_id,0), COALESCE(r.parent_job_id,0), r.depth, r.inputs_json, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var warn string
 	var c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.HeadSHA, &r.BaseSHA, &r.PRNumber, &r.ActorID, &r.Actor,
-		&r.Status, &r.Error, &warn, &r.Protected, &r.Group, &r.Supersede, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &r.Protected, &r.IsFork, &r.Group, &r.Supersede, &r.ParentRunID, &r.ParentJobID, &r.Depth, &r.InputsJSON, &c, &st, &f); err != nil {
 		return nil, notFound(err)
 	}
 	if warn != "" {
@@ -539,7 +546,7 @@ func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 
 const jobSelect = `SELECT j.id, j.run_id, j.key, j.name, j.spec, j.needs, j.labels, j.status, COALESCE(j.runner_id,0), j.runner_name,
 	j.exit_code, j.cancel_req, j.attempt, j.heartbeat, j.started_at, j.finished_at, j.archived, COALESCE(j.original_id,0), j.auto_count, j.retry_reason, j.manual_by, j.due_at,
-	j.environment, j.environment_url, COALESCE(j.environment_id,0), j.env_revision, j.env_waited, j.approved_by, j.approved_sha, COALESCE(j.approver_id,0), j.approved_at, COALESCE(j.manual_user,0), COALESCE(j.retry_user,0), j.rollback_of FROM jobs j`
+	j.environment, j.environment_url, COALESCE(j.environment_id,0), j.env_revision, j.env_waited, j.approved_by, j.approved_sha, COALESCE(j.approver_id,0), j.approved_at, COALESCE(j.manual_user,0), COALESCE(j.retry_user,0), j.rollback_of, j.trigger_json, COALESCE(j.child_run_id,0) FROM jobs j`
 
 func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var j Job
@@ -547,7 +554,7 @@ func scanJob(sc interface{ Scan(...any) error }) (*Job, error) {
 	var due, hb, st, f, appAt int64
 	if err := sc.Scan(&j.ID, &j.RunID, &j.Key, &j.Name, &j.Spec, &needs, &labels, &j.Status, &j.RunnerID, &j.Runner,
 		&j.ExitCode, &j.CancelReq, &j.Attempt, &hb, &st, &f, &j.Archived, &j.OriginalID, &j.AutoCount, &j.RetryReason, &j.ManualBy, &due,
-		&j.Environment, &j.EnvironmentURL, &j.EnvironmentID, &j.EnvRevision, &j.EnvWaited, &j.ApprovedBy, &j.ApprovedSHA, &j.ApproverID, &appAt, &j.ManualUser, &j.RetryUser, &j.RollbackOf); err != nil {
+		&j.Environment, &j.EnvironmentURL, &j.EnvironmentID, &j.EnvRevision, &j.EnvWaited, &j.ApprovedBy, &j.ApprovedSHA, &j.ApproverID, &appAt, &j.ManualUser, &j.RetryUser, &j.RollbackOf, &j.TriggerJSON, &j.ChildRunID); err != nil {
 		return nil, notFound(err)
 	}
 	if due > 0 {
@@ -568,6 +575,7 @@ type NewJob struct {
 	Needs, Labels   []string
 	Environment     string
 	EnvironmentURL  string
+	TriggerJSON     string
 }
 
 func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []NewJob) (*Run, error) {
@@ -588,22 +596,22 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if r.Status != "" {
 		status = r.Status
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,created_at,change_id,concurrency_group,supersede)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, now(), orNull(r.ChangeID), r.Group, r.Supersede)
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,is_fork,created_at,change_id,concurrency_group,supersede,parent_run_id,parent_job_id,depth,inputs_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, r.IsFork, now(), orNull(r.ChangeID), r.Group, r.Supersede, orNull(r.ParentRunID), orNull(r.ParentJobID), r.Depth, r.InputsJSON)
 	if err != nil {
 		return nil, err
 	}
 	runID, _ := res.LastInsertId()
 	for _, j := range jobs {
 		st := StatusQueued
-		if j.Blocked || len(j.Needs) > 0 || j.Environment != "" {
+		if j.Blocked || len(j.Needs) > 0 || j.Environment != "" || j.TriggerJSON != "" {
 			st = StatusBlocked
 		}
 		if status == StatusApproval {
 			st = StatusApproval
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,environment,environment_url) VALUES (?,?,?,?,?,?,?,?,?)`,
-			runID, j.Key, j.Name, j.Spec, strings.Join(j.Needs, ","), strings.Join(j.Labels, ","), st, j.Environment, j.EnvironmentURL); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,environment,environment_url,trigger_json) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+			runID, j.Key, j.Name, j.Spec, strings.Join(j.Needs, ","), strings.Join(j.Labels, ","), st, j.Environment, j.EnvironmentURL, j.TriggerJSON); err != nil {
 			return nil, err
 		}
 	}
@@ -628,7 +636,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND environment='' AND (NOT json_valid(spec) OR (
+	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND environment='' AND trigger_json='' AND (NOT json_valid(spec) OR (
 			COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
 		)) THEN 'queued' ELSE 'blocked' END
 		WHERE run_id=? AND archived=0 AND status=?`, runID, StatusApproval); err != nil {
@@ -896,7 +904,7 @@ func (s *Store) QueuedJobsNear(ctx context.Context, run *Run) ([]QueuedJob, erro
 func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool, where string, args ...any) ([]QueuedJob, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, p.protected, p.pr_number
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
-		WHERE j.status='queued' AND `+groupReady+`
+		WHERE j.status='queued' AND j.trigger_json='' AND `+groupReady+`
 		AND (j.environment='' OR (j.environment_id IS NOT NULL AND NOT EXISTS (
 			SELECT 1 FROM jobs d WHERE d.archived=0 AND d.status='running' AND d.environment_id IS NOT NULL AND d.environment_id=j.environment_id
 		)))`+where+`
@@ -933,7 +941,7 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
 	}
 	defer tx.Rollback()
 	t := now()
-	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, runner_name=(SELECT name FROM runners WHERE id=?), started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND archived=0 AND status='queued'
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', runner_id=?, runner_name=(SELECT name FROM runners WHERE id=?), started_at=?, heartbeat=?, finished_at=0, exit_code=0 WHERE id=? AND archived=0 AND status='queued' AND trigger_json=''
  AND (environment='' OR (environment_id IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM jobs d WHERE d.archived=0 AND d.status='running' AND d.environment_id IS NOT NULL AND d.environment_id=jobs.environment_id
  )))
@@ -1069,12 +1077,12 @@ func newAttempt(ctx context.Context, tx *sql.Tx, id int64, automatic bool, reaso
 	if attempt >= MaxAttempts {
 		return 0, fmt.Errorf("job reached %d attempts, start a new run", MaxAttempts)
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason,environment,environment_url,retry_user,rollback_of)
+	res, err := tx.ExecContext(ctx, `INSERT INTO jobs(run_id,key,name,spec,needs,labels,status,attempt,original_id,auto_count,retry_reason,environment,environment_url,retry_user,rollback_of,trigger_json)
  SELECT run_id,key,name,spec,needs,labels,
- CASE WHEN needs='' AND environment='' AND (NOT json_valid(spec) OR (
+ CASE WHEN needs='' AND environment='' AND trigger_json='' AND (NOT json_valid(spec) OR (
   COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
  )) THEN 'queued' ELSE 'blocked' END,
- attempt+1, COALESCE(original_id,id), CASE WHEN ? THEN auto_count+1 ELSE 0 END, ?, environment, environment_url, ?, ? FROM jobs WHERE id=?`, automatic, reason, orNull(actorID), rollbackOf, id)
+ attempt+1, COALESCE(original_id,id), CASE WHEN ? THEN auto_count+1 ELSE 0 END, ?, environment, environment_url, ?, ?, trigger_json FROM jobs WHERE id=?`, automatic, reason, orNull(actorID), rollbackOf, id)
 	if err != nil {
 		return 0, err
 	}
@@ -1149,9 +1157,128 @@ func (s *Store) RetryJobsAs(ctx context.Context, runID int64, ids []int64, reaso
 	return newIDs, nil
 }
 
-// StaleJobs returns running jobs whose heartbeat is older than d.
+// StaleJobs returns running runner jobs whose heartbeat is older than d.
+// Trigger jobs are server-orchestrated and never claimed by runners.
 func (s *Store) StaleJobs(ctx context.Context, d time.Duration) ([]*Job, error) {
-	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.status='running' AND j.heartbeat<?`, time.Now().Add(-d).Unix())
+	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.status='running' AND j.trigger_json='' AND j.heartbeat<?`, time.Now().Add(-d).Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Job
+	for rows.Next() {
+		j, err := scanJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+// StartTriggerJob transitions a blocked trigger job to running without a runner.
+func (s *Store) StartTriggerJob(ctx context.Context, j *Job) (bool, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	t := now()
+	res, err := tx.ExecContext(ctx, `UPDATE jobs SET status='running', started_at=?, finished_at=0 WHERE id=? AND attempt=? AND archived=0 AND status='blocked' AND trigger_json<>''`, t, j.ID, j.Attempt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		return false, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE pipeline_runs SET status='running', started_at=CASE WHEN started_at=0 THEN ? ELSE started_at END WHERE id=? AND status IN ('pending','running')`, t, j.RunID); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// SetJobChildRun links a trigger job to its primary child/downstream run.
+func (s *Store) SetJobChildRun(ctx context.Context, jobID, childRunID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET child_run_id=? WHERE id=?`, orNull(childRunID), jobID)
+	return err
+}
+
+// FinishTriggerJob records the terminal result of a trigger job.
+func (s *Store) FinishTriggerJob(ctx context.Context, j *Job, status string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET status=CASE WHEN cancel_req AND ?<>'success' THEN 'cancelled' ELSE ? END, finished_at=? WHERE id=? AND attempt=? AND archived=0 AND status='running' AND trigger_json<>''`,
+		status, status, now(), j.ID, j.Attempt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// ChildRunsByParentJob returns all child/downstream runs triggered by parentJobID.
+func (s *Store) ChildRunsByParentJob(ctx context.Context, parentJobID int64) ([]*Run, error) {
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.parent_job_id=? ORDER BY r.id`, parentJobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ChildRunsByParentRun returns all child/downstream runs triggered by parentRunID.
+func (s *Store) ChildRunsByParentRun(ctx context.Context, parentRunID int64) ([]*Run, error) {
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.parent_run_id=? ORDER BY r.id`, parentRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ActiveDependChildRunIDs returns active child/downstream runs of parentRunID
+// started by strategy: depend trigger jobs.
+func (s *Store) ActiveDependChildRunIDs(ctx context.Context, parentRunID int64) ([]int64, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT r.id FROM pipeline_runs r JOIN jobs j ON j.id=r.parent_job_id
+		WHERE r.parent_run_id=? AND r.status IN ('approval','pending','running')
+		AND j.archived=0 AND j.trigger_json<>'' AND json_extract(j.trigger_json,'$.strategy')='depend'`, parentRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// StaleUnlinkedTriggerJobs returns running trigger jobs that never linked a
+// child run within d (e.g., server crashed mid-trigger).
+func (s *Store) StaleUnlinkedTriggerJobs(ctx context.Context, d time.Duration) ([]*Job, error) {
+	rows, err := s.read.QueryContext(ctx, jobSelect+` WHERE j.status='running' AND j.trigger_json<>'' AND j.child_run_id IS NULL AND j.started_at>0 AND j.started_at<?`, time.Now().Add(-d).Unix())
 	if err != nil {
 		return nil, err
 	}

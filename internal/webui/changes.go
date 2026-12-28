@@ -277,7 +277,7 @@ func (u *UI) lint(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		pipes, errs := u.F.CI.LoadPipelines(ctx, g, sha)
+		pipes, errs := u.F.CI.LintPipelines(ctx, g, sha)
 		for _, f := range slices.Sorted(maps.Keys(pipes)) {
 			x := lintFile{File: f, Name: pipes[f].Name, Warnings: pipes[f].Warnings}
 			for _, j := range pipes[f].Expand("") {

@@ -276,23 +276,29 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	reps, _ := u.F.RunReports(ctx, p.Me, p.Repo.Repo, run)
+	parentRun := u.F.ParentRunLink(ctx, p.Me, run)
+	childRuns := u.F.ChildRunLinks(ctx, p.Me, jobs)
 	p.Title = fmt.Sprintf("%s #%d · %s", run.Pipeline, run.Number, p.Title)
 	data := struct {
 		page
-		Run        *store.Run
-		Jobs       []*store.Job
-		Job        *store.Job
-		JobReport  *forge.JobReport
-		Deployment *store.Deployment
-		Log        template.HTML
-		LogNote    string
-		Cut        bool
-		Artifacts  []store.Artifact
-		ArtNote    string
-		DebugCmd   string
-		Live       bool
-	}{page: p, Run: run, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
+		Run         *store.Run
+		ParentRun   *forge.RunLink
+		ChildRuns   map[int64][]*forge.RunLink
+		JobChildren []*forge.RunLink
+		Jobs        []*store.Job
+		Job         *store.Job
+		JobReport   *forge.JobReport
+		Deployment  *store.Deployment
+		Log         template.HTML
+		LogNote     string
+		Cut         bool
+		Artifacts   []store.Artifact
+		ArtNote     string
+		DebugCmd    string
+		Live        bool
+	}{page: p, Run: run, ParentRun: parentRun, ChildRuns: childRuns, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
 	if data.Job != nil {
+		data.JobChildren = childRuns[data.Job.ID]
 		if u.F.CanDebugJob(ctx, p.Me, p.Repo.Repo, run, data.Job) {
 			data.DebugCmd = u.F.DebugCommand(p.Repo.Repo, run.Number, data.Job.ID)
 		}
