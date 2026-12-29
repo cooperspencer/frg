@@ -432,22 +432,42 @@ func (t *JobTrigger) validate() error {
 	return nil
 }
 
-// Service is a container that runs beside a job's own (docker executor only),
-// on a network of the job's own, under the name of its key in services:.
+// ServiceHealthCheck configures a readiness/health probe for a service container.
+type ServiceHealthCheck struct {
+	Cmd      string `yaml:"cmd" json:"cmd,omitempty"`
+	TCP      int    `yaml:"tcp" json:"tcp,omitempty"`
+	HTTP     string `yaml:"http" json:"http,omitempty"`
+	Interval string `yaml:"interval" json:"interval,omitempty"`
+	Timeout  string `yaml:"timeout" json:"timeout,omitempty"`
+}
+
+// Service is a container that runs beside a job's own (docker, podman, or
+// kubernetes executor), on an isolated job network, reachable by Name and
+// any configured Aliases.
 type Service struct {
-	Name  string            `yaml:"-" json:"name"`
-	Image string            `yaml:"image" json:"image"`
-	Env   map[string]string `yaml:"env" json:"env,omitempty"`
+	Name       string            `yaml:"-" json:"name"`
+	Image      string            `yaml:"image" json:"image"`
+	Aliases    StringList        `yaml:"aliases" json:"aliases,omitempty"`
+	Entrypoint StringList        `yaml:"entrypoint" json:"entrypoint,omitempty"`
+	Command    StringList        `yaml:"command" json:"command,omitempty"`
+	Env        map[string]string `yaml:"env" json:"env,omitempty"`
 	// Ready is a shell command run in the service container until it
 	// succeeds; the steps start after that.
-	Ready        string `yaml:"ready" json:"ready,omitempty"`
-	ReadyTimeout string `yaml:"ready_timeout" json:"ready_timeout,omitempty"`
+	Ready        string              `yaml:"ready" json:"ready,omitempty"`
+	ReadyTimeout string              `yaml:"ready_timeout" json:"ready_timeout,omitempty"`
+	HealthCheck  *ServiceHealthCheck `yaml:"healthcheck" json:"healthcheck,omitempty"`
+	Memory       string              `yaml:"memory" json:"memory,omitempty"`
+	CPUs         string              `yaml:"cpus" json:"cpus,omitempty"`
+	// Logs controls service log capture: "on_failure" (default), "always", or "never".
+	Logs string `yaml:"logs" json:"logs,omitempty"`
 }
 
 // DefaultReadyTimeout is how long a service may take to become ready.
 const (
-	DefaultReadyTimeout = 2 * time.Minute
-	MaxReadyTimeout     = 30 * time.Minute
+	DefaultReadyTimeout  = 2 * time.Minute
+	MaxReadyTimeout      = 30 * time.Minute
+	MaxServiceAliases    = 8
+	DefaultReadyInterval = time.Second
 )
 
 var serviceNameRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -457,10 +477,64 @@ func ValidServiceName(name string) bool { return serviceNameRe.MatchString(name)
 
 // ReadyWithin is how long the service may take to become ready.
 func (s *Service) ReadyWithin() time.Duration {
-	if d, err := time.ParseDuration(s.ReadyTimeout); err == nil && d > 0 {
-		return d
+	if s.ReadyTimeout != "" {
+		if d, err := time.ParseDuration(s.ReadyTimeout); err == nil && d > 0 {
+			return d
+		}
+	}
+	if s.HealthCheck != nil && s.HealthCheck.Timeout != "" {
+		if d, err := time.ParseDuration(s.HealthCheck.Timeout); err == nil && d > 0 {
+			return d
+		}
 	}
 	return DefaultReadyTimeout
+}
+
+// ReadyInterval returns the delay between readiness probes.
+func (s *Service) ReadyInterval() time.Duration {
+	if s.HealthCheck != nil && s.HealthCheck.Interval != "" {
+		if d, err := time.ParseDuration(s.HealthCheck.Interval); err == nil && d > 0 {
+			return d
+		}
+	}
+	return DefaultReadyInterval
+}
+
+// EffectiveReadyCommand returns the shell command to check service readiness,
+// synthesizing a safe probe when healthcheck.tcp or healthcheck.http is set.
+func (s *Service) EffectiveReadyCommand() string {
+	if s.Ready != "" {
+		return s.Ready
+	}
+	if s.HealthCheck == nil {
+		return ""
+	}
+	if s.HealthCheck.Cmd != "" {
+		return s.HealthCheck.Cmd
+	}
+	if s.HealthCheck.TCP > 0 {
+		p := s.HealthCheck.TCP
+		return fmt.Sprintf("nc -z 127.0.0.1 %d 2>/dev/null || (command -v bash >/dev/null && bash -c 'exec 3<>/dev/tcp/127.0.0.1/%d') 2>/dev/null", p, p)
+	}
+	if s.HealthCheck.HTTP != "" {
+		u := strings.ReplaceAll(s.HealthCheck.HTTP, "'", "")
+		return fmt.Sprintf("wget -q -O /dev/null '%s' 2>/dev/null || curl -fsS -o /dev/null '%s' 2>/dev/null", u, u)
+	}
+	return ""
+}
+
+// EffectiveLogs returns "on_failure", "always", or "never".
+func (s *Service) EffectiveLogs() string {
+	switch strings.ToLower(strings.TrimSpace(s.Logs)) {
+	case "", "on_failure":
+		return "on_failure"
+	case "always":
+		return "always"
+	case "never":
+		return "never"
+	default:
+		return s.Logs
+	}
 }
 
 func (s *Service) check(name string) error {
@@ -473,6 +547,19 @@ func (s *Service) check(name string) error {
 	if !ValidImage(s.Image) {
 		return fmt.Errorf("service %q: image is missing or invalid", name)
 	}
+	if len(s.Aliases) > MaxServiceAliases {
+		return fmt.Errorf("service %q: at most %d aliases allowed", name, MaxServiceAliases)
+	}
+	for _, al := range s.Aliases {
+		if !ValidServiceName(al) {
+			return fmt.Errorf("service %q: invalid alias %q", name, clip(al))
+		}
+	}
+	for _, arg := range append(slices.Clone(s.Entrypoint), s.Command...) {
+		if strings.IndexByte(arg, 0) >= 0 {
+			return fmt.Errorf("service %q: command/entrypoint contains NUL byte", name)
+		}
+	}
 	for k, v := range s.Env {
 		if err := ValidEnvName(k); err != nil {
 			return fmt.Errorf("service %q env: %w", name, err)
@@ -484,14 +571,59 @@ func (s *Service) check(name string) error {
 	if len(s.Ready) > 4096 || strings.IndexByte(s.Ready, 0) >= 0 {
 		return fmt.Errorf("service %q: ready must be at most 4096 bytes without NUL bytes", name)
 	}
+	if s.HealthCheck != nil {
+		hc := s.HealthCheck
+		kinds := 0
+		if hc.Cmd != "" {
+			kinds++
+			if len(hc.Cmd) > 4096 || strings.IndexByte(hc.Cmd, 0) >= 0 {
+				return fmt.Errorf("service %q: healthcheck.cmd must be at most 4096 bytes without NUL bytes", name)
+			}
+		}
+		if hc.TCP != 0 {
+			kinds++
+			if hc.TCP < 1 || hc.TCP > 65535 {
+				return fmt.Errorf("service %q: healthcheck.tcp must be 1..65535", name)
+			}
+		}
+		if hc.HTTP != "" {
+			kinds++
+			if (!strings.HasPrefix(hc.HTTP, "http://") && !strings.HasPrefix(hc.HTTP, "https://")) || strings.ContainsAny(hc.HTTP, " \t\r\n'\x00") {
+				return fmt.Errorf("service %q: healthcheck.http must be a valid http:// or https:// URL", name)
+			}
+		}
+		if kinds == 0 {
+			return fmt.Errorf("service %q: healthcheck requires cmd, tcp, or http", name)
+		}
+		if kinds > 1 {
+			return fmt.Errorf("service %q: healthcheck must specify at most one of cmd, tcp, or http", name)
+		}
+		if hc.Interval != "" {
+			d, err := time.ParseDuration(hc.Interval)
+			if err != nil || d < 100*time.Millisecond || d > 30*time.Second {
+				return fmt.Errorf("service %q: healthcheck.interval must be between 100ms and 30s", name)
+			}
+		}
+		if hc.Timeout != "" {
+			d, err := time.ParseDuration(hc.Timeout)
+			if err != nil || d < time.Second || d > MaxReadyTimeout {
+				return fmt.Errorf("service %q: healthcheck.timeout must be between 1s and %s", name, MaxReadyTimeout)
+			}
+		}
+	}
 	if s.ReadyTimeout != "" {
 		d, err := time.ParseDuration(s.ReadyTimeout)
 		if err != nil || d < time.Second || d > MaxReadyTimeout {
 			return fmt.Errorf("service %q: ready_timeout must be a duration between 1s and %s", name, MaxReadyTimeout)
 		}
-		if s.Ready == "" {
+		if s.Ready == "" && s.HealthCheck == nil {
 			return fmt.Errorf("service %q: ready_timeout needs a ready command", name)
 		}
+	}
+	switch strings.ToLower(strings.TrimSpace(s.Logs)) {
+	case "", "on_failure", "always", "never":
+	default:
+		return fmt.Errorf("service %q: logs must be on_failure, always, or never", name)
 	}
 	return nil
 }
@@ -1645,8 +1777,51 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 					for k, v := range svc.Env {
 						senv[k] = interpolate(v, cell)
 					}
-					services = append(services, Service{Name: name, Image: interpolate(svc.Image, cell), Env: senv,
-						Ready: interpolate(svc.Ready, cell), ReadyTimeout: svc.ReadyTimeout})
+					var aliases StringList
+					if len(svc.Aliases) > 0 {
+						aliases = make(StringList, len(svc.Aliases))
+						for ai, a := range svc.Aliases {
+							aliases[ai] = interpolate(a, cell)
+						}
+					}
+					var entrypoint StringList
+					if len(svc.Entrypoint) > 0 {
+						entrypoint = make(StringList, len(svc.Entrypoint))
+						for ei, e := range svc.Entrypoint {
+							entrypoint[ei] = interpolate(e, cell)
+						}
+					}
+					var command StringList
+					if len(svc.Command) > 0 {
+						command = make(StringList, len(svc.Command))
+						for ci, c := range svc.Command {
+							command[ci] = interpolate(c, cell)
+						}
+					}
+					var hc *ServiceHealthCheck
+					if svc.HealthCheck != nil {
+						hc = &ServiceHealthCheck{
+							Cmd:      interpolate(svc.HealthCheck.Cmd, cell),
+							TCP:      svc.HealthCheck.TCP,
+							HTTP:     interpolate(svc.HealthCheck.HTTP, cell),
+							Interval: svc.HealthCheck.Interval,
+							Timeout:  svc.HealthCheck.Timeout,
+						}
+					}
+					services = append(services, Service{
+						Name:         name,
+						Image:        interpolate(svc.Image, cell),
+						Aliases:      aliases,
+						Entrypoint:   entrypoint,
+						Command:      command,
+						Env:          senv,
+						Ready:        interpolate(svc.Ready, cell),
+						ReadyTimeout: svc.ReadyTimeout,
+						HealthCheck:  hc,
+						Memory:       interpolate(svc.Memory, cell),
+						CPUs:         interpolate(svc.CPUs, cell),
+						Logs:         svc.Logs,
+					})
 				}
 				var downloads []Download
 				for _, d := range j.Download {

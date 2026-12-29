@@ -1,0 +1,95 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frg-runner-config
+  namespace: frg-ci
+data:
+  runner.yaml: |
+    server: https://git.example.com
+    token_file: /etc/frg-runner/token
+    executor: kubernetes
+    concurrency: 4
+    drain_timeout: 10m
+    workspace_cleanup: always
+    labels:
+      - k8s
+    kubernetes:
+      namespace: frg-ci
+      service_account: frg-job
+      automount_service_account_token: false
+      image_pull_policy: IfNotPresent
+      cpu_request: "250m"
+      cpu_limit: "2"
+      memory_request: "512Mi"
+      memory_limit: "2Gi"
+      ephemeral_storage_limit: "10Gi"
+      workspace_size_limit: "5Gi"
+      seccomp_profile: RuntimeDefault
+      # Uncomment for strict non-root enforcement:
+      # run_as_non_root: true
+      # run_as_user: 1000
+      # run_as_group: 1000
+      # fs_group: 1000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: frg-runner
+  namespace: frg-ci
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: frg-runner
+  template:
+    metadata:
+      labels:
+        app: frg-runner
+    spec:
+      serviceAccountName: frg-runner
+      terminationGracePeriodSeconds: 600
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: ghcr.io/cooperspencer/frg-runner:latest
+          args:
+            - runner
+            - --config=/etc/frg-runner-config/runner.yaml
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/frg-runner-config
+              readOnly: true
+            - name: token
+              mountPath: /etc/frg-runner
+              readOnly: true
+            - name: workdir
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: frg-runner-config
+        - name: token
+          secret:
+            secretName: frg-runner-token
+            defaultMode: 0400
+        - name: workdir
+          emptyDir:
+            sizeLimit: 2Gi

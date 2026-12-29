@@ -1,0 +1,37 @@
+# NetworkPolicy isolating ephemeral FRG CI job pods:
+# - Denies all ingress to job pods.
+# - Allows DNS (UDP/TCP 53) and public internet egress while blocking cloud
+#   instance metadata (169.254.169.254/32) and RFC1918 private networks by default.
+#   Add an explicit egress rule if your FRG server lives on a private IP/CIDR.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: frg-job-isolation
+  namespace: frg-ci
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: frg-runner
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 169.254.169.254/32
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16

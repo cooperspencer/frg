@@ -297,9 +297,7 @@ func mergeJob(base, over *Job) *Job {
 		}
 		for k, s := range over.Services {
 			if s != nil {
-				cp := *s
-				cp.Env = maps.Clone(s.Env)
-				out.Services[k] = &cp
+				out.Services[k] = cloneService(s)
 			}
 		}
 	}
@@ -380,9 +378,7 @@ func cloneJob(j *Job) *Job {
 		cp.Services = make(map[string]*Service, len(j.Services))
 		for k, s := range j.Services {
 			if s != nil {
-				sc := *s
-				sc.Env = maps.Clone(s.Env)
-				cp.Services[k] = &sc
+				cp.Services[k] = cloneService(s)
 			}
 		}
 	}
@@ -405,6 +401,22 @@ func cloneJob(j *Job) *Job {
 		t := *j.Trigger
 		t.Inputs = maps.Clone(t.Inputs)
 		cp.Trigger = &t
+	}
+	return &cp
+}
+
+func cloneService(s *Service) *Service {
+	if s == nil {
+		return nil
+	}
+	cp := *s
+	cp.Aliases = slices.Clone(s.Aliases)
+	cp.Entrypoint = slices.Clone(s.Entrypoint)
+	cp.Command = slices.Clone(s.Command)
+	cp.Env = maps.Clone(s.Env)
+	if s.HealthCheck != nil {
+		hc := *s.HealthCheck
+		cp.HealthCheck = &hc
 	}
 	return &cp
 }
@@ -470,9 +482,7 @@ func applyDefaults(j *Job, d *JobDefaults) {
 		j.Services = make(map[string]*Service, len(d.Services))
 		for k, s := range d.Services {
 			if s != nil {
-				sc := *s
-				sc.Env = maps.Clone(s.Env)
-				j.Services[k] = &sc
+				j.Services[k] = cloneService(s)
 			}
 		}
 	}

@@ -737,18 +737,20 @@ func (r *Runner) socketForJob(spec ci.JobSpec) string {
 // dockerExecutor is for a job whose workspace ws is in area w.
 func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
 	return &dockerExecutor{
-		bin:       r.cfg.Docker,
-		name:      "frg-" + filepath.Base(ws),
-		owner:     w.id(),
-		image:     image,
-		ws:        ws,
-		pull:      r.cfg.Pull,
-		network:   r.cfg.Network,
-		memory:    r.cfg.Memory,
-		cpus:      r.cfg.CPUs,
-		pidsLimit: r.cfg.PidsLimit,
-		capDrop:   r.cfg.CapDrop,
-		capAdd:    r.cfg.CapAdd,
+		bin:            r.cfg.Docker,
+		name:           "frg-" + filepath.Base(ws),
+		owner:          w.id(),
+		image:          image,
+		ws:             ws,
+		pull:           r.cfg.Pull,
+		network:        r.cfg.Network,
+		memory:         r.cfg.Memory,
+		cpus:           r.cfg.CPUs,
+		pidsLimit:      r.cfg.PidsLimit,
+		capDrop:        r.cfg.CapDrop,
+		capAdd:         r.cfg.CapAdd,
+		rootless:       r.rootless,
+		selinuxRelabel: r.cfg.SELinuxRelabel,
 	}
 }
 
@@ -919,6 +921,13 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 			return "error", -1, "unsupported_executor"
 		}
 		ex = &shellExecutor{dir: ws, env: env}
+	case "kubernetes":
+		kx, err := r.kubernetesExecutor(p, ws, env)
+		if err != nil {
+			out.Printf("%s[frg] could not configure kubernetes executor: %v%s\n", cRed, err, cReset)
+			return "error", -1, "environment_start_failed"
+		}
+		ex = kx
 	default:
 		d := r.dockerExecutor(r.area, ws, p.Spec.Image)
 		d.env = env
@@ -957,6 +966,17 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	}
 
 	status, exit, failureReason = runSteps(ctx, ex, p.Spec.Steps, out)
+
+	if slc, ok := ex.(serviceLogCollector); ok {
+		slc.CollectServiceLogs(status, out)
+	}
+	if r.cfg.StorageLimitMB > 0 && status == "success" {
+		limit := int64(r.cfg.StorageLimitMB) * 1024 * 1024
+		if used := dirSizeBytes(ws); used > limit {
+			out.Printf("%s[frg] workspace size (%d MiB) exceeded runner storage limit (%d MiB)%s\n", cRed, used/(1024*1024), r.cfg.StorageLimitMB, cReset)
+			status, exit, failureReason = "failure", 1, "storage_limit_exceeded"
+		}
+	}
 
 	pubEnv := map[string]string{}
 	for k, v := range p.Env {

@@ -83,10 +83,14 @@ func (w *workArea) remove() {
 }
 
 func (r *Runner) engine() string {
-	if r.cfg.Executor == "shell" {
+	switch r.cfg.Executor {
+	case "shell":
 		return ""
+	case "kubernetes":
+		return "kubernetes"
+	default:
+		return r.cfg.Docker
 	}
-	return r.cfg.Docker
 }
 
 // removeLeftovers cleans up after runners that are gone.
@@ -147,7 +151,11 @@ func (r *Runner) cleanArea(ctx context.Context, w *workArea) (containers, worksp
 	if engine != "" && engine != r.engine() {
 		return 0, 0, fmt.Errorf("its containers were made with %s, which this runner doesn't use", engine)
 	}
-	if engine != "" {
+	if engine == "kubernetes" {
+		if err := CleanupOrphanK8sResources(ctx, r.cfg.Kubernetes, w.id()); err != nil {
+			return 0, 0, err
+		}
+	} else if engine != "" {
 		if containers, err = r.removeContainers(ctx, w.id()); err != nil {
 			return containers, 0, err // they may be using the workspaces
 		}
@@ -172,7 +180,7 @@ func (r *Runner) cleanArea(ctx context.Context, w *workArea) (containers, worksp
 			continue
 		}
 		image, _ := os.ReadFile(ws + imageSuffix)
-		if engine != "" && ci.ValidImage(string(image)) {
+		if engine != "" && engine != "kubernetes" && ci.ValidImage(string(image)) {
 			r.dockerExecutor(w, ws, string(image)).removeFiles()
 		}
 		if err := removeWorkspace(ws); err != nil {
