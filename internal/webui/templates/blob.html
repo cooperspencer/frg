@@ -4,6 +4,14 @@
 <div class="card">
   <header class="fh"><span class="meta">{{if .Lines}}{{plural (len .Lines) "line"}} · {{end}}{{bytes .Size}}{{if .LFS}} · Git LFS{{end}}</span><span class="grow"></span>
     {{if .Markdown}}{{if .Plain}}<a class="btn" href="?">Rendered</a>{{else}}<a class="btn" href="?plain">Source</a>{{end}}{{end}}
+    {{if .CanEdit}}<a class="btn" href="{{path (printf "%s/edit/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">Edit</a>{{end}}
+    {{if .CanDelete}}<button type="button" class="btn bad" popovertarget="p-delfile">Delete</button>
+    <form method="post" action="{{path (printf "%s/delete/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}" class="form pop" id="p-delfile" popover>
+      <p>Delete <code>{{.Ref.Path}}</code> from <code>{{.Ref.Name}}</code>?</p>
+      <input type="hidden" name="head" value="{{.Ref.SHA}}">
+      <label>Commit message<input name="message" placeholder="Delete {{.Ref.Path}}" autocomplete="off"></label>
+      <div class="acts"><button type="button" class="btn" popovertarget="p-delfile" popovertargetaction="hide">Cancel</button><button class="btn danger">Delete file</button></div>
+    </form>{{end}}
     <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a>
     <a class="btn" href="{{$raw}}">Raw</a></header>
   {{if eq .Kind "doc"}}<div class="md pad">{{.Doc}}</div>

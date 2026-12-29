@@ -2,12 +2,14 @@
 {{if not .Ref.Name}}
 <div class="hero"><h2>This repository is empty</h2><p>Push something to it:</p>
 <pre>git remote add origin {{or .Repo.SSHURL .Repo.HTTPURL}}
-git push -u origin {{.Repo.DefaultBranch}}</pre></div>
+git push -u origin {{.Repo.DefaultBranch}}</pre>
+{{if .CanEdit}}<div class="acts"><a class="btn primary" href="{{path (printf "%s/new/%s" .Repo.Path .Repo.DefaultBranch)}}">Create a new file</a></div>{{end}}</div>
 {{else}}
 {{$base := printf "%s/" .Repo.Path}}
 <div class="cols">
 <div class="maincol">
   <div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}<span class="grow"></span>
+    {{if .CanEdit}}<a class="btn" href="{{if .Ref.Path}}{{path (printf "%s/new/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}{{else}}{{path (printf "%s/new/%s" .Repo.Path .Ref.Name)}}{{end}}">New file</a>{{end}}
     <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a></div>
   <div class="card">
     {{with .Last}}<a class="row last" href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}">{{template "author" .}}

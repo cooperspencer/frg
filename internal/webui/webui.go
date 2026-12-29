@@ -245,6 +245,11 @@ func (u *UI) routes() {
 	h(R+"/{$}", u.code)
 	h(R+"/tree/{rest...}", u.code)
 	h(R+"/blob/{rest...}", u.blob)
+	me("GET", R+"/edit/{rest...}", u.editFile)
+	me("POST", R+"/edit/{rest...}", u.saveFile)
+	me("GET", R+"/new/{rest...}", u.newFile)
+	me("POST", R+"/new/{rest...}", u.saveFile)
+	me("POST", R+"/delete/{rest...}", u.deleteFile)
 	h(R+"/raw/{rest...}", u.raw)
 	h(R+"/commits", u.commits)
 	h(R+"/commits/{rest...}", u.commits)
@@ -302,7 +307,7 @@ func (u *UI) routes() {
 }
 
 // repoPages are the path segments after owner/name that belong to the web UI.
-var repoPages = map[string]bool{"tree": true, "blob": true, "raw": true, "commits": true, "commit": true, "branches": true,
+var repoPages = map[string]bool{"tree": true, "blob": true, "edit": true, "new": true, "delete": true, "raw": true, "commits": true, "commit": true, "branches": true,
 	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "deployments": true, "releases": true, "wiki": true, "fork": true, "watch": true,
 	"settings": true, "packages": true, "activity": true}
 

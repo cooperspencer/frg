@@ -128,6 +128,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../commits/{sha}/cherry-pick        {branch, pull_request?}  apply a commit to branch
     GET    .../tree?ref=&path=
     GET    .../raw?ref=&path=                   file content
+    PUT    .../contents/{path...}               {content, encoding?, branch?, message?, expect?, old_path?, new_branch?, pull_request?}
+    DELETE .../contents/{path...}               {branch?, message?, expect?, new_branch?, pull_request?}
     GET    .../languages?ref=                   programming language breakdown ({name, bytes, percent, color})
     GET    .../events                           activity
     GET    .../collaborators

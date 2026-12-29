@@ -195,6 +195,16 @@
     }
   }
 
+  // code editor: Tab inserts indentation instead of leaving the textarea
+  for (const ta of document.querySelectorAll("textarea[data-code-editor]")) {
+    ta.addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      const s = ta.selectionStart, end = ta.selectionEnd;
+      ta.setRangeText("\t", s, end, "end");
+    });
+  }
+
   // running pipelines: fetch the page again and swap its live part
   const atEnd = (el) => el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   const log = $("[data-live='1'] [data-log]");
