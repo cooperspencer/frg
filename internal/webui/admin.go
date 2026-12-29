@@ -167,20 +167,47 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 
 type runnersPage struct {
 	page
-	Runners []runnerRow
-	Command string // starts the runner just created; shown once
+	Runners      []runnerRow
+	Command      string // starts or registers the runner; shown once
+	CommandTitle string
+	CommandHint  string
 }
 
 type runnerRow struct {
 	*store.Runner
-	Serves string
+	Serves   string
+	Platform string
+	ScopeTag string
 }
 
 func (u *UI) runnersPage(r *http.Request) (runnersPage, error) {
 	d := runnersPage{page: u.page(r, "Runners")}
 	rs, err := u.F.Store.Runners(r.Context())
 	for _, rn := range rs {
-		d.Runners = append(d.Runners, runnerRow{rn, u.F.RunnerRepos(rn)})
+		plat := rn.Executor
+		if rn.OS != "" || rn.Arch != "" {
+			oa := strings.Trim(rn.OS+"/"+rn.Arch, "/")
+			if plat != "" {
+				plat += " · " + oa
+			} else {
+				plat = oa
+			}
+		}
+		scope := rn.Scope
+		if scope == "" {
+			scope = store.RunnerScopeInstance
+		}
+		switch scope {
+		case store.RunnerScopeOrg:
+			if rn.OwnerName != "" {
+				scope = "org:" + rn.OwnerName
+			}
+		case store.RunnerScopeRepo:
+			if rn.RepoName != "" {
+				scope = "repo:" + rn.RepoName
+			}
+		}
+		d.Runners = append(d.Runners, runnerRow{Runner: rn, Serves: u.F.RunnerRepos(rn), Platform: plat, ScopeTag: scope})
 	}
 	return d, err
 }
@@ -208,7 +235,24 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		d.CommandTitle = "Start the runner"
+		d.CommandHint = "Run this on any machine with Docker, Podman, or Kubernetes. The token in it isn't shown again."
 		d.Command = fmt.Sprintf("frg runner --server %s --token %s", u.F.Cfg.HTTP.PublicURL, tok)
+		w.Header().Set("Cache-Control", "no-store")
+		return u.render(w, 200, "runners", d)
+	}
+	if do == "reg-token" {
+		tok, _, err := u.F.CreateRunnerRegToken(ctx, me, store.RunnerScopeInstance, nil, nil, labels, ticked(r, "protected"), 0)
+		if err != nil {
+			return err
+		}
+		d, err := u.runnersPage(r)
+		if err != nil {
+			return err
+		}
+		d.CommandTitle = "Registration token created (expires in 1 hour)"
+		d.CommandHint = "Use this single-use token to self-register a runner and write its credential file. It isn't shown again."
+		d.Command = fmt.Sprintf("frg register-runner --server %s --registration-token %s --name runner-1 --token-file /etc/frg/runner.token", u.F.Cfg.HTTP.PublicURL, tok)
 		w.Header().Set("Cache-Control", "no-store")
 		return u.render(w, 200, "runners", d)
 	}
@@ -223,6 +267,22 @@ func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 		err = u.F.SetRunnerAccess(ctx, me, id, forge.RunnerAccess{Repos: forge.SplitRepos(line(r, "repos")), Protected: ticked(r, "protected")})
 	case "enable", "disable":
 		err = u.F.SetRunnerEnabled(ctx, me, id, do == "enable")
+	case "drain", "undrain":
+		err = u.F.SetRunnerDraining(ctx, me, id, do == "drain")
+	case "rotate":
+		tok, rerr := u.F.RotateRunnerToken(ctx, me, id)
+		if rerr != nil {
+			return rerr
+		}
+		d, derr := u.runnersPage(r)
+		if derr != nil {
+			return derr
+		}
+		d.CommandTitle = "Runner token rotated"
+		d.CommandHint = "The previous token has been revoked immediately. Update the runner's token file and restart it."
+		d.Command = fmt.Sprintf("frg runner --server %s --token %s", u.F.Cfg.HTTP.PublicURL, tok)
+		w.Header().Set("Cache-Control", "no-store")
+		return u.render(w, 200, "runners", d)
 	case "delete":
 		err = u.F.DeleteRunner(ctx, me, id)
 	default:

@@ -595,8 +595,8 @@ func runnerProtectedField(on bool) *Field {
 
 func runnersTab(ctx *Ctx) *Tab {
 	st, f, c := ctx.St, ctx.F, ctx.Ctx
-	t := &Tab{Name: "Runners", List: NewList(st, Column{Title: "", Width: 1}, Column{Title: "RUNNER", Flex: 1}, Column{Title: "LABELS", Flex: 1}, Column{Title: "REPOSITORIES", Flex: 1},
-		Column{Title: "VERSION", Width: 10}, Column{Title: "STATE", Width: 9}, Column{Title: "LAST SEEN", Width: 10, Right: true})}
+	t := &Tab{Name: "Runners", List: NewList(st, Column{Title: "", Width: 1}, Column{Title: "RUNNER", Flex: 1}, Column{Title: "PLATFORM", Width: 16}, Column{Title: "LABELS", Flex: 1}, Column{Title: "REPOSITORIES", Flex: 1},
+		Column{Title: "STATE", Width: 10}, Column{Title: "LAST SEEN", Width: 10, Right: true})}
 	t.List.Empty = "No runners registered. Press n to create one, then run `frg runner` on a Docker host."
 	t.Load = func() []Row {
 		rs, _ := f.Store.Runners(c)
@@ -606,6 +606,9 @@ func runnersTab(ctx *Ctx) *Tab {
 			if r.Online() {
 				dot, state = st.StatusOK.Render("●"), st.StatusOK.Render("online")
 			}
+			if r.Draining {
+				state = st.StatusRun.Render("draining")
+			}
 			if !r.Enabled {
 				state = st.StatusRun.Render("disabled")
 			}
@@ -613,11 +616,23 @@ func runnersTab(ctx *Ctx) *Tab {
 			if r.Protected {
 				serves = "protected · " + serves
 			}
-			rows = append(rows, Row{Cols: []string{dot, st.Bold.Render(r.Name), strings.Join(r.Labels, ","), serves, orDash(r.Version), state, st.Faint.Render(ago(r.LastSeen))}, Data: r})
+			plat := r.Executor
+			if r.OS != "" || r.Arch != "" {
+				oa := strings.Trim(r.OS+"/"+r.Arch, "/")
+				if plat != "" {
+					plat += "/" + oa
+				} else {
+					plat = oa
+				}
+			}
+			if r.ActiveJobs > 0 {
+				plat = fmt.Sprintf("%s (%d)", orDash(plat), r.ActiveJobs)
+			}
+			rows = append(rows, Row{Cols: []string{dot, st.Bold.Render(r.Name), orDash(plat), strings.Join(r.Labels, ","), serves, state, st.Faint.Render(ago(r.LastSeen))}, Data: r})
 		}
 		return rows
 	}
-	t.Keys = []Key{{"n", "register runner"}, {"L", "labels"}, {"a", "access"}, {"e", "enable/disable"}, {"d", "delete"}}
+	t.Keys = []Key{{"n", "new runner"}, {"G", "reg token"}, {"L", "labels"}, {"a", "access"}, {"D", "drain"}, {"T", "rotate token"}, {"e", "enable/disable"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "n":
@@ -631,10 +646,26 @@ func runnersTab(ctx *Ctx) *Tab {
 					if err != nil {
 						return nil, err
 					}
-					body := st.Title.Render("Runner registered") + "\n\nStart it on any host with Docker:\n\n  " +
+					body := st.Title.Render("Runner registered") + "\n\nStart it on any host:\n\n  " +
 						st.Accent.Render(fmt.Sprintf("frg runner --server %s --token %s", f.Cfg.HTTP.PublicURL, tok)) +
 						"\n\n" + st.Subtle.Render("The token is shown only once.")
 					return replace(NewTextPage(ctx, "Runner token", body)), nil
+				})), true
+		case "G":
+			return push(NewForm(ctx, "Create registration token", []*Field{{Label: "Labels", Placeholder: "linux,arm64", Hint: "optional extra labels"}, runnerProtectedField(false)},
+				func(v map[string]string) (tea.Cmd, error) {
+					labels, err := store.ParseLabels(v["Labels"])
+					if err != nil {
+						return nil, err
+					}
+					tok, _, err := f.CreateRunnerRegToken(c, ctx.User, store.RunnerScopeInstance, nil, nil, labels, v["Protected"] == "true", 0)
+					if err != nil {
+						return nil, err
+					}
+					body := st.Title.Render("Registration token created (valid 1 hour)") + "\n\nRun on the target runner host:\n\n  " +
+						st.Accent.Render(fmt.Sprintf("frg register-runner --server %s --registration-token %s --name runner-1 --token-file /etc/frg/runner.token", f.Cfg.HTTP.PublicURL, tok)) +
+						"\n\n" + st.Subtle.Render("The token is single-use and shown only once.")
+					return replace(NewTextPage(ctx, "Registration token", body)), nil
 				})), true
 		case "L":
 			if row != nil {
@@ -667,6 +698,29 @@ func runnersTab(ctx *Ctx) *Tab {
 						}
 						return tea.Sequence(pop, toast("access saved")), nil
 					})), true
+			}
+		case "D":
+			if row != nil {
+				r := row.Data.(*store.Runner)
+				msg := "draining"
+				if r.Draining {
+					msg = "resumed"
+				}
+				return do(func() error { return f.SetRunnerDraining(c, ctx.User, r.ID, !r.Draining) }, msg, refreshCmd), true
+			}
+		case "T":
+			if row != nil {
+				r := row.Data.(*store.Runner)
+				return push(NewConfirm(ctx, "Rotate token for "+r.Name+"?", func() tea.Cmd {
+					tok, err := f.RotateRunnerToken(c, ctx.User, r.ID)
+					if err != nil {
+						return toast(err.Error())
+					}
+					body := st.Title.Render("Token rotated for "+r.Name) + "\n\nThe old token has been revoked. Restart with:\n\n  " +
+						st.Accent.Render(fmt.Sprintf("frg runner --server %s --token %s", f.Cfg.HTTP.PublicURL, tok)) +
+						"\n\n" + st.Subtle.Render("The token is shown only once.")
+					return replace(NewTextPage(ctx, "Rotated runner token", body))
+				})), true
 			}
 		case "e":
 			if row != nil {

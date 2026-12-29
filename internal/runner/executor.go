@@ -81,14 +81,14 @@ type dockerExecutor struct {
 	owner                         string   // the runner process, see ownerLabel
 	pull                          string   // see Config.Pull
 	socket                        string   // host Docker socket to mount, if any
-	memory         string   // --memory limit (e.g. "2g"), optional
-	cpus           string   // --cpus limit (e.g. "2"), optional
-	pidsLimit      int      // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
-	capDrop        []string // --cap-drop capabilities, optional
-	capAdd         []string // --cap-add capabilities, optional
-	rootless       bool     // rootless Podman: use --userns=keep-id and skip host chown
-	selinuxRelabel bool     // append :Z to workspace bind mount (SELinux hosts)
-	env            map[string]string
+	memory                        string   // --memory limit (e.g. "2g"), optional
+	cpus                          string   // --cpus limit (e.g. "2"), optional
+	pidsLimit                     int      // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
+	capDrop                       []string // --cap-drop capabilities, optional
+	capAdd                        []string // --cap-add capabilities, optional
+	rootless                      bool     // rootless Podman: use --userns=keep-id and skip host chown
+	selinuxRelabel                bool     // append :Z to workspace bind mount (SELinux hosts)
+	env                           map[string]string
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
 	mu                            sync.Mutex        // guards started/stopped against concurrent DebugExec
 	created                       bool              // there may be a container

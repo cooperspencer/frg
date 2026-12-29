@@ -277,11 +277,12 @@ func (r *Runner) Run(ctx context.Context) error {
 	var wg sync.WaitGroup
 	wg.Go(func() { r.removeLeftovers(jobCtx) }) // jobs needn't wait for it
 	backoff := time.Second
+claimLoop:
 	for claimCtx.Err() == nil && !r.draining.Load() {
 		select {
 		case sem <- struct{}{}:
 		case <-claimCtx.Done():
-			break
+			break claimLoop
 		}
 		if claimCtx.Err() != nil || r.draining.Load() {
 			<-sem

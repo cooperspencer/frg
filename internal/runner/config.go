@@ -23,63 +23,63 @@ const (
 
 // FileConfig is the optional YAML configuration file format for `frg runner --config`.
 type FileConfig struct {
-	Server           string   `yaml:"server"`
-	Token            string   `yaml:"token"`
-	TokenFile        string   `yaml:"token_file"`
-	Labels           []string `yaml:"labels"`
-	Concurrency      int      `yaml:"concurrency"`
-	WorkDir          string   `yaml:"workdir"`
-	CacheDir         string   `yaml:"cache_dir"`
-	CacheMaxMB       *int     `yaml:"cache_max_mb"`
-	Executor         string   `yaml:"executor"` // docker | podman | shell | kubernetes
-	Docker           string   `yaml:"docker"`
-	Registry         string   `yaml:"registry"`
-	DockerSocket     string   `yaml:"docker_socket"`
-	Network          string   `yaml:"network"`
-	Memory           string   `yaml:"memory"`
-	CPUs             string   `yaml:"cpus"`
-	PidsLimit        int      `yaml:"pids_limit"`
-	StorageLimitMB   int      `yaml:"storage_limit_mb"`
-	SELinuxRelabel   bool     `yaml:"selinux_relabel"`
-	CapDrop          []string `yaml:"cap_drop"`
-	CapAdd           []string `yaml:"cap_add"`
-	Pull             string   `yaml:"pull"`
-	MaxDownloadMB    int      `yaml:"max_download_mb"`
-	MaxDownloadFiles int      `yaml:"max_download_files"`
-	DrainTimeout     string   `yaml:"drain_timeout"`
-	WorkspaceCleanup string   `yaml:"workspace_cleanup"` // always | on_success | never
+	Server           string    `yaml:"server"`
+	Token            string    `yaml:"token"`
+	TokenFile        string    `yaml:"token_file"`
+	Labels           []string  `yaml:"labels"`
+	Concurrency      int       `yaml:"concurrency"`
+	WorkDir          string    `yaml:"workdir"`
+	CacheDir         string    `yaml:"cache_dir"`
+	CacheMaxMB       *int      `yaml:"cache_max_mb"`
+	Executor         string    `yaml:"executor"` // docker | podman | shell | kubernetes
+	Docker           string    `yaml:"docker"`
+	Registry         string    `yaml:"registry"`
+	DockerSocket     string    `yaml:"docker_socket"`
+	Network          string    `yaml:"network"`
+	Memory           string    `yaml:"memory"`
+	CPUs             string    `yaml:"cpus"`
+	PidsLimit        int       `yaml:"pids_limit"`
+	StorageLimitMB   int       `yaml:"storage_limit_mb"`
+	SELinuxRelabel   bool      `yaml:"selinux_relabel"`
+	CapDrop          []string  `yaml:"cap_drop"`
+	CapAdd           []string  `yaml:"cap_add"`
+	Pull             string    `yaml:"pull"`
+	MaxDownloadMB    int       `yaml:"max_download_mb"`
+	MaxDownloadFiles int       `yaml:"max_download_files"`
+	DrainTimeout     string    `yaml:"drain_timeout"`
+	WorkspaceCleanup string    `yaml:"workspace_cleanup"` // always | on_success | never
 	Kubernetes       K8sConfig `yaml:"kubernetes"`
 }
 
 // K8sConfig holds configuration for the Kubernetes executor.
 type K8sConfig struct {
-	APIServer                  string              `yaml:"api_server"`
-	Token                      string              `yaml:"token"`
-	TokenFile                  string              `yaml:"token_file"`
-	CAFile                     string              `yaml:"ca_file"`
-	InsecureSkipVerify         bool                `yaml:"insecure_skip_verify"`
-	Namespace                  string              `yaml:"namespace"`
-	ServiceAccount             string              `yaml:"service_account"`
-	AutomountServiceAccountTok *bool               `yaml:"automount_service_account_token"`
-	ImagePullSecrets           []string            `yaml:"image_pull_secrets"`
-	ImagePullPolicy            string              `yaml:"image_pull_policy"`
-	NodeSelector               map[string]string   `yaml:"node_selector"`
-	Tolerations                []K8sToleration     `yaml:"tolerations"`
-	Affinity                   map[string]any      `yaml:"affinity"`
-	CPURequest                 string              `yaml:"cpu_request"`
-	CPULimit                   string              `yaml:"cpu_limit"`
-	MemoryRequest              string              `yaml:"memory_request"`
-	MemoryLimit                string              `yaml:"memory_limit"`
-	EphemeralStorageRequest    string              `yaml:"ephemeral_storage_request"`
-	EphemeralStorageLimit      string              `yaml:"ephemeral_storage_limit"`
-	WorkspaceSizeLimit         string              `yaml:"workspace_size_limit"`
-	RunAsNonRoot               *bool               `yaml:"run_as_non_root"`
-	RunAsUser                  *int64              `yaml:"run_as_user"`
-	RunAsGroup                 *int64              `yaml:"run_as_group"`
-	FSGroup                    *int64              `yaml:"fs_group"`
-	SeccompProfile             string              `yaml:"seccomp_profile"`
-	InitContainers             []K8sInitContainer  `yaml:"init_containers"`
-	PollInterval               time.Duration       `yaml:"-"`
+	APIServer                  string             `yaml:"api_server"`
+	Token                      string             `yaml:"token"`
+	TokenFile                  string             `yaml:"token_file"`
+	CAFile                     string             `yaml:"ca_file"`
+	InsecureSkipVerify         bool               `yaml:"insecure_skip_verify"`
+	Namespace                  string             `yaml:"namespace"`
+	ServiceAccount             string             `yaml:"service_account"`
+	AutomountServiceAccountTok *bool              `yaml:"automount_service_account_token"`
+	ImagePullSecrets           []string           `yaml:"image_pull_secrets"`
+	ImagePullPolicy            string             `yaml:"image_pull_policy"`
+	NodeSelector               map[string]string  `yaml:"node_selector"`
+	Tolerations                []K8sToleration    `yaml:"tolerations"`
+	Affinity                   map[string]any     `yaml:"affinity"`
+	CPURequest                 string             `yaml:"cpu_request"`
+	CPULimit                   string             `yaml:"cpu_limit"`
+	MemoryRequest              string             `yaml:"memory_request"`
+	MemoryLimit                string             `yaml:"memory_limit"`
+	EphemeralStorageRequest    string             `yaml:"ephemeral_storage_request"`
+	EphemeralStorageLimit      string             `yaml:"ephemeral_storage_limit"`
+	WorkspaceSizeLimit         string             `yaml:"workspace_size_limit"`
+	RunAsNonRoot               *bool              `yaml:"run_as_non_root"`
+	RunAsUser                  *int64             `yaml:"run_as_user"`
+	RunAsGroup                 *int64             `yaml:"run_as_group"`
+	FSGroup                    *int64             `yaml:"fs_group"`
+	SeccompProfile             string             `yaml:"seccomp_profile"`
+	InitContainers             []K8sInitContainer `yaml:"init_containers"`
+	PollInterval               time.Duration      `yaml:"-"`
 }
 
 // K8sToleration matches a Kubernetes Pod Toleration.

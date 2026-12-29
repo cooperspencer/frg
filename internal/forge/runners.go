@@ -74,12 +74,12 @@ func (f *Forge) SetRunnerProtected(ctx context.Context, actor *store.User, id in
 // all deleted has an empty one, and must not serve every repository because
 // somebody saved the form.
 func (f *Forge) SetRunnerAccess(ctx context.Context, actor *store.User, id int64, a RunnerAccess) error {
-	if err := requireAdmin(actor); err != nil {
-		return err
-	}
 	rn, err := f.Store.RunnerByID(ctx, id)
 	if err != nil {
 		return err
+	}
+	if !f.CanManageRunner(ctx, actor, rn) {
+		return ErrForbidden
 	}
 	if !slices.Equal(a.Repos, rn.Repos) {
 		if err := f.SetRunnerRepos(ctx, actor, id, a.Repos); err != nil {
