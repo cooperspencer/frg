@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,21 +16,27 @@ import (
 )
 
 type ciCmds struct {
-	Runs      ciRunsCmd      `cmd:"" help:"List pipeline runs."`
-	View      ciViewCmd      `cmd:"" help:"Show the jobs of a run."`
-	Logs      ciLogsCmd      `cmd:"" help:"Print (or follow) job logs."`
-	Trigger   ciTriggerCmd   `cmd:"" help:"Start a pipeline manually."`
-	Approve   ciApproveCmd   `cmd:"" help:"Run a held pull request run from a fork."`
-	Cancel    ciCancelCmd    `cmd:"" help:"Cancel a run or a single job."`
-	Start     ciStartCmd     `cmd:"" help:"Start a waiting manual or delayed job."`
-	Rerun     ciRerunCmd     `cmd:"" help:"Re-run a run."`
-	Retry     ciRetryCmd     `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
-	Debug     ciDebugCmd     `cmd:"" help:"Attach an interactive debug shell to a running job."`
-	Artifact  ciArtifactCmd  `cmd:"" help:"Write an artifact to stdout."`
-	Lint      ciLintCmd      `cmd:"" help:"Validate pipeline files (use '-' as ref to read YAML from stdin)."`
-	Plan      ciPlanCmd      `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
-	Schedules ciSchedulesCmd `cmd:"" help:"List active scheduled pipelines for a repository."`
-	Queue     ciQueueCmd     `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
+	Runs           ciRunsCmd           `cmd:"" help:"List pipeline runs."`
+	View           ciViewCmd           `cmd:"" help:"Show the jobs of a run."`
+	Logs           ciLogsCmd           `cmd:"" help:"Print (or follow) job logs."`
+	Trigger        ciTriggerCmd        `cmd:"" help:"Start a pipeline manually."`
+	Approve        ciApproveCmd        `cmd:"" help:"Run a held pull request run from a fork."`
+	Cancel         ciCancelCmd         `cmd:"" help:"Cancel a run or a single job."`
+	Start          ciStartCmd          `cmd:"" help:"Start a waiting manual or delayed job."`
+	Rerun          ciRerunCmd          `cmd:"" help:"Re-run a run."`
+	Retry          ciRetryCmd          `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
+	Debug          ciDebugCmd          `cmd:"" help:"Attach an interactive debug shell to a running job."`
+	Artifact       ciArtifactCmd       `cmd:"" help:"Write an artifact to stdout."`
+	ArtifactFiles  ciArtifactFilesCmd  `cmd:"" name:"artifact-files" help:"List files inside an archive artifact, or extract one file to stdout."`
+	ArtifactKeep   ciArtifactKeepCmd   `cmd:"" name:"artifact-keep" help:"Preserve (or unpreserve) an artifact from expiration."`
+	ArtifactDelete ciArtifactDeleteCmd `cmd:"" name:"artifact-delete" help:"Delete an artifact."`
+	Caches         ciCachesCmd         `cmd:"" help:"List shared CI dependency caches for a repository."`
+	CacheDelete    ciCacheDeleteCmd    `cmd:"" name:"cache-delete" help:"Delete a shared CI cache entry."`
+	CachePurge     ciCachePurgeCmd     `cmd:"" name:"cache-purge" help:"Purge all CI caches and rotate cache scope for a repository."`
+	Lint           ciLintCmd           `cmd:"" help:"Validate pipeline files (use '-' as ref to read YAML from stdin)."`
+	Plan           ciPlanCmd           `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
+	Schedules      ciSchedulesCmd      `cmd:"" help:"List active scheduled pipelines for a repository."`
+	Queue          ciQueueCmd          `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
 }
 
 type secretCmds struct {
@@ -561,13 +566,168 @@ func (x *ciArtifactCmd) Run(c *CLI) error {
 	if err != nil || run.RepoID != r.ID {
 		return store.ErrNotFound
 	}
-	f, err := os.Open(c.F.ArtifactPath(a))
+	rc, _, err := c.F.OpenArtifact(c.Ctx, a)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(c.Out, f)
+	defer rc.Close()
+	_, err = io.Copy(c.Out, rc)
 	return err
+}
+
+type ciArtifactFilesCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	ID   string `arg:"" help:"Artifact ID."`
+	Path string `arg:"" optional:"" help:"Optional file path inside the archive to write to stdout."`
+}
+
+func (x *ciArtifactFilesCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "artifact id")
+	if err != nil {
+		return err
+	}
+	if x.Path != "" {
+		_, rc, _, err := c.F.OpenArtifactEntry(c.Ctx, c.User, r, id, x.Path)
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		_, err = io.Copy(c.Out, rc)
+		return err
+	}
+	a, entries, err := c.F.BrowseArtifact(c.Ctx, c.User, r, id)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "%s (%d bytes, %d entries)\n", a.Name, a.Size, len(entries))
+	for _, e := range entries {
+		if e.IsDir {
+			fmt.Fprintf(c.Out, "d  %10s  %s/\n", "-", e.Path)
+		} else {
+			fmt.Fprintf(c.Out, "-  %10d  %s\n", e.Size, e.Path)
+		}
+	}
+	return nil
+}
+
+type ciArtifactKeepCmd struct {
+	Repo   string `arg:"" help:"owner/name"`
+	ID     string `arg:"" help:"Artifact ID."`
+	Unkeep bool   `help:"Allow the artifact to expire normally again."`
+}
+
+func (x *ciArtifactKeepCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "artifact id")
+	if err != nil {
+		return err
+	}
+	a, err := c.F.SetArtifactKept(c.Ctx, c.User, r, id, !x.Unkeep)
+	if err != nil {
+		return err
+	}
+	if a.Kept {
+		fmt.Fprintf(c.Out, "kept artifact #%d (%s)\n", a.ID, a.Name)
+	} else {
+		fmt.Fprintf(c.Out, "unkept artifact #%d (%s)\n", a.ID, a.Name)
+	}
+	return nil
+}
+
+type ciArtifactDeleteCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	ID   string `arg:"" help:"Artifact ID."`
+}
+
+func (x *ciArtifactDeleteCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "artifact id")
+	if err != nil {
+		return err
+	}
+	if err := c.F.DeleteArtifact(c.Ctx, c.User, r, id); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "deleted artifact #%d\n", id)
+	return nil
+}
+
+type ciCachesCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+}
+
+func (x *ciCachesCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	usage, err := c.F.CacheUsage(c.Ctx, r)
+	if err != nil {
+		return err
+	}
+	entries, err := c.F.ListCaches(c.Ctx, c.User, r)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "caches: %d entries, %d bytes", usage.Count, usage.Bytes)
+	if usage.Limit > 0 {
+		fmt.Fprintf(c.Out, " (limit %d bytes)", usage.Limit)
+	}
+	fmt.Fprintln(c.Out)
+	tw := c.table()
+	fmt.Fprintln(tw, "ID\tARCH\tCOMP\tSIZE\tUSED\tKEY")
+	for _, ce := range entries {
+		fmt.Fprintf(tw, "%d\t%s\t%s\t%d\t%s\t%s\n", ce.ID, ce.OSArch, ce.Compression, ce.Size, ce.LastUsedAt.Format(time.RFC3339), ce.CacheKey)
+	}
+	return tw.Flush()
+}
+
+type ciCacheDeleteCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	ID   string `arg:"" help:"Cache entry ID."`
+}
+
+func (x *ciCacheDeleteCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := atoi64(x.ID, "cache id")
+	if err != nil {
+		return err
+	}
+	if err := c.F.DeleteCache(c.Ctx, c.User, r, id); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "deleted cache #%d\n", id)
+	return nil
+}
+
+type ciCachePurgeCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+}
+
+func (x *ciCachePurgeCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	n, err := c.F.PurgeRepoCaches(c.Ctx, c.User, r)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "purged %d shared cache entries and rotated cache scope\n", n)
+	return nil
 }
 
 type ciLintCmd struct {

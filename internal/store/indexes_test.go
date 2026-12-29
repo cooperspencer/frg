@@ -139,12 +139,22 @@ func TestNoTableScans(t *testing.T) {
 		"verify env grant": func() {
 			s.VerifyEnvironmentGrant(ctx, &Job{ID: 1, Attempt: 1}, &Run{ID: 1, RepoID: 1, SHA: "a"}, Environment{ID: 1, Revision: 1})
 		},
-		"jobs":                func() { s.Jobs(ctx, 1) },
-		"job history":         func() { s.JobHistory(ctx, 1) },
-		"artifacts":           func() { s.RunArtifacts(ctx, 1) },
-		"artifact space":      func() { s.ArtifactUse(ctx, 1, 1) },
-		"latest artifacts":    func() { s.LatestArtifacts(ctx, 1) },
-		"deleting artifacts":  func() { s.DeleteJobArtifacts(ctx, 1) },
+		"jobs":                  func() { s.Jobs(ctx, 1) },
+		"job history":           func() { s.JobHistory(ctx, 1) },
+		"artifacts":             func() { s.RunArtifacts(ctx, 1) },
+		"artifact space":        func() { s.ArtifactUse(ctx, 1, 1) },
+		"artifact total":        func() { s.TotalArtifactBytes(ctx) },
+		"expired artifacts":     func() { s.ExpiredArtifacts(ctx, time.Now(), 50) },
+		"latest successful run": func() { s.LatestSuccessfulRun(ctx, 1, "refs/heads/main", "ci") },
+		"latest artifacts":      func() { s.LatestArtifacts(ctx, 1) },
+		"deleting artifacts":    func() { s.DeleteJobArtifacts(ctx, 1) },
+		"lookup cache": func() {
+			s.LookupCache(ctx, 1, []string{"s:protected"}, "linux/amd64", "ph", "k", []string{"k-"}, time.Now())
+		},
+		"repo caches":         func() { s.RepoCaches(ctx, 1) },
+		"cache usage":         func() { s.CacheUsage(ctx, 1) },
+		"cache total":         func() { s.TotalCacheBytes(ctx) },
+		"expire caches":       func() { s.ExpireCaches(ctx, time.Now(), 50) },
 		"run reports":         func() { s.RunReports(ctx, []int64{1, 2}) },
 		"base report run":     func() { s.BaseReportRun(ctx, 1, "refs/heads/main", ".frg.yml") },
 		"report job ids":      func() { s.ReportJobIDsAfter(ctx, 0, 100) },

@@ -770,20 +770,16 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		}
 	}
 
-	if err := p.Spec.Cache.Validate(); err != nil {
-		out.Printf("%s[frg] invalid cache: %v%s\n", cRed, err, cReset)
-		return "error", -1, "invalid_config"
-	}
-	var cacheKey string
-	if p.Spec.Cache != nil {
-		out.Printf("\n%s%s▸ cache%s\n", cBold, cCyan, cReset)
-		key, err := resolveCacheKey(ws, p.Spec.Cache)
-		if err != nil {
-			out.Printf("%s[frg] cache key unavailable: %v%s\n", cYellow, err, cReset)
-		} else {
-			cacheKey = key
-			r.restoreCache(ctx, p, cacheKey, ws, out)
+	for _, c := range p.Spec.AllCaches() {
+		if err := c.Validate(); err != nil {
+			out.Printf("%s[frg] invalid cache: %v%s\n", cRed, err, cReset)
+			return "error", -1, "invalid_config"
 		}
+	}
+	var resolvedCaches []resolvedCacheEntry
+	if p.Spec.HasCaches() {
+		out.Printf("\n%s%s▸ cache%s\n", cBold, cCyan, cReset)
+		resolvedCaches = r.restoreAllCaches(ctx, p, ws, out)
 	}
 
 	env := map[string]string{}
@@ -899,30 +895,48 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		}
 	}
 
-	if len(p.Spec.Artifacts) > 0 && ctx.Err() == nil {
-		out.Printf("\n%s%s▸ artifacts%s\n", cBold, cCyan, cReset)
-		if !fixed {
-			ex.Fix(ctx) // make container-created files readable
-			fixed = true
+	// Artifact upload: legacy artifacts run when ctx is still active;
+	// structured specs with when: on_failure|always also get a bounded upload
+	// context when a step timed out (as long as the job wasn't cancelled).
+	if shouldUploadAnyArtifact(&p.Spec, status) {
+		upCtx := ctx
+		var upCancel context.CancelFunc
+		if ctx.Err() != nil && failureReason == "timeout" && len(p.Spec.ArtifactSpecs) > 0 {
+			upCtx, upCancel = context.WithTimeout(context.WithoutCancel(ctx), postStepUploadTimeout)
 		}
-		if !r.uploadArtifacts(ctx, p, ws, out) && ctx.Err() == nil {
-			out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
-			if status == "success" {
-				status, exit, failureReason = "failure", 1, "artifact_upload_failed"
+		if upCtx.Err() == nil {
+			out.Printf("\n%s%s▸ artifacts%s\n", cBold, cCyan, cReset)
+			if !fixed {
+				ex.Fix(upCtx) // make container-created files readable
+				fixed = true
 			}
+			if !r.uploadAllArtifacts(upCtx, p, status, ws, out) && upCtx.Err() == nil {
+				out.Printf("%s%s✗ not all artifacts could be uploaded%s\n", cBold, cRed, cReset)
+				if status == "success" {
+					status, exit, failureReason = "failure", 1, "artifact_upload_failed"
+				}
+			}
+		}
+		if upCancel != nil {
+			upCancel()
 		}
 	}
 
-	if status == "success" && p.Spec.Cache != nil && cacheKey != "" && p.Cache != nil && p.Cache.Write != "" && r.cacheEnabled() && ctx.Err() == nil {
-		out.Printf("\n%s%s▸ cache save%s\n", cBold, cCyan, cReset)
-		if !fixed {
-			ex.Fix(ctx)
-			fixed = true
+	if len(resolvedCaches) > 0 && p.Cache != nil && p.Cache.Write != "" && (r.cacheEnabled() || p.Cache.Remote) && ctx.Err() == nil {
+		anySave := false
+		for _, rc := range resolvedCaches {
+			if rc.spec.ShouldSave(status) {
+				anySave = true
+				break
+			}
 		}
-		if err := r.saveCache(ctx, p, cacheKey, ws); err != nil {
-			out.Printf("[frg] cache not saved: %v\n", err)
-		} else {
-			out.Printf("[frg] cache saved %q\n", cacheKey)
+		if anySave {
+			out.Printf("\n%s%s▸ cache save%s\n", cBold, cCyan, cReset)
+			if !fixed {
+				ex.Fix(ctx)
+				fixed = true
+			}
+			r.saveAllCaches(ctx, p, status, resolvedCaches, ws, out)
 		}
 	}
 	return status, exit, failureReason
@@ -1142,6 +1156,8 @@ func tarDir(w io.Writer, root *os.Root, relDir string) error {
 				return err
 			}
 			hdr.Name = tarEntryName(base, p)
+			hdr.Mode = int64(fi.Mode().Perm())
+			hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 			return tw.WriteHeader(hdr)
 		}
 		if !typ.IsRegular() {
@@ -1164,6 +1180,8 @@ func tarDir(w io.Writer, root *os.Root, relDir string) error {
 			return err
 		}
 		hdr.Name = tarEntryName(base, p)
+		hdr.Mode = int64(fi.Mode().Perm())
+		hdr.Uid, hdr.Gid, hdr.Uname, hdr.Gname = 0, 0, "", ""
 		if err := tw.WriteHeader(hdr); err != nil {
 			return err
 		}

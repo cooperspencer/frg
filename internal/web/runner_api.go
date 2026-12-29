@@ -14,6 +14,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -55,6 +56,8 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/finish", s.runnerAuth(s.finish))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/artifacts", s.runnerAuth(s.uploadArtifact))
 	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/artifacts/{aid}", s.runnerAuth(s.downloadArtifact))
+	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/cache", s.runnerAuth(s.downloadCache))
+	mux.HandleFunc("PUT /api/v1/runner/jobs/{id}/cache", s.runnerAuth(s.uploadCache))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/report", s.runnerAuth(s.uploadReport))
 }
 
@@ -389,11 +392,20 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request, rn *stor
 	if err != nil {
 		return err
 	}
-	a, err := s.F.SaveArtifact(r.Context(), j, r.URL.Query().Get("name"), r.URL.Query().Get("archive") == "1", r.Body, r.ContentLength)
+	q := r.URL.Query()
+	a, err := s.F.SaveArtifactWithOptions(r.Context(), j, forge.SaveArtifactOptions{
+		Name:           q.Get("name"),
+		Archive:        q.Get("archive") == "1",
+		Compression:    q.Get("compression"),
+		ExpireIn:       q.Get("expire_in"),
+		ExpectedSHA256: r.Header.Get("X-FRG-SHA256"),
+		MetaJSON:       r.Header.Get("X-FRG-Artifact-Meta"),
+		Size:           r.ContentLength,
+	}, r.Body)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 201, map[string]int64{"id": a.ID})
+	writeJSON(w, 201, map[string]any{"id": a.ID, "sha256": a.SHA256, "size": a.Size})
 	return nil
 }
 
@@ -403,8 +415,7 @@ func (s *Server) countEmptyClaim() {
 	}
 }
 
-// downloadArtifact streams an artifact of the same run to a job that
-// downloads it.
+// downloadArtifact streams an artifact to a running job authorized to fetch it.
 func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
 	j, err := s.ownJob(r, rn)
 	if err != nil {
@@ -414,13 +425,72 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request, rn *st
 	if err != nil {
 		return err
 	}
-	a, f, err := s.F.DownloadArtifact(r.Context(), j, id)
+	a, rc, err := s.F.DownloadArtifact(r.Context(), j, id)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(w, r, a.Name, a.CreatedAt, f)
+	if a.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", a.SHA256)
+		w.Header().Set("ETag", `"`+a.SHA256+`"`)
+	}
+	if a.Compression != "" {
+		w.Header().Set("X-FRG-Compression", a.Compression)
+	}
+	storage.Serve(w, r, rc, a.Name, a.CreatedAt, a.Size)
+	return nil
+}
+
+// downloadCache streams the best matching shared dependency cache entry for a
+// running job, or returns 204 No Content on cache miss.
+func (s *Server) downloadCache(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	entry, rc, err := s.F.GetSharedCache(r.Context(), j, q.Get("os_arch"), q.Get("paths_hash"), q.Get("key"), q["restore_key"])
+	if errors.Is(err, store.ErrNotFound) {
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-FRG-Cache-Key", entry.CacheKey)
+	if entry.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", entry.SHA256)
+	}
+	if entry.Compression != "" {
+		w.Header().Set("X-FRG-Compression", entry.Compression)
+	}
+	storage.Serve(w, r, rc, "cache", entry.CreatedAt, entry.Size)
+	return nil
+}
+
+// uploadCache publishes a shared dependency cache archive for a running job.
+func (s *Server) uploadCache(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	entry, err := s.F.PutSharedCache(r.Context(), j, forge.PutSharedCacheOptions{
+		OSArch:         q.Get("os_arch"),
+		PathsHash:      q.Get("paths_hash"),
+		Key:            q.Get("key"),
+		Compression:    q.Get("compression"),
+		ExpireIn:       q.Get("expire_in"),
+		ExpectedSHA256: r.Header.Get("X-FRG-SHA256"),
+		Size:           r.ContentLength,
+	}, r.Body)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 201, map[string]any{"id": entry.ID, "key": entry.CacheKey, "size": entry.Size, "sha256": entry.SHA256})
 	return nil
 }
 

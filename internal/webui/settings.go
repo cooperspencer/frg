@@ -144,6 +144,8 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		LFSSize      int64
 		LFSLocks     []*store.LFSLock
 		Use          forge.ArtifactUsage
+		CacheUse     forge.CacheUsage
+		Caches       []store.CacheEntry
 		CI           any // the server's settings
 		Collabs      []store.Collaborator
 		Rules        []protect.Rule
@@ -170,6 +172,12 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		}
 		d.Branches = listRefs(refs).Branches
 		if d.Use, err = u.F.ArtifactUsage(ctx, rp); err != nil {
+			return err
+		}
+		if d.CacheUse, err = u.F.CacheUsage(ctx, rp); err != nil {
+			return err
+		}
+		if d.Caches, err = u.F.ListCaches(ctx, p.Me, rp); err != nil {
 			return err
 		}
 		if d.LFSFiles, d.LFSSize, err = u.F.Store.LFSUsage(ctx, rp.ID); err != nil {
@@ -250,6 +258,13 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 			if id, err = formID(r); err == nil {
 				_, err = u.F.DeleteLFSLock(r.Context(), p.Me, p.Repo.Repo, id, true)
 			}
+		case "delete-cache":
+			var id int64
+			if id, err = formID(r); err == nil {
+				err = u.F.DeleteCache(r.Context(), p.Me, p.Repo.Repo, id)
+			}
+		case "purge-caches":
+			_, err = u.F.PurgeRepoCaches(r.Context(), p.Me, p.Repo.Repo)
 		case "rename":
 			err = u.F.RenameRepo(r.Context(), p.Me, p.Repo.Repo, line(r, "name"))
 			at = p.Repo.Path() + "/settings"

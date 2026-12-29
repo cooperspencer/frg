@@ -26,6 +26,7 @@ import (
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/secretbox"
 	"github.com/cooperspencer/frg/internal/sigverify"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
 	gossh "golang.org/x/crypto/ssh"
@@ -37,12 +38,13 @@ var (
 )
 
 type Forge struct {
-	Cfg    *config.Config
-	Store  *store.Store
-	CI     *ci.Orchestrator
-	Logs   *ci.LogStore
-	Broker *ci.Broker
-	Log    zerolog.Logger
+	Cfg     *config.Config
+	Store   *store.Store
+	Objects storage.ObjectStore
+	CI      *ci.Orchestrator
+	Logs    *ci.LogStore
+	Broker  *ci.Broker
+	Log     zerolog.Logger
 
 	secret       []byte                 // HMAC key for job-scoped clone tokens
 	box          *secretbox.Box         // encrypts CI secrets at rest
@@ -125,7 +127,11 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Forge{Cfg: cfg, Store: st, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
+	objs, err := newObjectStore(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("object storage: %w", err)
+	}
+	f := &Forge{Cfg: cfg, Store: st, Objects: objs, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
 	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ExecuteTrigger: f.executeTrigger, ArtifactDir: f.ArtifactDir, Log: log,
 		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook, JobEnded: f.CloseJobDebugSessions}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
@@ -148,6 +154,24 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	}
 	ready = true
 	return f, nil
+}
+
+func newObjectStore(cfg *config.Config) (storage.ObjectStore, error) {
+	if strings.EqualFold(cfg.Storage.Backend, "s3") {
+		s3 := cfg.Storage.S3
+		return storage.NewS3(storage.S3Config{
+			Endpoint:           s3.Endpoint,
+			Region:             s3.Region,
+			Bucket:             s3.Bucket,
+			Prefix:             s3.Prefix,
+			AccessKey:          s3.AccessKey,
+			SecretKey:          s3.SecretKey,
+			PathStyle:          cfg.StorageS3PathStyle(),
+			InsecureSkipVerify: s3.InsecureSkipVerify,
+			PartSizeBytes:      int64(s3.PartSizeMB) << 20,
+		})
+	}
+	return storage.NewLocal(cfg.DataDir)
 }
 
 func (f *Forge) Close() error {

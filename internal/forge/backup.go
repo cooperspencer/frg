@@ -463,7 +463,7 @@ func (f *Forge) storedFiles(ctx context.Context, st *store.Store) ([]storedFile,
 			func(ctx context.Context, st *store.Store) bool { return !st.LFSObjectKnown(ctx, o.ID) }})
 	}
 	for _, a := range artifacts {
-		out = append(out, storedFile{fmt.Sprintf("artifact %s of job %d", a.Name, a.JobID), f.ArtifactPath(&a), a.Size, "",
+		out = append(out, storedFile{fmt.Sprintf("artifact %s of job %d", a.Name, a.JobID), f.ArtifactPath(&a), a.Size, a.SHA256,
 			func(ctx context.Context, st *store.Store) bool {
 				_, err := st.ArtifactByID(ctx, a.ID)
 				return errors.Is(err, store.ErrNotFound)

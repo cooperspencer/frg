@@ -1541,23 +1541,58 @@ func (s *Store) ActiveRunIDs(ctx context.Context) ([]int64, error) {
 type Artifact struct {
 	ID      int64
 	JobID   int64
+	RepoID  int64
 	Attempt int
 	Name    string
 	Size    int64
 	Path    string
-	// Archive: a directory that the runner packed as .tar.gz, which jobs
+	// Archive: a directory or bundle packed as .tar.gz or .tar.zst, which jobs
 	// downloading it unpack.
-	Archive   bool
-	CreatedAt time.Time
+	Archive     bool
+	SHA256      string
+	ExpiresAt   time.Time
+	Kept        bool
+	Compression string
+	StorageKey  string
+	Protected   bool
+	MetaJSON    string
+	CreatedAt   time.Time
+}
+
+const artifactCols = `a.id, a.job_id, COALESCE(a.repo_id, 0), j.attempt, a.name, a.size, a.path, a.created_at, a.archive, a.sha256, a.expires_at, a.kept, a.compression, a.storage_key, a.protected, a.meta_json`
+
+func scanArtifact(sc interface{ Scan(...any) error }) (Artifact, error) {
+	var a Artifact
+	var ts, exp int64
+	err := sc.Scan(&a.ID, &a.JobID, &a.RepoID, &a.Attempt, &a.Name, &a.Size, &a.Path, &ts, &a.Archive, &a.SHA256, &exp, &a.Kept, &a.Compression, &a.StorageKey, &a.Protected, &a.MetaJSON)
+	if err != nil {
+		return a, err
+	}
+	a.CreatedAt = time.Unix(ts, 0)
+	if exp > 0 {
+		a.ExpiresAt = time.Unix(exp, 0)
+	}
+	return a, nil
 }
 
 func (s *Store) AddArtifact(ctx context.Context, a *Artifact) error {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,repo_id,name,size,path,created_at,archive)
-		VALUES (?1,(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?1),?2,?3,?4,?5,?6)`, a.JobID, a.Name, a.Size, a.Path, now(), b2i(a.Archive))
+	var exp int64
+	if !a.ExpiresAt.IsZero() {
+		exp = a.ExpiresAt.Unix()
+	}
+	meta := a.MetaJSON
+	if meta == "" {
+		meta = "{}"
+	}
+	t := now()
+	res, err := s.db.ExecContext(ctx, `INSERT INTO artifacts(job_id,repo_id,name,size,path,created_at,archive,sha256,expires_at,kept,compression,storage_key,protected,meta_json)
+		VALUES (?1,(SELECT r.repo_id FROM jobs j JOIN pipeline_runs r ON r.id=j.run_id WHERE j.id=?1),?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`,
+		a.JobID, a.Name, a.Size, a.Path, t, b2i(a.Archive), a.SHA256, exp, b2i(a.Kept), a.Compression, a.StorageKey, b2i(a.Protected), meta)
 	if err != nil {
 		return err
 	}
 	a.ID, _ = res.LastInsertId()
+	a.CreatedAt = time.Unix(t, 0)
 	return nil
 }
 
@@ -1572,6 +1607,13 @@ func (s *Store) ArtifactUse(ctx context.Context, repoID, jobID int64) (u Artifac
 	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size),0), COUNT(CASE WHEN job_id=?1 THEN 1 END), COALESCE(SUM(CASE WHEN job_id=?1 THEN size END),0)
 		FROM artifacts WHERE repo_id=?2`, jobID, repoID).Scan(&u.Count, &u.Bytes, &u.JobCount, &u.JobBytes)
 	return u, err
+}
+
+// TotalArtifactBytes returns the server-wide artifact storage total in O(1).
+func (s *Store) TotalArtifactBytes(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.read.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM settings WHERE name='ci_artifact_total_bytes'), 0)`).Scan(&total)
+	return total, err
 }
 
 // JobArtifactNames are the names of a job's artifacts.
@@ -1592,14 +1634,101 @@ func (s *Store) JobArtifactNames(ctx context.Context, jobID int64) (map[string]b
 	return names, rows.Err()
 }
 
+// JobArtifacts returns all artifacts belonging to a single job.
+func (s *Store) JobArtifacts(ctx context.Context, jobID int64) ([]Artifact, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT `+artifactCols+` FROM artifacts a JOIN jobs j ON j.id=a.job_id WHERE a.job_id=? ORDER BY a.id`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
 // DeleteJobArtifacts forgets a job's artifacts; the caller removes the files.
 func (s *Store) DeleteJobArtifacts(ctx context.Context, jobID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM artifacts WHERE job_id=?`, jobID)
 	return err
 }
 
+// DeleteArtifact removes a single artifact row by ID and returns it.
+func (s *Store) DeleteArtifact(ctx context.Context, id int64) (*Artifact, error) {
+	a, err := s.ArtifactByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, id)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, ErrNotFound
+	}
+	return a, nil
+}
+
+// SetArtifactKept toggles the kept (preserved from expiration) flag on an artifact.
+func (s *Store) SetArtifactKept(ctx context.Context, id int64, kept bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE artifacts SET kept=? WHERE id=?`, b2i(kept), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ExpiredArtifacts returns non-kept artifacts whose explicit expires_at is <= before.
+func (s *Store) ExpiredArtifacts(ctx context.Context, before time.Time, limit int) ([]Artifact, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.read.QueryContext(ctx, `SELECT `+artifactCols+`
+		FROM artifacts a JOIN jobs j ON j.id=a.job_id
+		WHERE a.expires_at > 0 AND a.kept = 0 AND a.expires_at <= ?
+		ORDER BY a.expires_at ASC LIMIT ?`, before.Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Artifact
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// LatestSuccessfulRun finds the most recent completed (status='success') run for
+// repoID matching ref (if non-empty) and pipeline name (if non-empty).
+func (s *Store) LatestSuccessfulRun(ctx context.Context, repoID int64, ref, pipeline string) (*Run, error) {
+	q := runSelect + ` WHERE r.repo_id=? AND r.status='success'`
+	args := []any{repoID}
+	if ref != "" {
+		q += ` AND r.ref=?`
+		args = append(args, ref)
+	}
+	if pipeline != "" {
+		q += ` AND r.pipeline=?`
+		args = append(args, pipeline)
+	}
+	q += ` ORDER BY r.id DESC LIMIT 1`
+	return scanRun(s.read.QueryRowContext(ctx, q, args...))
+}
+
 func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT a.id, a.job_id, j.attempt, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id
+	rows, err := s.read.QueryContext(ctx, `SELECT `+artifactCols+` FROM artifacts a JOIN jobs j ON j.id=a.job_id
 		WHERE j.run_id=? ORDER BY a.id`, runID)
 	if err != nil {
 		return nil, err
@@ -1607,25 +1736,19 @@ func (s *Store) RunArtifacts(ctx context.Context, runID int64) ([]Artifact, erro
 	defer rows.Close()
 	var out []Artifact
 	for rows.Next() {
-		var a Artifact
-		var ts int64
-		if err := rows.Scan(&a.ID, &a.JobID, &a.Attempt, &a.Name, &a.Size, &a.Path, &ts, &a.Archive); err != nil {
+		a, err := scanArtifact(rows)
+		if err != nil {
 			return nil, err
 		}
-		a.CreatedAt = time.Unix(ts, 0)
 		out = append(out, a)
 	}
 	return out, rows.Err()
 }
 
 func (s *Store) ArtifactByID(ctx context.Context, id int64) (*Artifact, error) {
-	var a Artifact
-	var ts int64
-	err := s.read.QueryRowContext(ctx, `SELECT a.id, a.job_id, j.attempt, a.name, a.size, a.path, a.created_at, a.archive FROM artifacts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`, id).
-		Scan(&a.ID, &a.JobID, &a.Attempt, &a.Name, &a.Size, &a.Path, &ts, &a.Archive)
+	a, err := scanArtifact(s.read.QueryRowContext(ctx, `SELECT `+artifactCols+` FROM artifacts a JOIN jobs j ON j.id=a.job_id WHERE a.id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	a.CreatedAt = time.Unix(ts, 0)
 	return &a, err
 }

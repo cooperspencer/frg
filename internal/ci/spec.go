@@ -204,7 +204,8 @@ type Job struct {
 	Matrix        map[string][]string `yaml:"matrix"`
 	Paths         StringList          `yaml:"paths"`
 	Steps         []Step              `yaml:"steps"`
-	Artifacts     []string            `yaml:"artifacts"`
+	Artifacts     ArtifactConfig      `yaml:"artifacts"`
+	AutoArtifacts bool                `yaml:"auto_artifacts"`
 	Download      []Download          `yaml:"download"`
 	Reports       *Reports            `yaml:"reports"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
@@ -212,7 +213,7 @@ type Job struct {
 	Packages         []PackagePublish `yaml:"packages"`
 	// Services run beside the job, reachable by their key as host name.
 	Services    map[string]*Service `yaml:"services"`
-	Cache       *Cache              `yaml:"cache"`
+	Cache       CacheList           `yaml:"cache"`
 	Timeout     string              `yaml:"timeout"`
 	When        string              `yaml:"when"`
 	Delay       string              `yaml:"delay"`
@@ -222,7 +223,88 @@ type Job struct {
 	If          string              `yaml:"if"` // boolean condition expression
 	Trigger     *JobTrigger         `yaml:"trigger"`
 
-	needsSet bool // true when `needs:` was explicitly written (even as `needs: []`)
+	needsSet      bool       // true when `needs:` was explicitly written (even as `needs: []`)
+	needDownloads []Download // downloads declared via `needs: [{job: build, artifacts: true}]`
+}
+
+// NeedItem is the structured object form allowed inside a job's `needs:` list.
+type NeedItem struct {
+	Job       string `yaml:"job"`
+	Artifacts *bool  `yaml:"artifacts"`
+	Optional  bool   `yaml:"optional"`
+	Path      string `yaml:"path"`
+}
+
+func (j *Job) UnmarshalYAML(n *yaml.Node) error {
+	// Pre-extract structured `needs:` items before standard decode so `j.Needs`
+	// remains a plain StringList while supporting `needs: [{job: build, artifacts: true}]`.
+	var needsNode *yaml.Node
+	if n.Kind == yaml.MappingNode {
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if target(n.Content[i]).Value == "needs" {
+				needsNode = n.Content[i+1]
+				break
+			}
+		}
+	}
+	var parsedNeeds StringList
+	var needDownloads []Download
+	hasObjNeeds := false
+	if needsNode != nil {
+		tn := target(needsNode)
+		if tn.Kind == yaml.SequenceNode {
+			for _, item := range tn.Content {
+				ti := target(item)
+				if ti.Kind == yaml.MappingNode {
+					hasObjNeeds = true
+					break
+				}
+			}
+			if hasObjNeeds {
+				for _, item := range tn.Content {
+					ti := target(item)
+					switch ti.Kind {
+					case yaml.ScalarNode:
+						parsedNeeds = append(parsedNeeds, ti.Value)
+					case yaml.MappingNode:
+						var ni NeedItem
+						if err := ti.Decode(&ni); err != nil {
+							return err
+						}
+						parsedNeeds = append(parsedNeeds, ni.Job)
+						if ni.Artifacts == nil || *ni.Artifacts {
+							needDownloads = append(needDownloads, Download{
+								Job:      ni.Job,
+								Path:     ni.Path,
+								Optional: ni.Optional,
+							})
+						}
+					default:
+						return fmt.Errorf("invalid needs entry")
+					}
+				}
+			}
+		}
+	}
+	type rawJob Job
+	if hasObjNeeds {
+		// Copy mapping node without `needs` so raw decode doesn't choke on mapping entries.
+		cp := *n
+		cp.Content = make([]*yaml.Node, 0, len(n.Content))
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			if target(n.Content[i]).Value == "needs" {
+				continue
+			}
+			cp.Content = append(cp.Content, n.Content[i], n.Content[i+1])
+		}
+		if err := cp.Decode((*rawJob)(j)); err != nil {
+			return err
+		}
+		j.Needs = parsedNeeds
+		j.needDownloads = needDownloads
+		return nil
+	}
+	return n.Decode((*rawJob)(j))
 }
 
 // JobTrigger configures a job that launches a child pipeline (local file in
@@ -628,15 +710,34 @@ func NormalizePackageType(t string) (string, error) {
 // before the first step. A bare string ("- build") is shorthand for
 // {job: build}: every artifact of every matrix cell of build.
 type Download struct {
+	// Project optionally targets another repository ("owner/repo") for
+	// authorized cross-project artifact retrieval.
+	Project string `yaml:"project" json:"project,omitempty"`
+	// Ref optionally targets a branch, tag, or full ref (e.g. "main" or
+	// "refs/heads/main") for cross-pipeline or cross-project retrieval.
+	Ref string `yaml:"ref" json:"ref,omitempty"`
+	// Pipeline optionally filters the upstream pipeline name for cross-pipeline retrieval.
+	Pipeline string `yaml:"pipeline" json:"pipeline,omitempty"`
+	// Run optionally selects an explicit pipeline run number.
+	Run int64 `yaml:"run" json:"run,omitempty"`
+	// Job is the key of the job whose artifacts are downloaded.
 	Job string `yaml:"job" json:"job"`
 	// Artifacts are names as they are listed for the run (a directory is
-	// "<name>.tar.gz"); none means all.
+	// "<name>.tar.gz" or "<name>.tar.zst"); none means all.
 	Artifacts StringList `yaml:"artifacts" json:"artifacts,omitempty"`
 	// Matrix selects cells of the job; values may use ${{ matrix.x }} of this
 	// job. None means all cells.
 	Matrix map[string]string `yaml:"matrix" json:"matrix,omitempty"`
 	// Path is the directory in the workspace to put them in; default its root.
 	Path string `yaml:"path" json:"path,omitempty"`
+	// Optional avoids failing the job when the upstream job produced no matching artifacts.
+	Optional bool `yaml:"optional" json:"optional,omitempty"`
+}
+
+// IsCrossPipeline reports whether d retrieves artifacts from another pipeline
+// run or another repository rather than a job of the current run.
+func (d *Download) IsCrossPipeline() bool {
+	return d.Project != "" || d.Ref != "" || d.Pipeline != "" || d.Run > 0
 }
 
 func (d *Download) UnmarshalYAML(n *yaml.Node) error {
@@ -686,6 +787,22 @@ func ValidWorkspacePath(p string) bool {
 }
 
 func (p *Pipeline) checkDownloads(k string, j *Job) error {
+	// Merge downloads declared via `needs: [{job: build, artifacts: true}]` and
+	// `auto_artifacts: true` without duplicating explicit `download:` entries.
+	if len(j.needDownloads) > 0 {
+		for _, nd := range j.needDownloads {
+			if !slices.ContainsFunc(j.Download, func(e Download) bool { return !e.IsCrossPipeline() && e.Job == nd.Job }) {
+				j.Download = append(j.Download, nd)
+			}
+		}
+	}
+	if j.AutoArtifacts {
+		for _, dep := range j.Needs {
+			if !slices.ContainsFunc(j.Download, func(e Download) bool { return !e.IsCrossPipeline() && e.Job == dep }) {
+				j.Download = append(j.Download, Download{Job: dep, Optional: true})
+			}
+		}
+	}
 	if len(j.Download) > MaxJobDownloads {
 		return fmt.Errorf("too many download entries (%d, max %d)", len(j.Download), MaxJobDownloads)
 	}
@@ -693,8 +810,8 @@ func (p *Pipeline) checkDownloads(k string, j *Job) error {
 	for i := range j.Download {
 		d := &j.Download[i]
 		where := fmt.Sprintf("download[%d]", i)
-		if !slices.Contains(j.Needs, d.Job) {
-			return fmt.Errorf("%s: job %q is not in needs: artifacts can only come from jobs this one needs", where, d.Job)
+		if strings.TrimSpace(d.Job) == "" {
+			return fmt.Errorf("%s: job name is required", where)
 		}
 		if len(d.Artifacts) > MaxDownloadNames {
 			return fmt.Errorf("%s: too many artifact names (%d, max %d)", where, len(d.Artifacts), MaxDownloadNames)
@@ -706,6 +823,35 @@ func (p *Pipeline) checkDownloads(k string, j *Job) error {
 		}
 		if !ValidWorkspacePath(d.Path) {
 			return fmt.Errorf("%s: path %q must be a relative path inside the workspace", where, d.Path)
+		}
+		if d.Run < 0 {
+			return fmt.Errorf("%s: run number can't be negative", where)
+		}
+		if d.IsCrossPipeline() {
+			if d.Project != "" {
+				owner, repo, ok := strings.Cut(d.Project, "/")
+				if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") || strings.ContainsAny(d.Project, " \t\r\n\x00") {
+					return fmt.Errorf("%s: project %q must be owner/repo", where, clip(d.Project))
+				}
+			}
+			if strings.ContainsAny(d.Ref, "\x00\r\n") {
+				return fmt.Errorf("%s: invalid ref %q", where, clip(d.Ref))
+			}
+			if strings.ContainsAny(d.Pipeline, "\x00\r\n") {
+				return fmt.Errorf("%s: invalid pipeline %q", where, clip(d.Pipeline))
+			}
+			for _, cell := range own {
+				sel := d.expand(cell)
+				for mk, mv := range sel.Matrix {
+					if exprRe.MatchString(mv) {
+						return fmt.Errorf("%s: matrix %q: %s is not a matrix value of job %q", where, mk, mv, k)
+					}
+				}
+			}
+			continue
+		}
+		if !slices.Contains(j.Needs, d.Job) {
+			return fmt.Errorf("%s: job %q is not in needs: artifacts can only come from jobs this one needs", where, d.Job)
 		}
 		src := p.Jobs[d.Job].cells()
 		for mk := range d.Matrix {
@@ -739,6 +885,16 @@ func (d Download) expand(cell map[string]string) Download {
 	}
 	if len(d.Path) > 0 {
 		d.Path = interpolate(d.Path, cell)
+	}
+	if len(d.Ref) > 0 {
+		d.Ref = interpolate(d.Ref, cell)
+	}
+	if len(d.Artifacts) > 0 {
+		a := make(StringList, len(d.Artifacts))
+		for i, name := range d.Artifacts {
+			a[i] = interpolate(name, cell)
+		}
+		d.Artifacts = a
 	}
 	return d
 }
@@ -796,12 +952,14 @@ type JobSpec struct {
 	Env              map[string]string `json:"env"`
 	Secrets          []string          `json:"secrets"`
 	Artifacts        []string          `json:"artifacts"`
+	ArtifactSpecs    []ArtifactSpec    `json:"artifact_specs,omitempty"`
 	Downloads        []Download        `json:"downloads,omitempty"`
 	Reports          *Reports          `json:"reports,omitempty"`
 	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
 	Packages         []PackagePublish  `json:"packages,omitempty"`
 	Services         []Service         `json:"services,omitempty"` // sorted by name
 	Cache            *Cache            `json:"cache,omitempty"`
+	Caches           []Cache           `json:"caches,omitempty"`
 	Timeout          time.Duration     `json:"timeout"`
 	Labels           []string          `json:"labels"`
 	Needs            []string          `json:"needs"`
@@ -945,9 +1103,9 @@ func (p *Pipeline) validate() error {
 				return fmt.Errorf("job %q: trigger cannot be combined with steps", k)
 			case len(j.Services) > 0:
 				return fmt.Errorf("job %q: trigger cannot be combined with services", k)
-			case j.Cache != nil:
+			case len(j.Cache) > 0:
 				return fmt.Errorf("job %q: trigger cannot be combined with cache", k)
-			case len(j.Artifacts) > 0:
+			case !j.Artifacts.Empty():
 				return fmt.Errorf("job %q: trigger cannot be combined with artifacts", k)
 			case j.Reports != nil:
 				return fmt.Errorf("job %q: trigger cannot be combined with reports", k)
@@ -1103,22 +1261,46 @@ func (p *Pipeline) validate() error {
 				return fmt.Errorf("job %q: manual jobs, deployments and package publishing cannot be automatically retried", k)
 			}
 		}
-		if err := j.Cache.Validate(); err != nil {
+		if err := j.Artifacts.Validate(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
+		}
+		if len(j.Cache) > MaxJobCaches {
+			return fmt.Errorf("job %q: too many cache entries (%d, max %d)", k, len(j.Cache), MaxJobCaches)
+		}
+		for _, c := range j.Cache {
+			if err := c.Validate(); err != nil {
+				return fmt.Errorf("job %q: %w", k, err)
+			}
 		}
 		if err := j.Reports.Validate(); err != nil {
 			return fmt.Errorf("job %q: %w", k, err)
 		}
-		if j.Cache != nil || j.Reports != nil {
+		if len(j.Cache) > 0 || j.Reports != nil || len(j.Artifacts.Specs) > 0 {
 			for _, cell := range j.cells() {
-				if j.Cache != nil {
-					if err := j.cache(cell).Validate(); err != nil {
-						return fmt.Errorf("job %q: %w", k, err)
+				if len(j.Cache) > 0 {
+					first, multi := j.caches(cell)
+					if len(multi) > 0 {
+						for i := range multi {
+							if err := multi[i].Validate(); err != nil {
+								return fmt.Errorf("job %q: %w", k, err)
+							}
+						}
+					} else if first != nil {
+						if err := first.Validate(); err != nil {
+							return fmt.Errorf("job %q: %w", k, err)
+						}
 					}
 				}
 				if j.Reports != nil {
 					if err := j.Reports.Expand(cell).Validate(); err != nil {
 						return fmt.Errorf("job %q: %w", k, err)
+					}
+				}
+				if len(j.Artifacts.Specs) > 0 {
+					for i, as := range j.Artifacts.ExpandSpecs(cell) {
+						if err := as.Validate(); err != nil {
+							return fmt.Errorf("job %q artifacts[%d]: %w", k, i, err)
+						}
 					}
 				}
 			}
@@ -1517,9 +1699,10 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				if shards > 1 {
 					pIdx, pTot = shard, shards
 				}
+				firstCache, multiCaches := j.caches(cell)
 				out = append(out, JobSpec{
 					Pipeline: pipelineName, Key: key, Name: name, Stage: j.Stage, Image: interpolate(j.Image, cell),
-					Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts, Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: j.cache(cell), Timeout: timeout,
+					Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts.Legacy, ArtifactSpecs: j.Artifacts.ExpandSpecs(cell), Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: firstCache, Caches: multiCaches, Timeout: timeout,
 					Labels: labels, Needs: j.Needs, Matrix: cell, Paths: j.Paths, ParallelIndex: pIdx, ParallelTotal: pTot,
 					Condition: cond, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Interruptible: interruptible, ResourceGroup: j.ResourceGroup,
 					Always: cond == "always" || j.When == "always",
@@ -1602,6 +1785,28 @@ func (s *JobSpec) RunnerNeeds() string {
 	return "services " + strings.Join(names, ", ") + " need a runner with the docker executor (docker or podman)"
 }
 
+// HasArtifacts reports whether this job declares legacy or structured artifacts.
+func (s *JobSpec) HasArtifacts() bool {
+	return len(s.Artifacts) > 0 || len(s.ArtifactSpecs) > 0
+}
+
+// AllCaches returns every configured Cache block on this job (supporting both
+// single-cache Cache and multi-cache Caches fields).
+func (s *JobSpec) AllCaches() []Cache {
+	if len(s.Caches) > 0 {
+		return s.Caches
+	}
+	if s.Cache != nil {
+		return []Cache{*s.Cache}
+	}
+	return nil
+}
+
+// HasCaches reports whether this job declares one or more dependency caches.
+func (s *JobSpec) HasCaches() bool {
+	return s.Cache != nil || len(s.Caches) > 0
+}
+
 // RequiredFeatures lists the runner capabilities required to execute this job.
 func (s *JobSpec) RequiredFeatures() []string {
 	var out []string
@@ -1611,7 +1816,7 @@ func (s *JobSpec) RequiredFeatures() []string {
 	if len(s.Downloads) > 0 {
 		out = append(out, RunnerFeatureDownload)
 	}
-	if s.Cache != nil {
+	if s.HasCaches() {
 		out = append(out, FeatureCache)
 	}
 	return out
@@ -1623,7 +1828,7 @@ func (s *JobSpec) Missing(have []string) []string {
 	if len(s.Services) > 0 && !slices.Contains(have, FeatureServices) {
 		out = append(out, FeatureServices)
 	}
-	if s.Cache != nil && !slices.Contains(have, FeatureCache) {
+	if s.HasCaches() && !slices.Contains(have, FeatureCache) {
 		out = append(out, FeatureCache)
 	}
 	return out
@@ -1653,12 +1858,14 @@ type JobPayload struct {
 // ArtifactDownload is one artifact a runner fetches for a job before its
 // steps: GET /api/v1/runner/jobs/{job}/artifacts/{ID}.
 type ArtifactDownload struct {
-	ID      int64  `json:"id"`
-	Name    string `json:"name"`
-	Job     string `json:"job"` // name of the job that uploaded it
-	Size    int64  `json:"size"`
-	Archive bool   `json:"archive,omitempty"` // a .tar.gz to unpack
-	Path    string `json:"path,omitempty"`    // directory in the workspace
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Job         string `json:"job"` // name of the job that uploaded it
+	Size        int64  `json:"size"`
+	Archive     bool   `json:"archive,omitempty"`     // a .tar.gz or .tar.zst to unpack
+	Compression string `json:"compression,omitempty"` // "" | "gzip" | "zstd"
+	SHA256      string `json:"sha256,omitempty"`      // expected hex digest for verification
+	Path        string `json:"path,omitempty"`        // directory in the workspace
 }
 
 // RunnerFeatureDownload is announced by runners that fetch

@@ -118,7 +118,7 @@ func (s *Store) storedObjects(ctx context.Context, q string) ([]StoredObject, er
 
 // AllArtifacts lists the artifacts of all jobs.
 func (s *Store) AllArtifacts(ctx context.Context) ([]Artifact, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id, job_id, name, size, path FROM artifacts`)
+	rows, err := s.read.QueryContext(ctx, `SELECT id, job_id, name, size, path, sha256, storage_key FROM artifacts`)
 	if err != nil {
 		return nil, err
 	}
@@ -126,7 +126,7 @@ func (s *Store) AllArtifacts(ctx context.Context) ([]Artifact, error) {
 	var out []Artifact
 	for rows.Next() {
 		var a Artifact
-		if err := rows.Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path); err != nil {
+		if err := rows.Scan(&a.ID, &a.JobID, &a.Name, &a.Size, &a.Path, &a.SHA256, &a.StorageKey); err != nil {
 			return nil, err
 		}
 		out = append(out, a)

@@ -67,10 +67,33 @@ func (f *Forge) pkgDir(parts ...string) string {
 	return f.Cfg.Path(append([]string{"packages"}, parts...)...)
 }
 
-// BlobPath is where the blob with the given (valid) digest is stored.
+// BlobKey returns the ObjectStore key for a validated sha256 digest.
+func (f *Forge) BlobKey(digest string) string {
+	h := strings.TrimPrefix(digest, "sha256:")
+	return "packages/blobs/sha256/" + h[:2] + "/" + h
+}
+
+// BlobPath is where the blob with the given (valid) digest is stored locally.
 func (f *Forge) BlobPath(digest string) string {
 	hex := strings.TrimPrefix(digest, "sha256:")
 	return f.pkgDir("blobs", "sha256", hex[:2], hex)
+}
+
+// OpenBlob opens a stored package blob stream by validated digest.
+func (f *Forge) OpenBlob(ctx context.Context, digest string) (io.ReadCloser, int64, time.Time, error) {
+	key := f.BlobKey(digest)
+	info, err := f.Objects.Stat(ctx, key)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	rc, size, err := f.Objects.Open(ctx, key)
+	if err != nil {
+		return nil, 0, time.Time{}, err
+	}
+	if size < 0 {
+		size = info.Size
+	}
+	return rc, size, info.ModTime, nil
 }
 
 // UploadPath is the temp file of an upload session.
@@ -256,13 +279,26 @@ func (f *Forge) StoreBlob(ctx context.Context, tmp, expect string) (digest strin
 }
 
 func (f *Forge) moveBlob(ctx context.Context, tmp, digest string, size int64) error {
-	dst := f.BlobPath(digest)
-	if _, err := os.Stat(dst); err != nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, dst); err != nil {
-			return err
+	key := f.BlobKey(digest)
+	if _, err := f.Objects.Stat(ctx, key); err != nil {
+		if f.Objects.Backend() == "local" {
+			dst := f.BlobPath(digest)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp, dst); err != nil {
+				return err
+			}
+		} else {
+			fh, err := os.Open(tmp)
+			if err != nil {
+				return err
+			}
+			_, perr := f.Objects.Put(ctx, key, fh, size)
+			fh.Close()
+			if perr != nil {
+				return perr
+			}
 		}
 	}
 	return f.Store.PutBlob(ctx, digest, size)
@@ -516,8 +552,7 @@ func (f *Forge) CommitOCIManifestLocked(ctx context.Context, ownerID int64, body
 	if err := f.checkPackageQuotaLocked(ctx, ownerID, m.Digest, m.Size, "", 0); err != nil {
 		return err
 	}
-	dst := f.BlobPath(m.Digest)
-	if _, err := os.Stat(dst); err != nil {
+	if _, err := f.Objects.Stat(ctx, f.BlobKey(m.Digest)); err != nil {
 		tmp := f.UploadPath("manifest-" + newID())
 		if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
 			return err
@@ -529,6 +564,7 @@ func (f *Forge) CommitOCIManifestLocked(ctx context.Context, ownerID int64, body
 			os.Remove(tmp)
 			return err
 		}
+		os.Remove(tmp)
 	} else if err := f.Store.PutBlob(ctx, m.Digest, m.Size); err != nil {
 		return err
 	}
@@ -653,13 +689,13 @@ func (f *Forge) IngestBlob(ctx context.Context, r io.Reader, expect string) (str
 	return f.StoreBlob(ctx, tmp, expect)
 }
 
-// BlobAvailable: the blob row exists and its file is on disk.
+// BlobAvailable: the blob row exists and its object is in storage.
 func (f *Forge) BlobAvailable(ctx context.Context, digest string) (int64, bool) {
 	size, err := f.Store.BlobSize(ctx, digest)
 	if err != nil {
 		return 0, false
 	}
-	if _, err := os.Stat(f.BlobPath(digest)); err != nil {
+	if _, err := f.Objects.Stat(ctx, f.BlobKey(digest)); err != nil {
 		return 0, false
 	}
 	return size, true
@@ -916,30 +952,45 @@ func (f *Forge) GCPackages(ctx context.Context) (GCStats, error) {
 		if live[b.Digest] || b.CreatedAt.After(cutoff) {
 			continue
 		}
-		if info, err := os.Stat(f.BlobPath(b.Digest)); err == nil {
-			st.Bytes += info.Size()
+		if info, err := f.Objects.Stat(ctx, f.BlobKey(b.Digest)); err == nil {
+			st.Bytes += info.Size
 		}
-		os.Remove(f.BlobPath(b.Digest))
+		_ = f.Objects.Delete(ctx, f.BlobKey(b.Digest))
 		f.Store.DeleteBlobRow(ctx, b.Digest)
 		st.Blobs++
 	}
-	// files without a row (crash between write and insert)
-	root := f.pkgDir("blobs", "sha256")
-	filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+	// objects without a row (crash between write and insert)
+	if f.Objects.Backend() == "local" {
+		root := f.pkgDir("blobs", "sha256")
+		filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			digest := "sha256:" + d.Name()
+			if known[digest] || live[digest] {
+				return nil
+			}
+			if info, err := d.Info(); err == nil && info.ModTime().Before(cutoff) {
+				st.Bytes += info.Size()
+				os.Remove(path)
+				st.Blobs++
+			}
 			return nil
+		})
+	} else if objs, err := f.Objects.List(ctx, "packages/blobs/sha256/"); err == nil {
+		for _, o := range objs {
+			parts := strings.Split(o.Key, "/")
+			digest := "sha256:" + parts[len(parts)-1]
+			if known[digest] || live[digest] {
+				continue
+			}
+			if !o.ModTime.IsZero() && o.ModTime.Before(cutoff) {
+				st.Bytes += o.Size
+				_ = f.Objects.Delete(ctx, o.Key)
+				st.Blobs++
+			}
 		}
-		digest := "sha256:" + d.Name()
-		if known[digest] || live[digest] {
-			return nil
-		}
-		if info, err := d.Info(); err == nil && info.ModTime().Before(cutoff) {
-			st.Bytes += info.Size()
-			os.Remove(path)
-			st.Blobs++
-		}
-		return nil
-	})
+	}
 	st.Packages, _ = f.Store.DeleteEmptyPackages(ctx, cutoff)
 	return st, nil
 }
@@ -1231,7 +1282,12 @@ func (f *Forge) ImageKind(ctx context.Context, p *store.Package, digest string) 
 	if !strings.Contains(m.MediaType, "index") && !strings.Contains(m.MediaType, "list") {
 		return "image"
 	}
-	b, err := os.ReadFile(f.BlobPath(digest))
+	rc, _, _, err := f.OpenBlob(ctx, digest)
+	if err != nil {
+		return "multi-platform"
+	}
+	b, err := io.ReadAll(io.LimitReader(rc, 4<<20))
+	rc.Close()
 	if err != nil {
 		return "multi-platform"
 	}

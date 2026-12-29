@@ -13,6 +13,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -275,14 +276,14 @@ func contains(xs []string, x string) bool {
 }
 
 func (s *Server) lfsDownload(w http.ResponseWriter, r *http.Request, repo *store.Repo, oid string) {
-	fh, _, err := s.F.OpenLFSObject(r.Context(), repo, oid)
+	fh, size, err := s.F.OpenLFSObject(r.Context(), repo, oid)
 	if err != nil {
 		lfsError(w, http.StatusNotFound, "object not found")
 		return
 	}
 	defer fh.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
-	http.ServeContent(w, r, oid, time.Time{}, fh) // supports Range for resumed downloads
+	storage.Serve(w, r, fh, oid, time.Time{}, size) // supports Range on local, streaming on S3
 }
 
 func (s *Server) lfsUpload(w http.ResponseWriter, r *http.Request, repo *store.Repo, oid string) {

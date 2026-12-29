@@ -345,7 +345,9 @@ and DAG `needs:` bypass, `parallel: N` sharding, `defaults:`/`templates:`/`exten
 `inputs:`, boolean `if:` expressions, job-level `paths:`, `when: delayed|always|on_failure|never`,
 pipeline `timeout:`, retry backoff, `interruptible:`, exclusive `resource_group:` locks, dry-run
 planning (`ci plan` / `POST .../ci/plan`), global queue (`ci queue`), and explicit run/job state
-machines.
+machines, and [`docs/artifacts-and-caches.md`](docs/artifacts-and-caches.md) for structured
+artifacts, archive browsing, preservation, shared dependency caching, and optional S3-compatible
+object storage (MinIO, AWS S3, OCI Object Storage).
 
 ```yaml
 name: ci

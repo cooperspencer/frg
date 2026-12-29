@@ -5,14 +5,18 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/url"
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +24,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/filelock"
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -69,13 +74,33 @@ func (r *Runner) cacheMaxEntry() int64 {
 	return min(defaultMaxCacheEntry, r.cacheMaxBytes())
 }
 
-// cacheNamespace hashes the server URL, server-assigned scope, fork bit, and
-// canonical path list into a fixed-length hex prefix so no user-controlled
-// string ever becomes a filesystem path component.
+// runnerOSArch identifies this runner's platform for architecture-specific
+// cache isolation (e.g. "linux/amd64", "linux/arm64").
+func runnerOSArch() string { return runtime.GOOS + "/" + runtime.GOARCH }
+
+func expandRunnerCacheExpr(s string) string {
+	s = strings.ReplaceAll(s, "${{ runner.os }}", runtime.GOOS)
+	s = strings.ReplaceAll(s, "${{ runner.arch }}", runtime.GOARCH)
+	return s
+}
+
+// cachePathsHash hashes the canonical sorted path list into a 32-hex identifier
+// used by both local and shared server caches.
+func cachePathsHash(paths []string) string {
+	sorted := slices.Clone(paths)
+	sort.Strings(sorted)
+	b, _ := json.Marshal(sorted)
+	sum := sha256.Sum256(b)
+	return fmt.Sprintf("%x", sum[:16])
+}
+
+// cacheNamespace hashes the server URL, server-assigned scope, fork bit,
+// OS/arch, and canonical path list into a fixed-length hex prefix so no
+// user-controlled string ever becomes a filesystem path component.
 func cacheNamespace(server, scope string, fork bool, paths []string) string {
 	sorted := slices.Clone(paths)
 	sort.Strings(sorted)
-	b, _ := json.Marshal([]any{server, scope, fork, sorted})
+	b, _ := json.Marshal([]any{server, scope, fork, runnerOSArch(), sorted})
 	sum := sha256.Sum256(b)
 	return fmt.Sprintf("%x", sum[:16])
 }
@@ -98,11 +123,13 @@ func removeCacheEntry(tgzPath string) {
 	_ = os.Remove(cacheMetaPath(tgzPath))
 }
 
-// resolveCacheKey computes the effective primary cache key, appending a
-// deterministic content hash of matched regular files when cache.files is set.
+// resolveCacheKey computes the effective primary cache key, expanding
+// ${{ runner.os }}/${{ runner.arch }} and appending a deterministic content
+// hash of matched regular files (supporting ** globs) when cache.files is set.
 func resolveCacheKey(ws string, c *ci.Cache) (string, error) {
+	baseKey := expandRunnerCacheExpr(c.Key)
 	if c == nil || len(c.Files) == 0 {
-		return c.Key, nil
+		return baseKey, nil
 	}
 	root, err := os.OpenRoot(ws)
 	if err != nil {
@@ -113,10 +140,15 @@ func resolveCacheKey(ws string, c *ci.Cache) (string, error) {
 
 	seen := map[string]bool{}
 	var matched []string
+	var recursivePats []string
 	for _, raw := range c.Files {
 		pat, ok := ci.CleanCacheFilePattern(raw)
 		if !ok {
 			return "", fmt.Errorf("invalid cache files pattern %q", raw)
+		}
+		if strings.Contains(pat, "**") {
+			recursivePats = append(recursivePats, pat)
+			continue
 		}
 		ms, err := fs.Glob(fsys, pat)
 		if err != nil {
@@ -128,6 +160,33 @@ func resolveCacheKey(ws string, c *ci.Cache) (string, error) {
 				matched = append(matched, m)
 			}
 		}
+	}
+	if len(recursivePats) > 0 {
+		_ = fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil || p == "." {
+				return nil
+			}
+			if p == ".git" || strings.HasPrefix(p, ".frg-") {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if d.Type()&fs.ModeSymlink != 0 {
+				if d.IsDir() {
+					return fs.SkipDir
+				}
+				return nil
+			}
+			if !d.Type().IsRegular() {
+				return nil
+			}
+			if ci.MatchAnyGlob(recursivePats, p) && !seen[p] {
+				seen[p] = true
+				matched = append(matched, p)
+			}
+			return nil
+		})
 	}
 	sort.Strings(matched)
 
@@ -172,7 +231,7 @@ func resolveCacheKey(ws string, c *ci.Cache) (string, error) {
 		totalBytes += n
 	}
 	sum := h.Sum(nil)
-	return fmt.Sprintf("%s-%x", c.Key, sum[:8]), nil
+	return fmt.Sprintf("%s-%x", baseKey, sum[:8]), nil
 }
 
 type cacheCandidate struct {
@@ -225,71 +284,160 @@ func loadNamespaceCandidates(dir, ns string) []cacheCandidate {
 	return out
 }
 
-func (r *Runner) restoreCache(ctx context.Context, p *ci.JobPayload, effectiveKey, ws string, out io.Writer) {
-	c := p.Spec.Cache
-	if c == nil {
+type resolvedCacheEntry struct {
+	spec ci.Cache
+	key  string
+}
+
+func (r *Runner) restoreAllCaches(ctx context.Context, p *ci.JobPayload, ws string, out io.Writer) []resolvedCacheEntry {
+	caches := p.Spec.AllCaches()
+	if len(caches) == 0 {
+		return nil
+	}
+	outList := make([]resolvedCacheEntry, 0, len(caches))
+	for i := range caches {
+		c := caches[i]
+		key, err := resolveCacheKey(ws, &c)
+		if err != nil {
+			fmt.Fprintf(out, "%s[frg] cache key unavailable: %v%s\n", cYellow, err, cReset)
+			continue
+		}
+		outList = append(outList, resolvedCacheEntry{spec: c, key: key})
+		if !c.AllowsPull() {
+			fmt.Fprintf(out, "[frg] cache %q policy is %s: skipping restore\n", key, c.EffectivePolicy())
+			continue
+		}
+		r.restoreOneCache(ctx, p, &c, key, ws, out)
+	}
+	return outList
+}
+
+func (r *Runner) saveAllCaches(ctx context.Context, p *ci.JobPayload, status string, entries []resolvedCacheEntry, ws string, out io.Writer) {
+	if p.Cache == nil || p.Cache.Write == "" {
 		return
 	}
-	if !r.cacheEnabled() {
-		fmt.Fprintln(out, "[frg] dependency cache disabled on this runner")
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		c := entry.spec
+		if !c.ShouldSave(status) {
+			continue
+		}
+		if err := r.saveOneCache(ctx, p, &c, entry.key, ws); err != nil {
+			fmt.Fprintf(out, "[frg] cache %q not saved: %v\n", entry.key, err)
+		} else {
+			fmt.Fprintf(out, "[frg] cache saved %q\n", entry.key)
+		}
+	}
+}
+
+func (r *Runner) restoreCache(ctx context.Context, p *ci.JobPayload, effectiveKey, ws string, out io.Writer) {
+	if p.Spec.Cache == nil {
+		return
+	}
+	r.restoreOneCache(ctx, p, p.Spec.Cache, effectiveKey, ws, out)
+}
+
+func (r *Runner) restoreOneCache(ctx context.Context, p *ci.JobPayload, c *ci.Cache, effectiveKey, ws string, out io.Writer) {
+	if c == nil {
 		return
 	}
 	if p.Cache == nil || len(p.Cache.Read) == 0 {
 		fmt.Fprintln(out, "[frg] caching disabled for this run")
 		return
 	}
+	if !r.cacheEnabled() && !p.Cache.Remote {
+		fmt.Fprintln(out, "[frg] dependency cache disabled on this runner")
+		return
+	}
 	paths := c.CleanPaths()
 	if len(paths) == 0 {
 		return
 	}
+	restoreKeys := make([]string, 0, len(c.EffectiveRestoreKeys()))
+	for _, rk := range c.EffectiveRestoreKeys() {
+		restoreKeys = append(restoreKeys, expandRunnerCacheExpr(rk))
+	}
+
 	dir := r.cacheDir()
-
-	for _, scope := range p.Cache.Read {
-		if ctx.Err() != nil {
-			return
-		}
-		if !ci.ValidCacheScope(scope) {
-			continue
-		}
-		ns := cacheNamespace(r.cfg.Server, scope, p.Spec.Fork, paths)
-		tried := map[string]bool{}
-
-		tryFile := func(base, matchedKey string) bool {
-			if tried[base] {
-				return false
+	// 1. Try local exact primary key match first (zero network RTT).
+	if r.cacheEnabled() {
+		for _, scope := range p.Cache.Read {
+			if ctx.Err() != nil || !ci.ValidCacheScope(scope) {
+				continue
 			}
-			tried[base] = true
-			tgzPath := filepath.Join(dir, base)
+			ns := cacheNamespace(r.cfg.Server, scope, p.Spec.Fork, paths)
+			tgzPath := filepath.Join(dir, cacheEntryBase(ns, effectiveKey))
 			err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), defaultMaxCacheUnpacked, defaultMaxCacheEntries)
 			if err == nil {
 				now := time.Now()
 				_ = os.Chtimes(tgzPath, now, now)
 				_ = os.Chtimes(cacheMetaPath(tgzPath), now, now)
-				fmt.Fprintf(out, "[frg] cache hit %q\n", matchedKey)
-				return true
-			}
-			if errors.Is(err, os.ErrNotExist) {
-				return false
+				fmt.Fprintf(out, "[frg] cache hit %q\n", effectiveKey)
+				return
 			}
 			if errors.Is(err, errCachePathExists) {
-				fmt.Fprintf(out, "[frg] skipping cache %q: %v\n", matchedKey, err)
+				fmt.Fprintf(out, "[frg] skipping cache %q: %v\n", effectiveKey, err)
+				continue
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(out, "[frg] ignoring corrupt cache %q: %v\n", effectiveKey, err)
+				removeCacheEntry(tgzPath)
+			}
+		}
+	}
+
+	// 2. Try server-backed shared dependency cache (supports exact + restore_keys).
+	if p.Cache.Remote && r.cfg.Server != "" {
+		if hit, matchedKey, err := r.pullSharedCache(ctx, p, paths, effectiveKey, restoreKeys, ws); err == nil && hit {
+			fmt.Fprintf(out, "[frg] shared cache hit %q\n", matchedKey)
+			return
+		} else if err != nil {
+			if errors.Is(err, errCachePathExists) {
+				fmt.Fprintf(out, "[frg] skipping shared cache: %v\n", err)
+			} else {
+				fmt.Fprintf(out, "[frg] shared cache unavailable (continuing): %v\n", err)
+			}
+		}
+	}
+
+	// 3. Fall back to local runner restore_keys.
+	if r.cacheEnabled() && len(restoreKeys) > 0 {
+		for _, scope := range p.Cache.Read {
+			if ctx.Err() != nil || !ci.ValidCacheScope(scope) {
+				continue
+			}
+			ns := cacheNamespace(r.cfg.Server, scope, p.Spec.Fork, paths)
+			tried := map[string]bool{cacheEntryBase(ns, effectiveKey): true}
+			tryFile := func(base, matchedKey string) bool {
+				if tried[base] {
+					return false
+				}
+				tried[base] = true
+				tgzPath := filepath.Join(dir, base)
+				err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+				if err == nil {
+					now := time.Now()
+					_ = os.Chtimes(tgzPath, now, now)
+					_ = os.Chtimes(cacheMetaPath(tgzPath), now, now)
+					fmt.Fprintf(out, "[frg] cache hit %q\n", matchedKey)
+					return true
+				}
+				if errors.Is(err, os.ErrNotExist) {
+					return false
+				}
+				if errors.Is(err, errCachePathExists) {
+					fmt.Fprintf(out, "[frg] skipping cache %q: %v\n", matchedKey, err)
+					return false
+				}
+				fmt.Fprintf(out, "[frg] ignoring corrupt cache %q: %v\n", matchedKey, err)
+				removeCacheEntry(tgzPath)
 				return false
 			}
-			fmt.Fprintf(out, "[frg] ignoring corrupt cache %q: %v\n", matchedKey, err)
-			removeCacheEntry(tgzPath)
-			return false
-		}
-
-		// 1. Exact primary key match.
-		if tryFile(cacheEntryBase(ns, effectiveKey), effectiveKey) {
-			return
-		}
-
-		// 2. Fallback restore_keys: exact match first, then newest matching prefix.
-		if len(c.RestoreKeys) > 0 {
 			var candidates []cacheCandidate
 			loaded := false
-			for _, rk := range c.RestoreKeys {
+			for _, rk := range restoreKeys {
 				if ctx.Err() != nil {
 					return
 				}
@@ -314,16 +462,131 @@ func (r *Runner) restoreCache(ctx context.Context, p *ci.JobPayload, effectiveKe
 	fmt.Fprintln(out, "[frg] cache miss")
 }
 
-// loadEntry unpacks a cache archive into a private staging directory inside ws
-// and moves declared paths into place only after the full archive and gzip
-// trailer verify cleanly.
+func (r *Runner) pullSharedCache(ctx context.Context, p *ci.JobPayload, paths []string, primaryKey string, restoreKeys []string, ws string) (bool, string, error) {
+	q := url.Values{
+		"attempt":    {fmt.Sprintf("%d", p.Attempt)},
+		"os_arch":    {runnerOSArch()},
+		"paths_hash": {cachePathsHash(paths)},
+		"key":        {primaryKey},
+	}
+	for _, rk := range restoreKeys {
+		q.Add("restore_key", rk)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s/api/v1/runner/jobs/%d/cache?%s", r.cfg.Server, p.JobID, q.Encode())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false, "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+r.cfg.Token)
+	resp, err := (&http.Client{Transport: r.http.Transport}).Do(req)
+	if err != nil {
+		return false, "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNoContent || resp.StatusCode == http.StatusNotFound {
+		return false, "", nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return false, "", fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	matchedKey := resp.Header.Get("X-FRG-Cache-Key")
+	if matchedKey == "" {
+		matchedKey = primaryKey
+	}
+	wantSHA := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-FRG-SHA256")))
+	comp := strings.ToLower(strings.TrimSpace(resp.Header.Get("X-FRG-Compression")))
+	if comp == "" {
+		comp = "zstd"
+	}
+	maxCompressed := r.cacheMaxEntry()
+	if maxCompressed <= 0 {
+		maxCompressed = defaultMaxCacheEntry
+	}
+	h := sha256.New()
+	tr := io.TeeReader(resp.Body, h)
+	if err := loadEntryReader(reqCtx, tr, comp, ws, paths, maxCompressed, defaultMaxCacheUnpacked, defaultMaxCacheEntries); err != nil {
+		return false, "", err
+	}
+	if wantSHA != "" {
+		_, _ = io.Copy(io.Discard, io.LimitReader(tr, 64<<10))
+		if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
+			return false, "", fmt.Errorf("shared cache checksum mismatch")
+		}
+	}
+	return true, matchedKey, nil
+}
+
+func (r *Runner) pushSharedCache(ctx context.Context, p *ci.JobPayload, c *ci.Cache, paths []string, effectiveKey, ws string) error {
+	comp := c.EffectiveCompression()
+	q := url.Values{
+		"attempt":     {fmt.Sprintf("%d", p.Attempt)},
+		"os_arch":     {runnerOSArch()},
+		"paths_hash":  {cachePathsHash(paths)},
+		"key":         {effectiveKey},
+		"compression": {comp},
+	}
+	if c.ExpireIn != "" {
+		q.Set("expire_in", c.ExpireIn)
+	}
+	maxEntry := r.cacheMaxEntry()
+	if maxEntry <= 0 {
+		maxEntry = defaultMaxCacheEntry
+	}
+	pr, pw := io.Pipe()
+	var packErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		packErr = packCacheWithCompression(ctx, pw, ws, paths, comp, maxEntry, defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+		pw.CloseWithError(packErr)
+	}()
+	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	endpoint := fmt.Sprintf("%s/api/v1/runner/jobs/%d/cache?%s", r.cfg.Server, p.JobID, q.Encode())
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, endpoint, pr)
+	if err != nil {
+		pr.Close()
+		<-done
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+r.cfg.Token)
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := (&http.Client{Transport: r.http.Transport}).Do(req)
+	pr.Close()
+	<-done
+	if errors.Is(packErr, errNoCacheFiles) {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return errNoCacheFiles
+	}
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return packErr
+}
+
+// loadEntry unpacks a local gzip cache archive into a private staging directory
+// inside ws and moves declared paths into place only after full verification.
 func loadEntry(ctx context.Context, file, ws string, paths []string, maxCompressed, maxUnpacked int64, maxEntries int) error {
 	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
+	return loadEntryReader(ctx, f, "gzip", ws, paths, maxCompressed, maxUnpacked, maxEntries)
+}
 
+func loadEntryReader(ctx context.Context, r io.Reader, compression, ws string, paths []string, maxCompressed, maxUnpacked int64, maxEntries int) error {
 	stageDir, err := os.MkdirTemp(ws, ".frg-cache-")
 	if err != nil {
 		return err
@@ -336,18 +599,49 @@ func loadEntry(ctx context.Context, file, ws string, paths []string, maxCompress
 	}
 	defer stageRoot.Close()
 
-	lr := &io.LimitedReader{R: f, N: maxCompressed + 1}
-	gz, err := gzip.NewReader(lr)
-	if err != nil {
-		return fmt.Errorf("gzip header: %w", err)
+	lr := &io.LimitedReader{R: r, N: maxCompressed + 1}
+	var dec io.Reader
+	var closeDec func() error
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "zstd", "zst":
+		zr, err := zstd.NewReader(lr)
+		if err != nil {
+			return fmt.Errorf("zstd header: %w", err)
+		}
+		dec = zr
+		closeDec = func() error {
+			n, err := io.Copy(io.Discard, io.LimitReader(zr, 1<<20))
+			zr.Close()
+			if err != nil {
+				return fmt.Errorf("zstd trailer: %w", err)
+			}
+			_ = n
+			return nil
+		}
+	default:
+		gz, err := gzip.NewReader(lr)
+		if err != nil {
+			return fmt.Errorf("gzip header: %w", err)
+		}
+		dec = gz
+		closeDec = func() error {
+			_, err := io.Copy(io.Discard, io.LimitReader(gz, 1<<20))
+			if cerr := gz.Close(); err == nil {
+				err = cerr
+			}
+			if err != nil {
+				return fmt.Errorf("gzip trailer: %w", err)
+			}
+			return nil
+		}
 	}
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(dec)
 
 	entries := 0
 	var unpacked int64
 	for {
 		if err := ctx.Err(); err != nil {
-			gz.Close()
+			_ = closeDec()
 			return err
 		}
 		hdr, err := tr.Next()
@@ -355,69 +649,59 @@ func loadEntry(ctx context.Context, file, ws string, paths []string, maxCompress
 			break
 		}
 		if err != nil {
-			gz.Close()
+			_ = closeDec()
 			return fmt.Errorf("tar read: %w", err)
 		}
 		entries++
 		if entries > maxEntries {
-			gz.Close()
+			_ = closeDec()
 			return fmt.Errorf("cache archive exceeds %d entries", maxEntries)
 		}
 		rawName := strings.TrimSuffix(hdr.Name, "/")
 		name, ok := ci.CleanCachePath(rawName)
 		if !ok || !pathWithinAny(name, paths) {
-			gz.Close()
+			_ = closeDec()
 			return fmt.Errorf("disallowed tar entry %q", hdr.Name)
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
 			if err := createSafeDirs(stageRoot, name); err != nil {
-				gz.Close()
+				_ = closeDec()
 				return err
 			}
 		case tar.TypeReg:
 			if hdr.Size < 0 || hdr.Size > maxUnpacked-unpacked {
-				gz.Close()
+				_ = closeDec()
 				return errors.New("cache unpacked size limit exceeded")
 			}
 			if err := createSafeDirs(stageRoot, stdpath.Dir(name)); err != nil {
-				gz.Close()
+				_ = closeDec()
 				return err
 			}
 			mode := (fs.FileMode(hdr.Mode) & 0o777) | 0o600
 			dst, err := stageRoot.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_EXCL, mode)
 			if err != nil {
-				gz.Close()
+				_ = closeDec()
 				return err
 			}
 			n, copyErr := io.CopyN(dst, tr, hdr.Size)
 			closeErr := dst.Close()
 			if err := errors.Join(copyErr, closeErr); err != nil {
-				gz.Close()
+				_ = closeDec()
 				return err
 			}
 			if n != hdr.Size {
-				gz.Close()
+				_ = closeDec()
 				return io.ErrUnexpectedEOF
 			}
 			unpacked += n
 		default:
-			gz.Close()
+			_ = closeDec()
 			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
 	}
-	// Drain any remaining gzip padding/trailer bytes so gzip verifies CRC32/ISIZE.
-	n, err := io.Copy(io.Discard, io.LimitReader(gz, maxUnpacked-unpacked+1))
-	if err != nil {
-		gz.Close()
-		return fmt.Errorf("gzip trailer: %w", err)
-	}
-	if n > maxUnpacked-unpacked {
-		gz.Close()
-		return errors.New("cache unpacked size limit exceeded")
-	}
-	if err := gz.Close(); err != nil {
-		return fmt.Errorf("gzip trailer: %w", err)
+	if err := closeDec(); err != nil {
+		return err
 	}
 	if lr.N == 0 {
 		return errors.New("cache archive exceeds compressed size limit")
@@ -561,16 +845,37 @@ func (r *Runner) lockCache(ctx context.Context, dir string) (*os.File, error) {
 	}
 }
 
-// saveCache archives the job's declared cache paths into CacheDir under an
-// exclusive lock and evicts least-recently-used entries to stay within limits.
+// saveCache archives p.Spec.Cache into CacheDir (and shared remote cache if enabled).
 func (r *Runner) saveCache(ctx context.Context, p *ci.JobPayload, effectiveKey, ws string) error {
-	if p.Spec.Cache == nil || p.Cache == nil || !ci.ValidCacheScope(p.Cache.Write) || !r.cacheEnabled() {
+	if p.Spec.Cache == nil {
 		return nil
 	}
-	paths := p.Spec.Cache.CleanPaths()
+	return r.saveOneCache(ctx, p, p.Spec.Cache, effectiveKey, ws)
+}
+
+func (r *Runner) saveOneCache(ctx context.Context, p *ci.JobPayload, c *ci.Cache, effectiveKey, ws string) error {
+	if c == nil || p.Cache == nil || !ci.ValidCacheScope(p.Cache.Write) {
+		return nil
+	}
+	paths := c.CleanPaths()
 	if len(paths) == 0 {
 		return errNoCacheFiles
 	}
+	var errs []error
+	if r.cacheEnabled() {
+		if err := r.saveLocalCache(ctx, p, paths, effectiveKey, ws); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if p.Cache.Remote && r.cfg.Server != "" {
+		if err := r.pushSharedCache(ctx, p, c, paths, effectiveKey, ws); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Runner) saveLocalCache(ctx context.Context, p *ci.JobPayload, paths []string, effectiveKey, ws string) error {
 	dir := r.cacheDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -651,14 +956,29 @@ func (w *cacheLimitWriter) Write(b []byte) (int, error) {
 }
 
 func packCache(ctx context.Context, w io.Writer, ws string, paths []string, maxCompressed, maxUnpacked int64, maxEntries int) error {
+	return packCacheWithCompression(ctx, w, ws, paths, "gzip", maxCompressed, maxUnpacked, maxEntries)
+}
+
+func packCacheWithCompression(ctx context.Context, w io.Writer, ws string, paths []string, compression string, maxCompressed, maxUnpacked int64, maxEntries int) error {
 	root, err := os.OpenRoot(ws)
 	if err != nil {
 		return err
 	}
 	defer root.Close()
 
-	gz := gzip.NewWriter(&cacheLimitWriter{ctx: ctx, w: w, left: maxCompressed})
-	tw := tar.NewWriter(&cacheLimitWriter{ctx: ctx, w: gz, left: maxUnpacked})
+	limW := &cacheLimitWriter{ctx: ctx, w: w, left: maxCompressed}
+	var cw io.WriteCloser
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "zstd", "zst":
+		zw, err := zstd.NewWriter(limW, zstd.WithEncoderLevel(zstd.SpeedDefault))
+		if err != nil {
+			return err
+		}
+		cw = zw
+	default:
+		cw = gzip.NewWriter(limW)
+	}
+	tw := tar.NewWriter(&cacheLimitWriter{ctx: ctx, w: cw, left: maxUnpacked})
 	entries := 0
 
 	for _, name := range paths {
@@ -751,9 +1071,10 @@ func packCache(ctx context.Context, w io.Writer, ws string, paths []string, maxC
 		return errNoCacheFiles
 	}
 	if err := tw.Close(); err != nil {
+		_ = cw.Close()
 		return err
 	}
-	return gz.Close()
+	return cw.Close()
 }
 
 // makeCacheRoom evicts least-recently-used archives (oldest ModTime first)

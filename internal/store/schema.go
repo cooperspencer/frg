@@ -1024,4 +1024,64 @@ ALTER TABLE jobs ADD COLUMN failure_reason TEXT NOT NULL DEFAULT '';
 ALTER TABLE jobs ADD COLUMN req_features TEXT NOT NULL DEFAULT '';
 CREATE UNIQUE INDEX jobs_resource_lock ON jobs(resource_key) WHERE archived=0 AND status='running' AND resource_key<>'';
 `,
+
+	// 45: First-class CI artifacts (digests, explicit expiry, preservation,
+	// compression, object storage keys, protection scope, metadata), per-repo
+	// artifact/cache quotas, O(1) global byte counters, and shared dependency caches.
+	`
+ALTER TABLE artifacts ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE artifacts ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE artifacts ADD COLUMN kept INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE artifacts ADD COLUMN compression TEXT NOT NULL DEFAULT '';
+ALTER TABLE artifacts ADD COLUMN storage_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE artifacts ADD COLUMN protected INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE artifacts ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';
+CREATE UNIQUE INDEX artifacts_job_name ON artifacts(job_id, name);
+CREATE INDEX artifacts_expires ON artifacts(expires_at) WHERE expires_at > 0 AND kept = 0;
+
+INSERT OR REPLACE INTO settings(name, value)
+	VALUES ('ci_artifact_total_bytes', COALESCE((SELECT SUM(size) FROM artifacts), 0));
+CREATE TRIGGER artifacts_ai AFTER INSERT ON artifacts BEGIN
+	INSERT INTO settings(name, value) VALUES ('ci_artifact_total_bytes', NEW.size)
+		ON CONFLICT(name) DO UPDATE SET value = value + NEW.size;
+END;
+CREATE TRIGGER artifacts_ad AFTER DELETE ON artifacts BEGIN
+	INSERT INTO settings(name, value) VALUES ('ci_artifact_total_bytes', 0)
+		ON CONFLICT(name) DO UPDATE SET value = MAX(0, value - OLD.size);
+END;
+
+ALTER TABLE repos ADD COLUMN max_artifact_bytes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE repos ADD COLUMN max_cache_bytes INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE ci_caches (
+	id           INTEGER PRIMARY KEY,
+	repo_id      INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	scope        TEXT NOT NULL,
+	os_arch      TEXT NOT NULL DEFAULT '',
+	cache_key    TEXT NOT NULL,
+	paths_hash   TEXT NOT NULL,
+	storage_key  TEXT NOT NULL UNIQUE,
+	sha256       TEXT NOT NULL DEFAULT '',
+	size         INTEGER NOT NULL,
+	compression  TEXT NOT NULL DEFAULT 'zstd',
+	created_at   INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL,
+	expires_at   INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX ci_caches_unique ON ci_caches(repo_id, scope, os_arch, paths_hash, cache_key);
+CREATE INDEX ci_caches_lookup ON ci_caches(repo_id, scope, os_arch, paths_hash, last_used_at DESC);
+CREATE INDEX ci_caches_expires ON ci_caches(expires_at) WHERE expires_at > 0;
+CREATE INDEX ci_caches_repo_size ON ci_caches(repo_id, size);
+CREATE INDEX ci_caches_lru ON ci_caches(last_used_at ASC);
+
+INSERT OR REPLACE INTO settings(name, value) VALUES ('ci_cache_total_bytes', 0);
+CREATE TRIGGER ci_caches_ai AFTER INSERT ON ci_caches BEGIN
+	INSERT INTO settings(name, value) VALUES ('ci_cache_total_bytes', NEW.size)
+		ON CONFLICT(name) DO UPDATE SET value = value + NEW.size;
+END;
+CREATE TRIGGER ci_caches_ad AFTER DELETE ON ci_caches BEGIN
+	INSERT INTO settings(name, value) VALUES ('ci_cache_total_bytes', 0)
+		ON CONFLICT(name) DO UPDATE SET value = MAX(0, value - OLD.size);
+END;
+`,
 }

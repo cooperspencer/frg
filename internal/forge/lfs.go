@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -28,6 +29,10 @@ var (
 	ErrLFSMismatch     = errors.New("uploaded content does not match the object id or size")
 	ErrLFSLockConflict = errors.New("already created lock")
 )
+
+func (f *Forge) lfsKey(oid string) string {
+	return "lfs/objects/" + oid[:2] + "/" + oid[2:4] + "/" + oid
+}
 
 func (f *Forge) lfsPath(oid string) string {
 	return f.Cfg.Path("lfs", "objects", oid[:2], oid[2:4], oid)
@@ -45,8 +50,8 @@ func (f *Forge) LFSHas(ctx context.Context, r *store.Repo, oid string) (int64, b
 	if err != nil {
 		return 0, false
 	}
-	if _, err := os.Stat(f.lfsPath(oid)); err != nil {
-		return 0, false // lost from disk: let the client upload it again
+	if _, err := f.Objects.Stat(ctx, f.lfsKey(oid)); err != nil {
+		return 0, false // lost from storage: let the client upload it again
 	}
 	return n, true
 }
@@ -98,26 +103,42 @@ func (f *Forge) PutLFSObject(ctx context.Context, r *store.Repo, oid string, siz
 	size = n
 	f.lfsMu.Lock()
 	defer f.lfsMu.Unlock()
-	dst := f.lfsPath(oid)
-	if _, err := os.Stat(dst); err != nil {
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp.Name(), dst); err != nil {
-			return err
+	key := f.lfsKey(oid)
+	if _, err := f.Objects.Stat(ctx, key); err != nil {
+		if f.Objects.Backend() == "local" {
+			dst := f.lfsPath(oid)
+			if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+				return err
+			}
+			if err := os.Rename(tmp.Name(), dst); err != nil {
+				return err
+			}
+		} else {
+			fh, err := os.Open(tmp.Name())
+			if err != nil {
+				return err
+			}
+			_, perr := f.Objects.Put(ctx, key, fh, size)
+			fh.Close()
+			if perr != nil {
+				return perr
+			}
 		}
 	}
 	return f.Store.LinkLFSObject(ctx, r.ID, oid, size)
 }
 
 // OpenLFSObject opens an object r can serve.
-func (f *Forge) OpenLFSObject(ctx context.Context, r *store.Repo, oid string) (*os.File, int64, error) {
+func (f *Forge) OpenLFSObject(ctx context.Context, r *store.Repo, oid string) (io.ReadCloser, int64, error) {
 	n, ok := f.LFSHas(ctx, r, oid)
 	if !ok {
 		return nil, 0, store.ErrNotFound
 	}
-	fh, err := os.Open(f.lfsPath(oid))
-	return fh, n, err
+	rc, _, err := f.Objects.Open(ctx, f.lfsKey(oid))
+	if storage.IsNotFound(err) {
+		return nil, 0, store.ErrNotFound
+	}
+	return rc, n, err
 }
 
 // ReadLFSObject reads up to max bytes of an object r can serve (for display).
@@ -141,7 +162,7 @@ func (f *Forge) gcLFS(ctx context.Context) {
 		return
 	}
 	for _, oid := range oids {
-		os.Remove(f.lfsPath(oid))
+		_ = f.Objects.Delete(ctx, f.lfsKey(oid))
 	}
 	if len(oids) > 0 {
 		f.Log.Info().Int("objects", len(oids)).Msg("lfs gc: removed unreferenced objects")

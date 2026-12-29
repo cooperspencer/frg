@@ -127,7 +127,41 @@ func (f *Forge) ExpireJobFiles(ctx context.Context) (logs, artifacts int, err er
 	}
 	logs, lerr := expire("logs")
 	artifacts, aerr := expire("artifacts")
-	return logs, artifacts, errors.Join(lerr, aerr)
+	expArts, xerr := f.expireExplicitArtifacts(ctx)
+	return logs, artifacts + expArts, errors.Join(lerr, aerr, xerr)
+}
+
+// expireExplicitArtifacts deletes non-kept artifacts whose explicit expires_at
+// has passed. Uses the indexed artifacts_expires query (works for both local
+// and S3 storage without scanning storage directories).
+func (f *Forge) expireExplicitArtifacts(ctx context.Context) (int, error) {
+	deleted := 0
+	for {
+		if ctx.Err() != nil {
+			return deleted, ctx.Err()
+		}
+		f.expireMu.Lock()
+		expiredArts, err := f.Store.ExpiredArtifacts(ctx, time.Now(), 200)
+		if err != nil {
+			f.expireMu.Unlock()
+			return deleted, err
+		}
+		if len(expiredArts) == 0 {
+			f.expireMu.Unlock()
+			return deleted, nil
+		}
+		for i := range expiredArts {
+			a := &expiredArts[i]
+			if _, derr := f.Store.DeleteArtifact(ctx, a.ID); derr == nil {
+				_ = f.Objects.Delete(ctx, f.ArtifactKey(a))
+				deleted++
+			}
+		}
+		f.expireMu.Unlock()
+		if len(expiredArts) < 200 {
+			return deleted, nil
+		}
+	}
 }
 
 func (f *Forge) expireJob(ctx context.Context, dir string, id int64, e os.DirEntry) (bool, error) {
@@ -161,6 +195,26 @@ func (f *Forge) expireJob(ctx context.Context, dir string, id int64, e os.DirEnt
 			if latest, err := f.Store.LatestArtifacts(ctx, id); err != nil || latest {
 				return false, err
 			}
+			// Preserve any individually kept artifacts on this job.
+			arts, err := f.Store.JobArtifacts(ctx, id)
+			if err != nil {
+				return false, err
+			}
+			hasKept := false
+			deletedAny := false
+			for i := range arts {
+				if arts[i].Kept {
+					hasKept = true
+					continue
+				}
+				if _, derr := f.Store.DeleteArtifact(ctx, arts[i].ID); derr == nil {
+					_ = f.Objects.Delete(ctx, f.ArtifactKey(&arts[i]))
+					deletedAny = true
+				}
+			}
+			if hasKept {
+				return deletedAny, nil
+			}
 		}
 		if err := f.Store.DeleteJobArtifacts(ctx, id); err != nil {
 			return false, err
@@ -189,7 +243,7 @@ const uploadAge = time.Hour
 // left when the server was stopped.
 func (f *Forge) removeAbandonedUploads() error {
 	var errs []error
-	for _, u := range []struct{ dir, prefix string }{{f.Cfg.Path("artifacts"), ".upload-"}, {f.Cfg.Path("lfs", "tmp"), "upload-"}} {
+	for _, u := range []struct{ dir, prefix string }{{f.Cfg.Path("artifacts"), ".upload-"}, {f.Cfg.Path("lfs", "tmp"), "upload-"}, {f.Cfg.Path("caches", ".tmp"), "upload-"}} {
 		es, err := os.ReadDir(u.dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
@@ -259,6 +313,10 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		if err != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(err).Msg("deleting old logs and artifacts")
 		}
+		caches, cerr := f.ExpireCaches(ctx)
+		if cerr != nil && ctx.Err() == nil {
+			f.Log.Warn().Err(cerr).Msg("expiring old dependency caches")
+		}
 		reports, rerr := f.ExpireJobReports(ctx)
 		if rerr != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(rerr).Msg("deleting old test reports")
@@ -271,8 +329,8 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 				f.Log.Warn().Err(perr).Msg("expiring old packages")
 			}
 		}
-		if logs+artifacts+reports > 0 || expiredPkgs > 0 {
-			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("reports", reports).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, reports and package versions")
+		if logs+artifacts+caches+reports > 0 || expiredPkgs > 0 {
+			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("caches", caches).Int("reports", reports).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, caches, reports and package versions")
 		}
 		select {
 		case <-ctx.Done():
@@ -293,7 +351,7 @@ func (f *Forge) LogNote(r *store.Repo, run *store.Run) string {
 func (f *Forge) ArtifactNote(r *store.Repo, run *store.Run, jobs []*store.Job) string {
 	for _, j := range jobs {
 		var s ci.JobSpec
-		if json.Unmarshal([]byte(j.Spec), &s) != nil || len(s.Artifacts) == 0 {
+		if json.Unmarshal([]byte(j.Spec), &s) != nil || !s.HasArtifacts() {
 			continue
 		}
 		if note := expiredNote(run, "artifacts", keepDays(f.Cfg.CI.KeepArtifactDays, r.KeepArtifactDays, s.KeepArtifactDays)); note != "" {

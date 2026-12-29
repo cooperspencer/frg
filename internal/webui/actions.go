@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -535,6 +535,18 @@ func (u *UI) runAction(w http.ResponseWriter, r *http.Request) error {
 		return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), n, j.ID))
 	case "rerun-failed":
 		err = u.F.RerunRun(ctx, me, p.Repo.Repo, run, true)
+	case "keep-artifact", "unkeep-artifact":
+		id, e := strconv.ParseInt(r.PostFormValue("artifact"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		_, err = u.F.SetArtifactKept(ctx, me, p.Repo.Repo, id, r.PathValue("action") == "keep-artifact")
+	case "delete-artifact":
+		id, e := strconv.ParseInt(r.PostFormValue("artifact"), 10, 64)
+		if e != nil {
+			return store.ErrNotFound
+		}
+		err = u.F.DeleteArtifact(ctx, me, p.Repo.Repo, id)
 	default:
 		err = store.ErrNotFound
 	}
@@ -615,17 +627,67 @@ func (u *UI) artifact(w http.ResponseWriter, r *http.Request) error {
 	if _, _, err := u.jobOf(r, a.JobID); err != nil {
 		return err
 	}
-	f, err := os.Open(u.F.ArtifactPath(a))
+	rc, size, err := u.F.OpenArtifact(r.Context(), a)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if storage.IsNotFound(err) {
 			return store.ErrNotFound
 		}
 		return err
 	}
-	defer f.Close()
+	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(a.Name)))
-	http.ServeContent(w, r, "", a.CreatedAt, f)
+	if a.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", a.SHA256)
+	}
+	storage.Serve(w, r, rc, "", a.CreatedAt, size)
+	return nil
+}
+
+func (u *UI) artifactFiles(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "runs", "")
+	if err != nil {
+		return err
+	}
+	n, err := pathNum(r)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	a, entries, err := u.F.BrowseArtifact(r.Context(), p.Me, p.Repo.Repo, id)
+	if err != nil {
+		return err
+	}
+	p.Title = fmt.Sprintf("Files in %s · %s", a.Name, p.Title)
+	return u.render(w, 200, "artifact_files", struct {
+		page
+		RunNumber int64
+		Artifact  *store.Artifact
+		Entries   []forge.ArtifactEntry
+	}{page: p, RunNumber: n, Artifact: a, Entries: entries})
+}
+
+func (u *UI) artifactFileEntry(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "runs", "")
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	entryPath := r.PathValue("path")
+	a, rc, size, err := u.F.OpenArtifactEntry(r.Context(), p.Me, p.Repo.Repo, id, entryPath)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(entryPath)))
+	storage.Serve(w, r, rc, "", a.CreatedAt, size)
 	return nil
 }
 
