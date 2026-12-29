@@ -264,7 +264,7 @@ func TestRunnerGracefulDrainAndRedactionE2E(t *testing.T) {
 		Name:    "first",
 		Secrets: []string{"API_KEY"},
 		Steps: []ci.Step{
-			{Name: "leak-check", Run: fmt.Sprintf("echo raw=$API_KEY; echo b64=%s; sleep 0.6", b64Val)},
+			{Name: "leak-check", Run: fmt.Sprintf("echo raw=$API_KEY; echo b64=%s; sleep 1.5", b64Val)},
 		},
 	})
 	spec2, _ := json.Marshal(ci.JobSpec{
@@ -296,15 +296,17 @@ func TestRunnerGracefulDrainAndRedactionE2E(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- r.Run(runCtx) }()
 
-	// Wait until job 1 transitions to running, then queue job 2 and initiate Drain.
+	// Wait until the runner has actually started executing job 1 (not merely
+	// assigned on the server, so cancelling claimCtx cannot interrupt the claim
+	// HTTP response before r.execute starts).
 	jobs1, err := e.f.Store.Jobs(ctx, run1.ID)
 	if err != nil || len(jobs1) != 1 {
 		t.Fatalf("jobs1: %v", err)
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		j, _ := e.f.Store.JobByID(ctx, jobs1[0].ID)
-		if j != nil && j.Status == store.StatusRunning {
+		lb, _ := e.f.Logs.Read(jobs1[0].ID)
+		if bytes.Contains(lb, []byte("leak-check")) {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)

@@ -506,18 +506,9 @@ func (s *Server) attachRunnerDebug(w http.ResponseWriter, r *http.Request, rn *s
 }
 
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
-	j, err := s.ownJob(r, rn)
-	if errors.Is(err, errJobNotRunning) && j != nil {
-		// Idempotent finish: if the same attempt already reached a terminal
-		// state (e.g. first 204 response was lost in transit), return 204.
-		if r.URL.Query().Get("attempt") == strconv.Itoa(j.Attempt) && store.IsTerminal(j.Status) {
-			s.runnerState.forget(j.ID, j.Attempt)
-			w.WriteHeader(http.StatusNoContent)
-			return nil
-		}
-	}
-	if err != nil {
-		return err
+	j, ownErr := s.ownJob(r, rn)
+	if ownErr != nil && !(errors.Is(ownErr, errJobNotRunning) && j != nil) {
+		return ownErr
 	}
 	var req struct {
 		Status        string `json:"status"`
@@ -531,6 +522,16 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 	case store.StatusSuccess, store.StatusFailure, store.StatusCancelled, store.StatusError:
 	default:
 		return fmt.Errorf("invalid status %q", req.Status)
+	}
+	if errors.Is(ownErr, errJobNotRunning) {
+		// Idempotent finish: if the same attempt already reached the exact same
+		// terminal status (e.g. first 204 response was lost in transit), return 204.
+		if r.URL.Query().Get("attempt") == strconv.Itoa(j.Attempt) && store.IsTerminal(j.Status) && req.Status == j.Status && req.ExitCode == j.ExitCode {
+			s.runnerState.forget(j.ID, j.Attempt)
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+		return ownErr
 	}
 	if err := s.F.CI.JobFinishedWithReason(r.Context(), j, req.Status, req.ExitCode, req.FailureReason); err != nil {
 		return err
