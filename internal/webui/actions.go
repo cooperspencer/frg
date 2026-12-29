@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -615,17 +615,20 @@ func (u *UI) artifact(w http.ResponseWriter, r *http.Request) error {
 	if _, _, err := u.jobOf(r, a.JobID); err != nil {
 		return err
 	}
-	f, err := os.Open(u.F.ArtifactPath(a))
+	rc, size, err := u.F.OpenArtifact(r.Context(), a)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if storage.IsNotFound(err) {
 			return store.ErrNotFound
 		}
 		return err
 	}
-	defer f.Close()
+	defer rc.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", path.Base(a.Name)))
-	http.ServeContent(w, r, "", a.CreatedAt, f)
+	if a.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", a.SHA256)
+	}
+	storage.Serve(w, r, rc, "", a.CreatedAt, size)
 	return nil
 }
 

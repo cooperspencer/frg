@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/heatmap"
 	"github.com/cooperspencer/frg/internal/sigverify"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -1975,13 +1975,17 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request, u *store.Us
 	if err != nil || run.RepoID != rp.ID {
 		return store.ErrNotFound
 	}
-	f, err := os.Open(s.F.ArtifactPath(a))
+	rc, size, err := s.F.OpenArtifact(r.Context(), a)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	defer rc.Close()
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", a.Name))
-	http.ServeContent(w, r, a.Name, a.CreatedAt, f)
+	if a.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", a.SHA256)
+		w.Header().Set("ETag", `"`+a.SHA256+`"`)
+	}
+	storage.Serve(w, r, rc, a.Name, a.CreatedAt, size)
 	return nil
 }
 

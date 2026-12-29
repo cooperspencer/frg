@@ -23,6 +23,8 @@ type Repo struct {
 	// Logs and artifacts are deleted this many days after their run finished,
 	// or earlier if the server keeps them for less (0 = as long as the server).
 	KeepLogDays, KeepArtifactDays int
+	// Optional per-repository CI storage quotas in bytes (0 = inherit server limit).
+	MaxArtifactBytes, MaxCacheBytes int64
 
 	Mirror     bool // read-only pull mirror of a remote
 	OwnerIsOrg bool // the owner is an organization
@@ -34,6 +36,7 @@ func (r *Repo) FullName() string { return r.Owner + "/" + r.Name }
 
 const repoSelect = `SELECT r.id, r.owner_id, u.name, r.name, r.description, r.private, r.default_branch,
 	COALESCE(r.fork_of,0), COALESCE(pu.name || '/' || p.name, ''), r.created_at, r.updated_at, r.lfs, r.keep_log_days, r.keep_artifact_days,
+	r.max_artifact_bytes, r.max_cache_bytes,
 	EXISTS(SELECT 1 FROM mirrors mi WHERE mi.repo_id=r.id AND mi.direction='pull'), u.is_org
 	FROM repos r JOIN users u ON u.id=r.owner_id
 	LEFT JOIN repos p ON p.id=r.fork_of LEFT JOIN users pu ON pu.id=p.owner_id`
@@ -41,7 +44,7 @@ const repoSelect = `SELECT r.id, r.owner_id, u.name, r.name, r.description, r.pr
 func scanRepo(sc interface{ Scan(...any) error }) (*Repo, error) {
 	var r Repo
 	var c, u int64
-	if err := sc.Scan(&r.ID, &r.OwnerID, &r.Owner, &r.Name, &r.Description, &r.Private, &r.DefaultBranch, &r.ForkOf, &r.ForkOfName, &c, &u, &r.LFS, &r.KeepLogDays, &r.KeepArtifactDays, &r.Mirror, &r.OwnerIsOrg); err != nil {
+	if err := sc.Scan(&r.ID, &r.OwnerID, &r.Owner, &r.Name, &r.Description, &r.Private, &r.DefaultBranch, &r.ForkOf, &r.ForkOfName, &c, &u, &r.LFS, &r.KeepLogDays, &r.KeepArtifactDays, &r.MaxArtifactBytes, &r.MaxCacheBytes, &r.Mirror, &r.OwnerIsOrg); err != nil {
 		return nil, notFound(err)
 	}
 	r.CreatedAt, r.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
@@ -81,8 +84,8 @@ func (s *Store) RepoByName(ctx context.Context, owner, name string) (*Repo, erro
 }
 
 func (s *Store) UpdateRepo(ctx context.Context, r *Repo) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE repos SET description=?, private=?, default_branch=?, lfs=?, keep_log_days=?, keep_artifact_days=?, updated_at=? WHERE id=?`,
-		r.Description, b2i(r.Private), r.DefaultBranch, b2i(r.LFS), r.KeepLogDays, r.KeepArtifactDays, now(), r.ID)
+	_, err := s.db.ExecContext(ctx, `UPDATE repos SET description=?, private=?, default_branch=?, lfs=?, keep_log_days=?, keep_artifact_days=?, max_artifact_bytes=?, max_cache_bytes=?, updated_at=? WHERE id=?`,
+		r.Description, b2i(r.Private), r.DefaultBranch, b2i(r.LFS), r.KeepLogDays, r.KeepArtifactDays, r.MaxArtifactBytes, r.MaxCacheBytes, now(), r.ID)
 	if err != nil {
 		return err
 	}

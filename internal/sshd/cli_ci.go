@@ -561,12 +561,12 @@ func (x *ciArtifactCmd) Run(c *CLI) error {
 	if err != nil || run.RepoID != r.ID {
 		return store.ErrNotFound
 	}
-	f, err := os.Open(c.F.ArtifactPath(a))
+	rc, _, err := c.F.OpenArtifact(c.Ctx, a)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_, err = io.Copy(c.Out, f)
+	defer rc.Close()
+	_, err = io.Copy(c.Out, rc)
 	return err
 }
 
