@@ -9,7 +9,6 @@ import (
 func TestRepoPerfPipelineIsValid(t *testing.T) {
 	for _, rel := range []string{
 		"../../.frg.yml",
-		"../../.frg/pipelines/docker.yml",
 		"../../.frg/pipelines/perf.yml",
 	} {
 		b, err := os.ReadFile(rel)

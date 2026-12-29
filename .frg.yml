@@ -1,4 +1,5 @@
-# frg's own CI pipeline — dogfooding, mirroring .github/workflows/test.yml and release.yml.
+# frg's own CI pipeline — dogfooding, mirroring .github/workflows/test.yml, release.yml and
+# docker.yml. One file, so that images and releases can wait for the tests.
 name: test
 
 on:
@@ -12,19 +13,21 @@ concurrency:
   group: test
   cancel-in-progress: true
 
-defaults:
-  image: golang:1.26
-  env:
-    GOMODCACHE: /workspace/.gomodcache
-    GOFLAGS: -modcacherw
-  cache:
-    key: gomod-go1.26
-    files: [go.sum]
-    restore_keys: [gomod-go1.26-]
-    paths: [.gomodcache]
+templates:
+  go:
+    image: golang:1.26
+    env:
+      GOMODCACHE: /workspace/.gomodcache
+      GOFLAGS: -modcacherw
+    cache:
+      key: gomod-go1.26
+      files: [go.sum]
+      restore_keys: [gomod-go1.26-]
+      paths: [.gomodcache]
 
 jobs:
   lint:
+    extends: go
     name: Lint & vulnerability scan
     timeout: 15m
     steps:
@@ -36,6 +39,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   test:
+    extends: go
     name: Unit & integration tests (-race)
     timeout: 25m
     steps:
@@ -45,6 +49,7 @@ jobs:
         run: go test $(go list ./... | grep -v '/internal/e2e$') -race -timeout 20m
 
   e2e:
+    extends: go
     name: End-to-end tests (-race)
     timeout: 30m
     steps:
@@ -54,6 +59,7 @@ jobs:
         run: go test ./internal/e2e -race -timeout 25m
 
   snapshot:
+    extends: go
     name: Snapshot release build
     if: event != 'tag'
     timeout: 15m
@@ -66,6 +72,7 @@ jobs:
       - "dist/*"
 
   release:
+    extends: go
     name: Tagged release build & publish
     if: event == 'tag'
     needs: [lint, test, e2e]
@@ -81,3 +88,52 @@ jobs:
       - type: generic
         files: ["dist/*"]
         replace: true
+
+  images:
+    name: Container images (amd64 + arm64)
+    if: branch == 'main' || event == 'tag' || event == 'pull_request'
+    needs: [lint, test, e2e]
+    image: docker:cli
+    # amd64 only because those runners are faster. Go cross-compiles, and
+    # BuildKit brings its own QEMU for the rest, so the host needs no setup.
+    runs-on: [docker-socket, amd64]
+    # The builder has a fixed name: one that a killed job left is used again.
+    resource_group: images
+    timeout: 30m
+    env:
+      DOCKER_CONFIG: /tmp/.docker
+      BUILDX_BUILDER: frg-ci
+    steps:
+      - name: Create the builder
+        run: docker buildx create --name "$BUILDX_BUILDER" --driver docker-container --bootstrap
+      - name: Build (and push on main/tags)
+        run: |
+          set -eu
+          REPO=$(printf '%s' "$FRG_REPO" | tr '[:upper:]' '[:lower:]')
+          PUSH=
+          if [ "$FRG_TRIGGER" != "pull_request" ] && [ -n "${FRG_REGISTRY:-}" ] && [ -n "${FRG_TOKEN:-}" ]; then
+            PUSH=1
+            printf '%s' "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
+          fi
+          build() { # target, image
+            if [ -n "$PUSH" ]; then
+              OUT="--push -t $FRG_REGISTRY/$2:${FRG_TAG:-dev}"
+              case "${FRG_TAG:-}" in
+                v*-*) ;; # a pre-release isn't the latest
+                v*) OUT="$OUT -t $FRG_REGISTRY/$2:latest" ;;
+              esac
+            else
+              OUT="--output type=cacheonly"
+            fi
+            # shellcheck disable=SC2086 # OUT is several arguments
+            docker buildx build --file deploy/Dockerfile --target "$1" \
+              --platform linux/amd64,linux/arm64 \
+              --build-arg "VERSION=${FRG_TAG:-$FRG_SHA}" $OUT .
+          }
+          build server "$REPO"
+          build runner "$REPO/runner"
+      - name: Remove the builder and credentials
+        if: always
+        run: |
+          docker buildx rm "$BUILDX_BUILDER" || true
+          rm -rf "$DOCKER_CONFIG"
