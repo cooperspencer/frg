@@ -83,7 +83,7 @@ git remote add frg ssh://localhost:23231/admin/myproject.git
 git push frg main
 ```
 
-Start a CI runner on any machine with Docker or Podman:
+Start a CI runner on any machine with Docker, Podman, or Kubernetes (see [docs/runners.md](docs/runners.md) for executors, service containers, scoping, Kubernetes RBAC, and security):
 
 ```sh
 ssh -p 23231 localhost runner create builder-1                # prints a token (admin only)

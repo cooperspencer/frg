@@ -1,9 +1,10 @@
 # FRG CI/CD Execution Engine
 
 FRG includes a lightweight, SQLite-backed CI/CD orchestrator built into the server and distributed
-pull-based runners (`frg runner`). It requires no Redis, RabbitMQ, or Kubernetes cluster, remains
-idle at near-zero CPU when no pipelines are active, and exposes consistent state across the TUI,
-Web UI, REST API, and SSH CLI.
+pull-based runners (`frg runner`; see [docs/runners.md](runners.md) for Docker, rootless Podman,
+Kubernetes executors, service containers, scoping, and runner security). It requires no Redis,
+RabbitMQ, or Kubernetes cluster, remains idle at near-zero CPU when no pipelines are active, and
+exposes consistent state across the TUI, Web UI, REST API, and SSH CLI.
 
 ## Pipeline Files & Versioning
 
