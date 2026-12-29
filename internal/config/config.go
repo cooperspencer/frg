@@ -118,10 +118,19 @@ type Config struct {
 		// artifacts of a job and of a repository (0 = no limit).
 		MaxJobArtifactsMB  int `yaml:"max_job_artifacts_mb"`
 		MaxRepoArtifactsMB int `yaml:"max_repo_artifacts_mb"`
+		// MaxTotalArtifactsMB caps total artifact storage across the whole
+		// server (0 = no limit).
+		MaxTotalArtifactsMB int `yaml:"max_total_artifacts_mb"`
 		// KeepLogDays and KeepArtifactDays: logs and artifacts are deleted this
 		// many days after their run finished (0 = kept as long as the repository).
 		KeepLogDays      int `yaml:"keep_log_days"`
 		KeepArtifactDays int `yaml:"keep_artifact_days"`
+		// Shared server-backed dependency cache settings.
+		CacheEnabled    *bool `yaml:"cache_enabled"`
+		MaxCacheEntryMB int   `yaml:"max_cache_entry_mb"`
+		MaxRepoCacheMB  int   `yaml:"max_repo_cache_mb"`
+		MaxTotalCacheMB int   `yaml:"max_total_cache_mb"`
+		CacheTTLDays    int   `yaml:"cache_ttl_days"`
 		// AllowDebug enables interactive shell debugging into running CI jobs.
 		// Off by default so running jobs cannot be attached to unless opted in.
 		AllowDebug bool `yaml:"allow_debug"`
@@ -146,6 +155,25 @@ type Config struct {
 		// MaxObjectMB caps a single Git LFS object (0 = no limit).
 		MaxObjectMB int `yaml:"max_object_mb"`
 	} `yaml:"lfs"`
+
+	Storage struct {
+		// Backend selects object storage for CI artifacts, shared dependency
+		// caches, Git LFS objects, and package/container registry blobs:
+		// "local" (default, under data_dir) or "s3" (MinIO, AWS S3, OCI, etc.).
+		Backend string `yaml:"backend"`
+		S3      struct {
+			Endpoint           string `yaml:"endpoint"`
+			Region             string `yaml:"region"`
+			Bucket             string `yaml:"bucket"`
+			Prefix             string `yaml:"prefix"`
+			AccessKey          string `yaml:"access_key"`
+			SecretKey          string `yaml:"secret_key"`
+			SecretKeyFile      string `yaml:"secret_key_file"`
+			PathStyle          *bool  `yaml:"path_style"`
+			InsecureSkipVerify bool   `yaml:"insecure_skip_verify"`
+			PartSizeMB         int    `yaml:"part_size_mb"`
+		} `yaml:"s3"`
+	} `yaml:"storage"`
 
 	Metrics struct {
 		// Enabled serves Prometheus metrics at GET /metrics (default false).
@@ -332,9 +360,15 @@ func Default() *Config {
 	c.Log.Format, c.Log.Level = "pretty", "info"
 	c.CI.MaxArtifactMB = 256
 	c.CI.MaxLogMB = 16
+	c.CI.MaxCacheEntryMB = 256
+	c.CI.MaxRepoCacheMB = 2048
+	c.CI.CacheTTLDays = 14
 	c.CI.DebugMaxMinutes = 30
 	c.CI.DebugMaxSessions = 4
 	c.LFS.MaxObjectMB = 5120
+	c.Storage.Backend = "local"
+	c.Storage.S3.Region = "us-east-1"
+	c.Storage.S3.PartSizeMB = 16
 	c.SMTP.Port = 587
 	c.SMTP.TLS = "starttls"
 	for _, v := range c.ByInstallation() {
@@ -393,6 +427,14 @@ func Load(path string) (*Config, error) {
 	env("FRG_AUTH_LDAP_EMAIL_ATTR", &c.Auth.LDAP.EmailAttr)
 	env("FRG_AUTH_LDAP_NAME_ATTR", &c.Auth.LDAP.NameAttr)
 	env("FRG_AUTH_LDAP_ADMIN_GROUP_DN", &c.Auth.LDAP.AdminGroupDN)
+	env("FRG_STORAGE_BACKEND", &c.Storage.Backend)
+	env("FRG_STORAGE_S3_ENDPOINT", &c.Storage.S3.Endpoint)
+	env("FRG_STORAGE_S3_REGION", &c.Storage.S3.Region)
+	env("FRG_STORAGE_S3_BUCKET", &c.Storage.S3.Bucket)
+	env("FRG_STORAGE_S3_PREFIX", &c.Storage.S3.Prefix)
+	env("FRG_STORAGE_S3_ACCESS_KEY", &c.Storage.S3.AccessKey)
+	env("FRG_STORAGE_S3_SECRET_KEY", &c.Storage.S3.SecretKey)
+	env("FRG_STORAGE_S3_SECRET_KEY_FILE", &c.Storage.S3.SecretKeyFile)
 	var bad []string
 	envBool := func(k string, dst *bool) {
 		if v := os.Getenv(k); v != "" {
@@ -462,12 +504,35 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_CI_MAX_LOG_MB", &c.CI.MaxLogMB)
 	envInt("FRG_CI_MAX_JOB_ARTIFACTS_MB", &c.CI.MaxJobArtifactsMB)
 	envInt("FRG_CI_MAX_REPO_ARTIFACTS_MB", &c.CI.MaxRepoArtifactsMB)
+	envInt("FRG_CI_MAX_TOTAL_ARTIFACTS_MB", &c.CI.MaxTotalArtifactsMB)
 	envInt("FRG_CI_KEEP_LOG_DAYS", &c.CI.KeepLogDays)
 	envInt("FRG_CI_KEEP_ARTIFACT_DAYS", &c.CI.KeepArtifactDays)
+	if v := os.Getenv("FRG_CI_CACHE_ENABLED"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("FRG_CI_CACHE_ENABLED=%q: want true or false", v))
+		} else {
+			c.CI.CacheEnabled = &b
+		}
+	}
+	envInt("FRG_CI_MAX_CACHE_ENTRY_MB", &c.CI.MaxCacheEntryMB)
+	envInt("FRG_CI_MAX_REPO_CACHE_MB", &c.CI.MaxRepoCacheMB)
+	envInt("FRG_CI_MAX_TOTAL_CACHE_MB", &c.CI.MaxTotalCacheMB)
+	envInt("FRG_CI_CACHE_TTL_DAYS", &c.CI.CacheTTLDays)
 	envBool("FRG_CI_ALLOW_DEBUG", &c.CI.AllowDebug)
 	envInt("FRG_CI_DEBUG_MAX_MINUTES", &c.CI.DebugMaxMinutes)
 	envInt("FRG_CI_DEBUG_MAX_SESSIONS", &c.CI.DebugMaxSessions)
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
+	if v := os.Getenv("FRG_STORAGE_S3_PATH_STYLE"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("FRG_STORAGE_S3_PATH_STYLE=%q: want true or false", v))
+		} else {
+			c.Storage.S3.PathStyle = &b
+		}
+	}
+	envBool("FRG_STORAGE_S3_INSECURE_SKIP_VERIFY", &c.Storage.S3.InsecureSkipVerify)
+	envInt("FRG_STORAGE_S3_PART_SIZE_MB", &c.Storage.S3.PartSizeMB)
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
 	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
@@ -519,6 +584,12 @@ func Load(path string) (*Config, error) {
 	}
 	if c.CI.DebugMaxSessions < 1 || c.CI.DebugMaxSessions > MaxDebugSessions {
 		return nil, fmt.Errorf("config: ci.debug_max_sessions must be between 1 and %d", MaxDebugSessions)
+	}
+	if c.CI.MaxTotalArtifactsMB < 0 || c.CI.MaxCacheEntryMB < 0 || c.CI.MaxRepoCacheMB < 0 || c.CI.MaxTotalCacheMB < 0 || c.CI.CacheTTLDays < 0 {
+		return nil, errors.New("config: ci artifact/cache quotas and TTL values can't be negative")
+	}
+	if err := c.validateStorage(); err != nil {
+		return nil, err
 	}
 	if err := c.loadMetricsToken(); err != nil {
 		return nil, err
@@ -654,6 +725,66 @@ func validOIDCProviderName(name string) error {
 // loadMetricsToken reads metrics.token_file unless FRG_METRICS_TOKEN gave the
 // token. A file that can't be read, or a token that is too short to resist
 // guessing, is an error rather than a setting that is silently ignored.
+// CICacheEnabled reports whether server-backed shared dependency caching is
+// enabled (default true).
+func (c *Config) CICacheEnabled() bool {
+	return c.CI.CacheEnabled == nil || *c.CI.CacheEnabled
+}
+
+// StorageS3PathStyle reports whether path-style S3 URLs are used (default true,
+// required for MinIO, OCI Object Storage, and most self-hosted S3 gateways).
+func (c *Config) StorageS3PathStyle() bool {
+	return c.Storage.S3.PathStyle == nil || *c.Storage.S3.PathStyle
+}
+
+func (c *Config) validateStorage() error {
+	c.Storage.Backend = strings.ToLower(strings.TrimSpace(c.Storage.Backend))
+	if c.Storage.Backend == "" {
+		c.Storage.Backend = "local"
+	}
+	switch c.Storage.Backend {
+	case "local":
+		return nil
+	case "s3":
+		s3 := &c.Storage.S3
+		s3.Endpoint = strings.TrimSpace(s3.Endpoint)
+		s3.Bucket = strings.TrimSpace(s3.Bucket)
+		s3.Region = strings.TrimSpace(s3.Region)
+		if s3.Region == "" {
+			s3.Region = "us-east-1"
+		}
+		if s3.Endpoint == "" {
+			return errors.New("config: storage.s3.endpoint is required when storage.backend is s3")
+		}
+		u, err := url.Parse(s3.Endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("config: storage.s3.endpoint must be an http:// or https:// URL, got %q", s3.Endpoint)
+		}
+		if s3.Bucket == "" || strings.ContainsAny(s3.Bucket, "/\\ \t\r\n") {
+			return fmt.Errorf("config: storage.s3.bucket is required and must be a valid bucket name")
+		}
+		if s3.SecretKey == "" && s3.SecretKeyFile != "" {
+			b, err := os.ReadFile(s3.SecretKeyFile)
+			if err != nil {
+				return fmt.Errorf("config: storage.s3.secret_key_file: %w", err)
+			}
+			s3.SecretKey = strings.TrimSpace(string(b))
+			if s3.SecretKey == "" {
+				return fmt.Errorf("config: storage.s3.secret_key_file: %s is empty", s3.SecretKeyFile)
+			}
+		}
+		if s3.PartSizeMB == 0 {
+			s3.PartSizeMB = 16
+		}
+		if s3.PartSizeMB < 5 || s3.PartSizeMB > 512 {
+			return fmt.Errorf("config: storage.s3.part_size_mb must be between 5 and 512, got %d", s3.PartSizeMB)
+		}
+		return nil
+	default:
+		return fmt.Errorf("config: storage.backend must be local or s3, got %q", c.Storage.Backend)
+	}
+}
+
 func (c *Config) loadMetricsToken() error {
 	c.Metrics.Token = strings.TrimSpace(c.Metrics.Token)
 	if c.Metrics.Token == "" && c.Metrics.TokenFile != "" {
@@ -808,6 +939,17 @@ mirror:
   allow_private: false   # let mirrors and webhooks connect to private networks (RFC 1918, ULA, CGNAT)
 lfs:
   max_object_mb: 5120    # largest Git LFS object accepted (0 = no limit)
+storage:
+  backend: local         # local (default, under data_dir) or s3 (MinIO, AWS S3, OCI)
+  # s3:
+  #   endpoint: "http://127.0.0.1:9000"
+  #   region: "us-east-1"
+  #   bucket: "frg-objects"
+  #   prefix: ""
+  #   access_key: ""
+  #   secret_key_file: /etc/frg/s3.secret
+  #   path_style: true
+  #   part_size_mb: 16
 metrics:
   # Prometheus metrics at GET /metrics. Scrapers send the token below as
   # "Authorization: Bearer <token>"; a site admin's access token with the

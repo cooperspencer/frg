@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -219,18 +219,17 @@ func (s *Server) ociGetBlob(w http.ResponseWriter, r *http.Request, q *ociReq, d
 }
 
 func (s *Server) serveBlob(w http.ResponseWriter, r *http.Request, digest, contentType string) {
-	f, err := os.Open(s.F.BlobPath(digest))
+	rc, size, modTime, err := s.F.OpenBlob(r.Context(), digest)
 	if err != nil {
 		ociError(w, 404, "BLOB_UNKNOWN", "blob unknown to registry")
 		return
 	}
-	defer f.Close()
-	st, _ := f.Stat()
+	defer rc.Close()
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.Header().Set("ETag", `"`+digest+`"`)
 	w.Header().Set("Cache-Control", "max-age=31536000")
-	http.ServeContent(w, r, "", st.ModTime(), f)
+	storage.Serve(w, r, rc, "", modTime, size)
 }
 
 func (s *Server) ociStartUpload(w http.ResponseWriter, r *http.Request, q *ociReq) {

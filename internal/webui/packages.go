@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -277,17 +277,17 @@ func (u *UI) pkgFile(w http.ResponseWriter, r *http.Request, rows []pkgRow, dige
 		if x.File == "" || x.Digest != digest || !forge.ValidDigest(digest) {
 			continue
 		}
-		f, err := os.Open(u.F.BlobPath(digest))
+		rc, size, _, err := u.F.OpenBlob(r.Context(), digest)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if storage.IsNotFound(err) {
 				return store.ErrNotFound
 			}
 			return err
 		}
-		defer f.Close()
+		defer rc.Close()
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(x.File))
-		http.ServeContent(w, r, "", x.When, f)
+		storage.Serve(w, r, rc, "", x.When, size)
 		return nil
 	}
 	return store.ErrNotFound
