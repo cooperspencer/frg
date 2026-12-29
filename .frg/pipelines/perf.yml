@@ -16,7 +16,7 @@ env:
 jobs:
   bench-amd64:
     name: Benchmarks & leak check (linux/amd64)
-    image: golang:1.25
+    image: golang:1.26
     runs-on: [linux, amd64]
     timeout: 30m
     steps:
@@ -33,7 +33,7 @@ jobs:
 
   bench-arm64:
     name: Benchmarks & leak check (linux/arm64)
-    image: golang:1.25
+    image: golang:1.26
     runs-on: [linux, arm64]
     when: manual
     timeout: 45m

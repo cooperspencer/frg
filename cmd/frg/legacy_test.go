@@ -2,10 +2,20 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 )
 
 func TestLegacyEnv(t *testing.T) {
+	// Clear any inherited FORGE_* / FRG_* variables (for example when running
+	// inside an FRG CI job) while restoring them after the test.
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "FORGE_") || strings.HasPrefix(k, "FRG_") {
+			t.Setenv(k, "")
+			os.Unsetenv(k)
+		}
+	}
 	t.Setenv("FORGE_NAME", "old")
 	t.Setenv("FORGE_DATA_DIR", "/old")
 	t.Setenv("FRG_DATA_DIR", "/new")

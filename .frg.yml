@@ -1,22 +1,83 @@
-# frg's own pipeline — dogfooding.
-name: ci
+# frg's own CI pipeline — dogfooding, mirroring .github/workflows/test.yml and release.yml.
+name: test
+
 on:
-  push: {branches: [main], tags: ["v*"]}
+  push:
+    branches: ["**"]
+    tags: ["v*"]
   pull_request: {}
   manual: true
+
+concurrency:
+  group: test
+  cancel-in-progress: true
+
+defaults:
+  image: golang:1.26
+  env:
+    GOMODCACHE: /workspace/.gomodcache
+    GOFLAGS: -modcacherw
+  cache:
+    key: gomod-go1.26
+    files: [go.sum]
+    restore_keys: [gomod-go1.26-]
+    paths: [.gomodcache]
+
 jobs:
-  test:
-    image: golang:1.26
+  lint:
+    name: Lint & vulnerability scan
+    timeout: 15m
     steps:
-      - name: install git
+      - name: Ensure git is installed
         run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
-      - make lint
-      - go test ./...
-  build:
-    image: golang:1.26
-    needs: test
-    matrix:
-      goarch: [amd64, arm64]
+      - name: Vet, formatting and staticcheck
+        run: make lint
+      - name: Check Go advisories
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  test:
+    name: Unit & integration tests (-race)
+    timeout: 25m
     steps:
-      - CGO_ENABLED=0 GOARCH=${{ matrix.goarch }} go build -trimpath -o dist/frg-linux-${{ matrix.goarch }} ./cmd/frg
-    artifacts: ["dist/*"]
+      - name: Ensure git is installed
+        run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
+      - name: Test (non-e2e, race)
+        run: go test $(go list ./... | grep -v '/internal/e2e$') -race -timeout 20m
+
+  e2e:
+    name: End-to-end tests (-race)
+    timeout: 30m
+    steps:
+      - name: Ensure git is installed
+        run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
+      - name: End-to-end tests (race)
+        run: go test ./internal/e2e -race -timeout 25m
+
+  snapshot:
+    name: Snapshot release build
+    if: event != 'tag'
+    timeout: 15m
+    steps:
+      - name: Ensure git is installed
+        run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
+      - name: Cross-compile release binaries
+        run: make dist
+    artifacts:
+      - "dist/*"
+
+  release:
+    name: Tagged release build & publish
+    if: event == 'tag'
+    needs: [lint, test, e2e]
+    timeout: 15m
+    steps:
+      - name: Ensure git is installed
+        run: command -v git >/dev/null || (apt-get update -qq && apt-get install -y -qq git)
+      - name: Cross-compile release binaries
+        run: make dist
+    artifacts:
+      - "dist/*"
+    packages:
+      - type: generic
+        files: ["dist/*"]
+        replace: true

@@ -1,0 +1,93 @@
+# Container image builds — mirroring .github/workflows/docker.yml on FRG's own registry.
+name: docker
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  manual: true
+
+concurrency:
+  group: docker
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }} (${{ matrix.arch }})
+    image: docker:cli
+    runs-on: [docker-socket, "${{ matrix.arch }}"]
+    timeout: 20m
+    matrix:
+      target: [server, runner]
+      arch: [amd64, arm64]
+    steps:
+      - name: Build (and push on main/tags)
+        run: |
+          set -eu
+          export DOCKER_CONFIG="$FRG_WORKSPACE/.docker"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          REPO=$(printf '%s' "$FRG_REPO" | tr '[:upper:]' '[:lower:]')
+          IMG="$REPO"
+          if [ "${{ matrix.target }}" = "runner" ]; then
+            IMG="$REPO/runner"
+          fi
+          VERSION="${FRG_TAG:-${FRG_SHA}}"
+          BASE_TAG="${FRG_TAG:-dev}"
+          ARCH_TAG="${BASE_TAG}-${{ matrix.arch }}"
+          if [ -n "${FRG_REGISTRY:-}" ] && [ "${FRG_TRIGGER:-}" != "pull_request" ] && [ -n "${FRG_TOKEN:-}" ]; then
+            printf '%s' "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
+            FULL="${FRG_REGISTRY}/${IMG}:${ARCH_TAG}"
+            docker build --file deploy/Dockerfile --target "${{ matrix.target }}" \
+              --build-arg "VERSION=${VERSION}" \
+              -t "$FULL" .
+            docker push "$FULL"
+            docker rmi "$FULL" || true
+          else
+            LOCAL="frg-ci-${{ matrix.target }}-${{ matrix.arch }}:${FRG_SHA}"
+            docker build --file deploy/Dockerfile --target "${{ matrix.target }}" \
+              --build-arg "VERSION=${VERSION}" \
+              -t "$LOCAL" .
+            docker rmi "$LOCAL" || true
+          fi
+
+  manifest:
+    name: Publish multi-arch ${{ matrix.target }} manifest
+    needs: [build]
+    if: event != 'pull_request'
+    image: docker:cli
+    runs-on: [docker-socket]
+    timeout: 10m
+    matrix:
+      target: [server, runner]
+    steps:
+      - name: Create and push multi-arch manifest
+        run: |
+          set -eu
+          if [ -z "${FRG_REGISTRY:-}" ] || [ -z "${FRG_TOKEN:-}" ]; then
+            echo "FRG_REGISTRY or FRG_TOKEN not set; skipping manifest publish"
+            exit 0
+          fi
+          export DOCKER_CONFIG="$FRG_WORKSPACE/.docker"
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
+          REPO=$(printf '%s' "$FRG_REPO" | tr '[:upper:]' '[:lower:]')
+          IMG="$REPO"
+          if [ "${{ matrix.target }}" = "runner" ]; then
+            IMG="$REPO/runner"
+          fi
+          BASE_TAG="${FRG_TAG:-dev}"
+          AMD64="${FRG_REGISTRY}/${IMG}:${BASE_TAG}-amd64"
+          ARM64="${FRG_REGISTRY}/${IMG}:${BASE_TAG}-arm64"
+          TARGET="${FRG_REGISTRY}/${IMG}:${BASE_TAG}"
+          docker manifest create --amend "$TARGET" "$AMD64" "$ARM64"
+          docker manifest push --purge "$TARGET"
+          case "${FRG_TAG:-}" in
+            v*-*) ;;
+            v*)
+              LATEST="${FRG_REGISTRY}/${IMG}:latest"
+              docker manifest create --amend "$LATEST" "$AMD64" "$ARM64"
+              docker manifest push --purge "$LATEST"
+              ;;
+          esac
