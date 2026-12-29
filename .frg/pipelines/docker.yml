@@ -26,7 +26,7 @@ jobs:
       - name: Build (and push on main/tags)
         run: |
           set -eu
-          export DOCKER_CONFIG="$FRG_WORKSPACE/.docker"
+          export DOCKER_CONFIG="/tmp/.docker"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           REPO=$(printf '%s' "$FRG_REPO" | tr '[:upper:]' '[:lower:]')
           IMG="$REPO"
@@ -69,7 +69,7 @@ jobs:
             echo "FRG_REGISTRY or FRG_TOKEN not set; skipping manifest publish"
             exit 0
           fi
-          export DOCKER_CONFIG="$FRG_WORKSPACE/.docker"
+          export DOCKER_CONFIG="/tmp/.docker"
           trap 'rm -rf "$DOCKER_CONFIG"' EXIT
           printf '%s' "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
           REPO=$(printf '%s' "$FRG_REPO" | tr '[:upper:]' '[:lower:]')
