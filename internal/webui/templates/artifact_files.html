@@ -1,0 +1,10 @@
+{{define "content"}}
+<div class="ih"><h1>{{.Artifact.Name}}</h1>
+<p class="meta"><a href="{{path (printf "%s/runs/%d" .Repo.Path .RunNumber)}}">Back to run #{{.RunNumber}}</a> · {{bytes .Artifact.Size}}{{with .Artifact.Compression}} · {{.}}{{end}}{{with .Artifact.SHA256}} · sha256 <code>{{sha .}}</code>{{end}}{{if .Artifact.Kept}} · <span class="pill">kept</span>{{end}}{{if and (not .Artifact.Kept) (gt .Artifact.ExpiresAt.Unix 0)}} · expires <time datetime="{{iso .Artifact.ExpiresAt}}">{{date .Artifact.ExpiresAt}}</time>{{end}} · <a href="{{path (printf "%s/runs/%d/artifacts/%d" .Repo.Path .RunNumber .Artifact.ID)}}">Download archive</a></p></div>
+{{if .Entries}}
+<section class="card"><ul class="list">{{range .Entries}}<li class="row">
+  {{if .IsDir}}<span class="grow rn">{{.Path}}/</span><span class="meta">dir</span>
+  {{else}}<a class="grow rn" href="{{path (printf "%s/runs/%d/artifacts/%d/files/%s" $.Repo.Path $.RunNumber $.Artifact.ID .Path)}}">{{.Path}}</a><span class="meta">{{bytes .Size}}</span>{{end}}
+</li>{{end}}</ul></section>
+{{else}}<p class="empty">Archive contains no files.</p>{{end}}
+{{end}}

@@ -448,6 +448,14 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
 	h("GET "+R+"/runs/{n}/reports", "ci:read", s.listRunReports)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
+	h("DELETE "+R+"/artifacts/{id}", "ci:write", s.deleteArtifact)
+	h("POST "+R+"/artifacts/{id}/keep", "ci:write", s.keepArtifact)
+	h("GET "+R+"/artifacts/{id}/files", "ci:read", s.browseArtifact)
+	h("GET "+R+"/artifacts/{id}/files/{path...}", "ci:read", s.getArtifactEntry)
+	h("GET "+R+"/ci/artifacts/latest/{job}/{name}", "ci:read", s.getLatestArtifact)
+	h("GET "+R+"/caches", "ci:read", s.listCaches)
+	h("DELETE "+R+"/caches", "ci:write", s.purgeCaches)
+	h("DELETE "+R+"/caches/{id}", "ci:write", s.deleteCache)
 
 	h("GET "+R+"/environments", "ci:read", s.listEnvironments)
 	h("GET "+R+"/environments/{env}", "ci:read", s.getEnvironment)
@@ -772,6 +780,8 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 		LFS              *bool   `json:"lfs"`
 		KeepLogDays      *int    `json:"keep_log_days"`
 		KeepArtifactDays *int    `json:"keep_artifact_days"`
+		MaxArtifactBytes *int64  `json:"max_artifact_bytes"`
+		MaxCacheBytes    *int64  `json:"max_cache_bytes"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -793,6 +803,18 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 	if req.KeepArtifactDays != nil {
 		rp.KeepArtifactDays = *req.KeepArtifactDays
+	}
+	if req.MaxArtifactBytes != nil {
+		if *req.MaxArtifactBytes < 0 {
+			return fmt.Errorf("max_artifact_bytes can't be negative")
+		}
+		rp.MaxArtifactBytes = *req.MaxArtifactBytes
+	}
+	if req.MaxCacheBytes != nil {
+		if *req.MaxCacheBytes < 0 {
+			return fmt.Errorf("max_cache_bytes can't be negative")
+		}
+		rp.MaxCacheBytes = *req.MaxCacheBytes
 	}
 	if err := s.F.UpdateRepo(r.Context(), u, rp); err != nil {
 		return err
@@ -1937,6 +1959,36 @@ func (s *Server) getJobLog(w http.ResponseWriter, r *http.Request, u *store.User
 	}
 }
 
+func artifactDTO(a store.Artifact) map[string]any {
+	m := map[string]any{
+		"id":         a.ID,
+		"job_id":     a.JobID,
+		"attempt":    a.Attempt,
+		"name":       a.Name,
+		"size":       a.Size,
+		"archive":    a.Archive,
+		"kept":       a.Kept,
+		"protected":  a.Protected,
+		"created_at": a.CreatedAt,
+	}
+	if a.SHA256 != "" {
+		m["sha256"] = a.SHA256
+	}
+	if a.Compression != "" {
+		m["compression"] = a.Compression
+	}
+	if !a.ExpiresAt.IsZero() {
+		m["expires_at"] = a.ExpiresAt
+	}
+	if a.MetaJSON != "" && a.MetaJSON != "{}" {
+		var meta any
+		if json.Unmarshal([]byte(a.MetaJSON), &meta) == nil {
+			m["meta"] = meta
+		}
+	}
+	return m
+}
+
 func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	_, run, err := s.run(r, u)
 	if err != nil {
@@ -1946,11 +1998,176 @@ func (s *Server) listArtifacts(w http.ResponseWriter, r *http.Request, u *store.
 	if err != nil {
 		return err
 	}
-	out := []map[string]any{}
+	out := make([]map[string]any, 0, len(as))
 	for _, a := range as {
-		out = append(out, map[string]any{"id": a.ID, "job_id": a.JobID, "attempt": a.Attempt, "name": a.Name, "size": a.Size, "created_at": a.CreatedAt})
+		out = append(out, artifactDTO(a))
 	}
 	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.DeleteArtifact(r.Context(), u, rp, id))
+}
+
+func (s *Server) keepArtifact(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Kept *bool `json:"kept"`
+	}
+	if r.ContentLength > 0 {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	kept := true
+	if req.Kept != nil {
+		kept = *req.Kept
+	}
+	a, err := s.F.SetArtifactKept(r.Context(), u, rp, id, kept)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, artifactDTO(*a))
+	return nil
+}
+
+func (s *Server) browseArtifact(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	a, entries, err := s.F.BrowseArtifact(r.Context(), u, rp, id)
+	if err != nil {
+		return err
+	}
+	if entries == nil {
+		entries = []forge.ArtifactEntry{}
+	}
+	writeJSON(w, 200, map[string]any{"artifact": artifactDTO(*a), "files": entries})
+	return nil
+}
+
+func (s *Server) getArtifactEntry(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	entryPath := r.PathValue("path")
+	a, rc, size, err := s.F.OpenArtifactEntry(r.Context(), u, rp, id, entryPath)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", strings.TrimLeft(entryPath[strings.LastIndex(entryPath, "/")+1:], "/")))
+	storage.Serve(w, r, rc, entryPath, a.CreatedAt, size)
+	return nil
+}
+
+func (s *Server) getLatestArtifact(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	a, _, err := s.F.LatestArtifact(r.Context(), u, rp, q.Get("ref"), q.Get("pipeline"), r.PathValue("job"), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	rc, size, err := s.F.OpenArtifact(r.Context(), a)
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", a.Name))
+	if a.SHA256 != "" {
+		w.Header().Set("X-FRG-SHA256", a.SHA256)
+		w.Header().Set("ETag", `"`+a.SHA256+`"`)
+	}
+	storage.Serve(w, r, rc, a.Name, a.CreatedAt, size)
+	return nil
+}
+
+func (s *Server) listCaches(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	entries, err := s.F.ListCaches(r.Context(), u, rp)
+	if err != nil {
+		return err
+	}
+	usage, err := s.F.CacheUsage(r.Context(), rp)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(entries))
+	for _, c := range entries {
+		m := map[string]any{
+			"id":           c.ID,
+			"key":          c.CacheKey,
+			"os_arch":      c.OSArch,
+			"size":         c.Size,
+			"compression":  c.Compression,
+			"sha256":       c.SHA256,
+			"created_at":   c.CreatedAt,
+			"last_used_at": c.LastUsedAt,
+		}
+		if !c.ExpiresAt.IsZero() {
+			m["expires_at"] = c.ExpiresAt
+		}
+		out = append(out, m)
+	}
+	writeJSON(w, 200, map[string]any{"usage": usage, "caches": out})
+	return nil
+}
+
+func (s *Server) deleteCache(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	id, err := pathInt(r, "id")
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.DeleteCache(r.Context(), u, rp, id))
+}
+
+func (s *Server) purgeCaches(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	n, err := s.F.PurgeRepoCaches(r.Context(), u, rp)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]int{"deleted": n})
 	return nil
 }
 

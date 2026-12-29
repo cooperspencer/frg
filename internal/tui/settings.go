@@ -55,11 +55,16 @@ func (s *repoState) settingsTab() *Tab {
 		if use.Limit > 0 {
 			arts += " of " + humanSize(use.Limit)
 		}
+		cuse, _ := f.CacheUsage(c, r)
+		caches := humanSize(cuse.Bytes)
+		if cuse.Limit > 0 {
+			caches += " of " + humanSize(cuse.Limit)
+		}
 		keepLogs, keepArts := f.KeepDays(r)
-		return fmt.Sprintf(" %s %s   %s %s   %s %s   %s %s\n %s %s   %s %s   %s %s", st.Subtle.Render("default branch"), st.Bold.Render(r.DefaultBranch),
+		return fmt.Sprintf(" %s %s   %s %s   %s %s   %s %s\n %s %s   %s %s   %s %s   %s %s", st.Subtle.Render("default branch"), st.Bold.Render(r.DefaultBranch),
 			st.Subtle.Render("visibility"), st.Bold.Render(vis), st.Subtle.Render("owner"), st.Bold.Render(r.Owner),
 			st.Subtle.Render("Git LFS"), lfs,
-			st.Subtle.Render("artifacts"), st.Bold.Render(arts), st.Subtle.Render("kept"), st.Bold.Render(keepArts), st.Subtle.Render("logs kept"), st.Bold.Render(keepLogs))
+			st.Subtle.Render("artifacts"), st.Bold.Render(arts), st.Subtle.Render("caches"), st.Bold.Render(caches), st.Subtle.Render("kept"), st.Bold.Render(keepArts), st.Subtle.Render("logs kept"), st.Bold.Render(keepLogs))
 	}
 	t.Load = func() []Row {
 		var rows []Row
@@ -113,10 +118,17 @@ func (s *repoState) settingsTab() *Tab {
 			}
 			rows = append(rows, Row{Cols: []string{st.Faint.Render("secret"), st.Faint.Render(sc.Name), st.Faint.Render(note)}, Data: settingItem{"inherited", sc.Owner, 0}})
 		}
+		cachesList, _ := f.ListCaches(c, s.ctx.User, s.repo)
+		for _, ce := range cachesList {
+			rows = append(rows, Row{
+				Cols: []string{st.Subtle.Render("ci cache"), st.Bold.Render(SanitizeLine(ce.CacheKey)), st.Subtle.Render(fmt.Sprintf("%s · %s · %s · used %s", ce.OSArch, humanSize(ce.Size), ce.Compression, ago(ce.LastUsedAt)))},
+				Data: settingItem{kind: "cache", name: ce.CacheKey, id: ce.ID},
+			})
+		}
 		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"C", "purge caches"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -301,9 +313,15 @@ func (s *repoState) settingsTab() *Tab {
 					case "lfs-lock":
 						_, err := f.DeleteLFSLock(c, s.ctx.User, r, it.id, true)
 						return err
+					case "cache":
+						return f.DeleteCache(c, s.ctx.User, r, it.id)
 					}
 					return f.RemoveCollaborator(c, s.ctx.User, r, it.id)
 				}, "removed", refreshCmd)
+			})), true
+		case "C":
+			return push(NewConfirm(s.ctx, "Purge all CI dependency caches for "+r.FullName()+"?", func() tea.Cmd {
+				return do(func() error { _, err := f.PurgeRepoCaches(c, s.ctx.User, r); return err }, "caches purged", refreshCmd)
 			})), true
 		case "R":
 			return push(NewForm(s.ctx, "Rename repository", []*Field{{Label: "New name", Value: r.Name}}, func(v map[string]string) (tea.Cmd, error) {

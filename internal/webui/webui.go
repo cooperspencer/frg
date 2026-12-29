@@ -265,6 +265,8 @@ func (u *UI) routes() {
 	h(R+"/wiki/{page...}", u.wiki)
 	h(R+"/runs/{n}/jobs/{id}/log", u.rawLog)
 	h(R+"/runs/{n}/artifacts/{id}", u.artifact)
+	h(R+"/runs/{n}/artifacts/{id}/files", u.artifactFiles)
+	h(R+"/runs/{n}/artifacts/{id}/files/{path...}", u.artifactFileEntry)
 
 	me("GET", R+"/fork", u.fork)
 	me("POST", R+"/fork", u.fork)

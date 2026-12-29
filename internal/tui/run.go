@@ -574,24 +574,80 @@ func (p *RunPage) Update(msg tea.Msg) (Page, tea.Cmd) {
 }
 
 func (p *RunPage) artifactsPage() Page {
-	st := p.ctx.St
-	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "ATTEMPT", Width: 7, Right: true}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "URL", Flex: 2})}
+	st, f, c := p.ctx.St, p.ctx.F, p.ctx.Ctx
+	t := &Tab{Name: "Artifacts", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "JOB", Width: 8}, Column{Title: "SIZE", Width: 10, Right: true}, Column{Title: "INFO", Width: 20}, Column{Title: "URL", Flex: 2})}
 	t.List.Empty = "This run has no artifacts."
-	jobs, _ := p.ctx.F.Store.Jobs(p.ctx.Ctx, p.run.ID)
-	if note := p.ctx.F.ArtifactNote(p.repo, p.run, jobs); note != "" {
+	jobs, _ := f.Store.Jobs(c, p.run.ID)
+	if note := f.ArtifactNote(p.repo, p.run, jobs); note != "" {
 		t.List.Empty += " If it had any: " + note
 	}
 	t.Load = func() []Row {
-		as, _ := p.ctx.F.Store.RunArtifacts(p.ctx.Ctx, p.run.ID)
+		as, _ := f.Store.RunArtifacts(c, p.run.ID)
 		var rows []Row
 		for _, a := range as {
-			url := fmt.Sprintf("%s/api/v1/repos/%s/artifacts/%d", p.ctx.F.Cfg.HTTP.PublicURL, p.repo.FullName(), a.ID)
-			rows = append(rows, Row{Cols: []string{st.Bold.Render(SanitizeLine(a.Name)), fmt.Sprint(a.JobID), fmt.Sprint(a.Attempt), humanSize(a.Size), st.Accent.Render(url)}})
+			url := fmt.Sprintf("%s/api/v1/repos/%s/artifacts/%d", f.Cfg.HTTP.PublicURL, p.repo.FullName(), a.ID)
+			var info []string
+			if a.Kept {
+				info = append(info, "kept")
+			} else if !a.ExpiresAt.IsZero() {
+				info = append(info, "exp "+a.ExpiresAt.Format("2006-01-02"))
+			}
+			if a.Compression != "" {
+				info = append(info, a.Compression)
+			}
+			if len(a.SHA256) >= 8 {
+				info = append(info, a.SHA256[:8])
+			}
+			rows = append(rows, Row{
+				Cols: []string{st.Bold.Render(SanitizeLine(a.Name)), fmt.Sprint(a.JobID), humanSize(a.Size), st.Subtle.Render(strings.Join(info, " · ")), st.Accent.Render(url)},
+				Data: a,
+			})
 		}
 		return rows
 	}
+	t.Keys = []Key{{"enter", "browse files"}, {"k", "keep/unkeep"}, {"d", "delete"}}
+	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
+		if row == nil {
+			return nil, true
+		}
+		a, ok := row.Data.(store.Artifact)
+		if !ok {
+			return nil, false
+		}
+		switch k {
+		case "enter", "b":
+			_, entries, err := f.BrowseArtifact(c, p.ctx.User, p.repo, a.ID)
+			if err != nil {
+				return toastErr(err), true
+			}
+			var lines strings.Builder
+			for _, e := range entries {
+				if e.IsDir {
+					fmt.Fprintf(&lines, "d  %10s  %s/\n", "-", e.Path)
+				} else {
+					fmt.Fprintf(&lines, "-  %10s  %s\n", humanSize(e.Size), e.Path)
+				}
+			}
+			if lines.Len() == 0 {
+				lines.WriteString("(empty archive)\n")
+			}
+			return push(NewTextPage(p.ctx, "files in "+SanitizeLine(a.Name), lines.String())), true
+		case "k":
+			want := !a.Kept
+			label := "kept"
+			if !want {
+				label = "unkept"
+			}
+			return do(func() error { _, err := f.SetArtifactKept(c, p.ctx.User, p.repo, a.ID, want); return err }, label, refreshCmd), true
+		case "d":
+			return push(NewConfirm(p.ctx, "Delete artifact "+SanitizeLine(a.Name)+"?", func() tea.Cmd {
+				return do(func() error { return f.DeleteArtifact(c, p.ctx.User, p.repo, a.ID) }, "artifact deleted", refreshCmd)
+			})), true
+		}
+		return nil, false
+	}
 	t.Header = func() string {
-		return st.Faint.Render(" Download with: ") + st.Accent.Render(p.ctx.F.Cfg.SSHCommand()+fmt.Sprintf(" ci artifact %s <id> > file", p.repo.FullName()))
+		return st.Faint.Render(" Download with: ") + st.Accent.Render(f.Cfg.SSHCommand()+fmt.Sprintf(" ci artifact %s <id> > file", p.repo.FullName()))
 	}
 	return NewTabPage(p.ctx, "artifacts", []*Tab{t})
 }

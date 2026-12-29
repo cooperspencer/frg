@@ -89,6 +89,12 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | CreateLFSLock | POST .../lfs/locks | code:write | yes | — | — |
 | DeleteLFSLock | DELETE .../lfs/locks/{id} | code:write | yes | yes | yes |
 | RepoLanguages | GET .../languages | code:read | yes | yes | yes |
+| SetArtifactKept | POST .../artifacts/{id}/keep | ci:write | yes | yes | yes |
+| DeleteArtifact | DELETE .../artifacts/{id} | ci:write | yes | yes | yes |
+| BrowseArtifact | GET .../artifacts/{id}/files | ci:read | yes | yes | yes |
+| ListCaches | GET .../caches | ci:read | yes | yes | yes |
+| DeleteCache | DELETE .../caches/{id} | ci:write | yes | yes | yes |
+| PurgeRepoCaches | DELETE .../caches | ci:write | yes | yes | yes |
 | UpdateAccount | PATCH /api/v1/user | admin | yes | yes | yes |
 
 ## Code search
