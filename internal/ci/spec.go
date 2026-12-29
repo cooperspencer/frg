@@ -1759,7 +1759,11 @@ func matrixCells(m map[string][]string) []map[string]string {
 }
 
 // RunnerProtocol 2 requires the attempt number on all job updates.
-const RunnerProtocol = 2
+// MinRunnerProtocol is the oldest runner protocol version this server accepts.
+const (
+	MinRunnerProtocol = 2
+	RunnerProtocol    = 2
+)
 
 // Features that a runner names in its claim. A job that needs one fails at
 // once on a runner without it, instead of running without what it asked for.

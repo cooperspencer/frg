@@ -35,14 +35,45 @@ var version = "0.1.0-dev"
 // The command line, parsed by kong. Every flag can also come from the
 // environment variable named in its env tag.
 type cli struct {
-	Serve   serveCmd   `cmd:"" help:"Run the server (SSH + HTTP + CI orchestrator)."`
-	Runner  runnerCmd  `cmd:"" help:"Run a CI runner agent."`
-	Admin   adminCmd   `cmd:"" help:"Run an SSH CLI command locally as a site admin, or backup, restore, verify, rekey."`
-	Config  configCmd  `cmd:"" help:"Print an example configuration file."`
-	Version versionCmd `cmd:"" help:"Print the version."`
-	Hook    hookCmd    `cmd:"" hidden:"" help:"Run by git during pushes to protected repositories."`
+	Serve          serveCmd          `cmd:"" help:"Run the server (SSH + HTTP + CI orchestrator)."`
+	Runner         runnerCmd         `cmd:"" help:"Run a CI runner agent."`
+	RegisterRunner registerRunnerCmd `cmd:"" name:"register-runner" help:"Exchange a short-lived registration token for a runner credential."`
+	Admin          adminCmd          `cmd:"" help:"Run an SSH CLI command locally as a site admin, or backup, restore, verify, rekey."`
+	Config         configCmd         `cmd:"" help:"Print an example configuration file."`
+	Version        versionCmd        `cmd:"" help:"Print the version."`
+	Hook           hookCmd           `cmd:"" hidden:"" help:"Run by git during pushes to protected repositories."`
 
 	VersionFlag kong.VersionFlag `name:"version" short:"v" help:"Print the version."`
+}
+
+type registerRunnerCmd struct {
+	Server            string `required:"" env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
+	RegistrationToken string `required:"" env:"FRG_RUNNER_REG_TOKEN" placeholder:"TOKEN" help:"Short-lived registration token (fgrreg_…)."`
+	Name              string `required:"" env:"FRG_RUNNER_NAME" help:"Unique runner name."`
+	Labels            string `env:"FRG_RUNNER_LABELS" help:"Optional comma-separated extra labels."`
+	TokenFile         string `placeholder:"PATH" help:"Write the issued runner token to this file (0600) instead of stdout."`
+}
+
+func (cmd *registerRunnerCmd) Run() error {
+	var ls []string
+	for _, s := range strings.Split(cmd.Labels, ",") {
+		if s = strings.TrimSpace(s); s != "" {
+			ls = append(ls, s)
+		}
+	}
+	res, err := runner.Register(context.Background(), cmd.Server, cmd.RegistrationToken, cmd.Name, ls)
+	if err != nil {
+		return err
+	}
+	if cmd.TokenFile != "" {
+		if err := os.WriteFile(cmd.TokenFile, []byte(res.Token+"\n"), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("registered runner %s (scope: %s); token written to %s\n", res.Name, res.Scope, cmd.TokenFile)
+		return nil
+	}
+	fmt.Printf("registered runner %s (scope: %s)\n%s\n", res.Name, res.Scope, res.Token)
+	return nil
 }
 
 type serveCmd struct {
@@ -69,29 +100,37 @@ func (serveCmd) Help() string {
 }
 
 type runnerCmd struct {
-	Server           string   `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
-	Token            string   `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…)."`
-	Labels           string   `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
-	Concurrency      int      `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
-	Workdir          string   `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
-	CacheDir         string   `env:"FRG_RUNNER_CACHE_DIR" placeholder:"DIR" help:"Directory for runner-local dependency caches (default: <workdir>/cache)."`
-	CacheMaxMB       int      `env:"FRG_RUNNER_CACHE_MAX_MB" default:"1024" help:"Maximum total size of runner-local dependency caches in MiB (0 disables caching)."`
-	Executor         string   `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,shell" help:"docker | shell; shell runs steps on the host, no isolation."`
-	Docker           string   `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
-	Registry         string   `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
-	DockerSocket     string   `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
-	Network          string   `env:"FRG_RUNNER_NETWORK" help:"Docker network for job containers."`
-	Memory           string   `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
-	CPUs             string   `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
-	PidsLimit        int      `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
-	Pull             string   `env:"FRG_RUNNER_PULL" default:"always" enum:"always,missing" help:"always: ask the registry for a newer image before each job; missing: only for images that aren't here."`
-	CapDrop          []string `env:"FRG_RUNNER_CAP_DROP" placeholder:"CAP" help:"Linux capabilities to drop from job containers (e.g. ALL to disable package installs)."`
-	CapAdd           []string `env:"FRG_RUNNER_CAP_ADD" placeholder:"CAP" help:"Linux capabilities to add to job containers (e.g. CHOWN,SETUID,SETGID)."`
-	MaxDownloadMB    int      `env:"FRG_RUNNER_MAX_DOWNLOAD_MB" default:"10240" help:"Most megabytes that the artifacts a job downloads may unpack to."`
-	MaxDownloadFiles int      `env:"FRG_RUNNER_MAX_DOWNLOAD_FILES" default:"100000" help:"Most files and directories that the artifacts a job downloads may unpack to."`
-	Debug            bool     `help:"Debug logging (same as --log-level debug)."`
-	LogFormat        string   `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
-	LogLevel         string   `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
+	Config           string        `short:"c" env:"FRG_RUNNER_CONFIG" placeholder:"FILE" help:"Optional runner YAML configuration file."`
+	Server           string        `env:"FRG_RUNNER_SERVER" placeholder:"URL" help:"Server HTTP URL."`
+	Token            string        `env:"FRG_RUNNER_TOKEN" help:"Runner token (fgr_…). Prefer --token-file in production."`
+	TokenFile        string        `env:"FRG_RUNNER_TOKEN_FILE" placeholder:"PATH" help:"File containing the runner token (fgr_…)."`
+	Labels           string        `env:"FRG_RUNNER_LABELS" help:"Extra comma-separated labels; executor, os and arch are always included."`
+	Concurrency      int           `env:"FRG_RUNNER_CONCURRENCY" default:"1" help:"Number of jobs to run in parallel."`
+	Workdir          string        `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
+	CacheDir         string        `env:"FRG_RUNNER_CACHE_DIR" placeholder:"DIR" help:"Directory for runner-local dependency caches (default: <workdir>/cache)."`
+	CacheMaxMB       int           `env:"FRG_RUNNER_CACHE_MAX_MB" default:"1024" help:"Maximum total size of runner-local dependency caches in MiB (0 disables caching)."`
+	Executor         string        `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,podman,shell,kubernetes" help:"docker | podman | shell | kubernetes; shell runs steps on the host, no isolation."`
+	Docker           string        `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
+	SELinuxRelabel   bool          `env:"FRG_RUNNER_SELINUX_RELABEL" help:"Append :Z SELinux relabel flag to container workspace mounts (Podman/SELinux hosts)."`
+	Registry         string        `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
+	DockerSocket     string        `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
+	Network          string        `env:"FRG_RUNNER_NETWORK" help:"Docker/Podman network for job containers."`
+	Memory           string        `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
+	CPUs             string        `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
+	PidsLimit        int           `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
+	StorageLimitMB   int           `env:"FRG_RUNNER_STORAGE_LIMIT_MB" default:"0" help:"Optional workspace storage cap in MiB (0 = unlimited)."`
+	Pull             string        `env:"FRG_RUNNER_PULL" default:"always" enum:"always,missing" help:"always: ask the registry for a newer image before each job; missing: only for images that aren't here."`
+	CapDrop          []string      `env:"FRG_RUNNER_CAP_DROP" placeholder:"CAP" help:"Linux capabilities to drop from job containers (e.g. ALL to disable package installs)."`
+	CapAdd           []string      `env:"FRG_RUNNER_CAP_ADD" placeholder:"CAP" help:"Linux capabilities to add to job containers (e.g. CHOWN,SETUID,SETGID)."`
+	MaxDownloadMB    int           `env:"FRG_RUNNER_MAX_DOWNLOAD_MB" default:"10240" help:"Most megabytes that the artifacts a job downloads may unpack to."`
+	MaxDownloadFiles int           `env:"FRG_RUNNER_MAX_DOWNLOAD_FILES" default:"100000" help:"Most files and directories that the artifacts a job downloads may unpack to."`
+	WorkspaceCleanup string        `env:"FRG_RUNNER_WORKSPACE_CLEANUP" default:"always" enum:"always,on_success,never" help:"When to delete job workspaces: always | on_success | never."`
+	DrainTimeout     time.Duration `env:"FRG_RUNNER_DRAIN_TIMEOUT" default:"10m" help:"Maximum time to wait for running jobs to finish on SIGTERM/SIGINT before cancelling them."`
+	K8sNamespace     string        `env:"FRG_RUNNER_K8S_NAMESPACE" help:"Kubernetes namespace for ephemeral job pods (kubernetes executor)."`
+	K8sServiceAcct   string        `env:"FRG_RUNNER_K8S_SERVICE_ACCOUNT" help:"Kubernetes ServiceAccount for job pods (kubernetes executor)."`
+	Debug            bool          `help:"Debug logging (same as --log-level debug)."`
+	LogFormat        string        `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
+	LogLevel         string        `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
 }
 
 func (r *runnerCmd) Validate() error {
@@ -347,19 +386,147 @@ func (cmd *runnerCmd) Run() error {
 	if cmd.CacheMaxMB > 0 {
 		cacheMaxBytes = int64(cmd.CacheMaxMB) << 20
 	}
-	r, err := runner.New(runner.Config{Server: cmd.Server, Token: cmd.Token, Labels: ls, Concurrency: cmd.Concurrency, WorkDir: cmd.Workdir,
+	rcfg := runner.Config{
+		Server: cmd.Server, Token: cmd.Token, TokenFile: cmd.TokenFile, Labels: ls, Concurrency: cmd.Concurrency, WorkDir: cmd.Workdir,
 		CacheDir: cmd.CacheDir, CacheMaxBytes: cacheMaxBytes,
-		Executor: cmd.Executor, Docker: cmd.Docker, Registry: cmd.Registry, Network: cmd.Network, DockerSocket: cmd.DockerSocket,
-		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version,
-		MaxDownloadMB: cmd.MaxDownloadMB, MaxDownloadFiles: cmd.MaxDownloadFiles},
-		newLogger(cmd.LogFormat, cmd.LogLevel, cmd.Debug))
+		Executor: cmd.Executor, Docker: cmd.Docker, SELinuxRelabel: cmd.SELinuxRelabel, Registry: cmd.Registry, Network: cmd.Network, DockerSocket: cmd.DockerSocket,
+		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, StorageLimitMB: cmd.StorageLimitMB, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version,
+		MaxDownloadMB: cmd.MaxDownloadMB, MaxDownloadFiles: cmd.MaxDownloadFiles,
+		WorkspaceCleanup: cmd.WorkspaceCleanup, DrainTimeout: cmd.DrainTimeout,
+		Kubernetes: runner.K8sConfig{Namespace: cmd.K8sNamespace, ServiceAccount: cmd.K8sServiceAcct},
+	}
+	if cmd.Config != "" {
+		fc, err := runner.LoadConfigFile(cmd.Config)
+		if err != nil {
+			return err
+		}
+		mergeRunnerFileConfig(&rcfg, fc)
+	}
+	log := newLogger(cmd.LogFormat, cmd.LogLevel, cmd.Debug)
+	r, err := runner.New(rcfg, log)
 	if err != nil {
 		return err
 	}
-	warnLegacy(newLogger(cmd.LogFormat, cmd.LogLevel, cmd.Debug), "")
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	warnLegacy(log, "")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		<-sigCh
+		log.Info().Msg("signal received: draining runner (send a second signal to force immediate shutdown)")
+		r.Drain()
+		if rcfg.DrainTimeout > 0 {
+			timer := time.NewTimer(rcfg.DrainTimeout)
+			defer timer.Stop()
+			select {
+			case <-sigCh:
+				log.Warn().Msg("second signal received: aborting running jobs")
+				cancel()
+			case <-timer.C:
+				log.Warn().Msg("drain timeout exceeded: aborting remaining jobs")
+				cancel()
+			case <-ctx.Done():
+			}
+			return
+		}
+		cancel()
+	}()
 	return r.Run(ctx)
+}
+
+func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) {
+	if dst.Server == "" {
+		dst.Server = fc.Server
+	}
+	if dst.Token == "" {
+		dst.Token = fc.Token
+	}
+	if dst.TokenFile == "" {
+		dst.TokenFile = fc.TokenFile
+	}
+	if len(dst.Labels) == 0 && len(fc.Labels) > 0 {
+		dst.Labels = append([]string(nil), fc.Labels...)
+	}
+	if fc.Concurrency > 0 && dst.Concurrency == 1 {
+		dst.Concurrency = fc.Concurrency
+	}
+	if dst.WorkDir == "" {
+		dst.WorkDir = fc.WorkDir
+	}
+	if dst.CacheDir == "" {
+		dst.CacheDir = fc.CacheDir
+	}
+	if fc.CacheMaxMB != nil {
+		if *fc.CacheMaxMB <= 0 {
+			dst.CacheMaxBytes = -1
+		} else {
+			dst.CacheMaxBytes = int64(*fc.CacheMaxMB) << 20
+		}
+	}
+	if fc.Executor != "" && dst.Executor == "docker" {
+		dst.Executor = fc.Executor
+	}
+	if dst.Docker == "" {
+		dst.Docker = fc.Docker
+	}
+	if fc.SELinuxRelabel {
+		dst.SELinuxRelabel = true
+	}
+	if dst.Registry == "" {
+		dst.Registry = fc.Registry
+	}
+	if dst.DockerSocket == "" {
+		dst.DockerSocket = fc.DockerSocket
+	}
+	if dst.Network == "" {
+		dst.Network = fc.Network
+	}
+	if dst.Memory == "" {
+		dst.Memory = fc.Memory
+	}
+	if dst.CPUs == "" {
+		dst.CPUs = fc.CPUs
+	}
+	if fc.PidsLimit != 0 && dst.PidsLimit == 512 {
+		dst.PidsLimit = fc.PidsLimit
+	}
+	if fc.StorageLimitMB > 0 && dst.StorageLimitMB == 0 {
+		dst.StorageLimitMB = fc.StorageLimitMB
+	}
+	if len(dst.CapDrop) == 0 {
+		dst.CapDrop = fc.CapDrop
+	}
+	if len(dst.CapAdd) == 0 {
+		dst.CapAdd = fc.CapAdd
+	}
+	if fc.Pull != "" && dst.Pull == "always" {
+		dst.Pull = fc.Pull
+	}
+	if fc.MaxDownloadMB > 0 && dst.MaxDownloadMB == 10240 {
+		dst.MaxDownloadMB = fc.MaxDownloadMB
+	}
+	if fc.MaxDownloadFiles > 0 && dst.MaxDownloadFiles == 100000 {
+		dst.MaxDownloadFiles = fc.MaxDownloadFiles
+	}
+	if fc.WorkspaceCleanup != "" && dst.WorkspaceCleanup == "always" {
+		dst.WorkspaceCleanup = fc.WorkspaceCleanup
+	}
+	if fc.DrainTimeout != "" {
+		if d, err := time.ParseDuration(fc.DrainTimeout); err == nil && d >= 0 {
+			dst.DrainTimeout = d
+		}
+	}
+	// Merge Kubernetes config (CLI flags override file config).
+	k := fc.Kubernetes
+	if dst.Kubernetes.Namespace != "" {
+		k.Namespace = dst.Kubernetes.Namespace
+	}
+	if dst.Kubernetes.ServiceAccount != "" {
+		k.ServiceAccount = dst.Kubernetes.ServiceAccount
+	}
+	dst.Kubernetes = k
 }
 
 // admin runs CLI commands directly against the data directory with site-admin

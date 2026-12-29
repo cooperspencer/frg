@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
@@ -48,7 +49,75 @@ func (s *Server) runnerAuth(fn runnerFunc) http.HandlerFunc {
 	}
 }
 
+// runnerProtocolState tracks idempotent log sequence numbers and defense-in-depth
+// server-side secret masks for active job attempts.
+type runnerProtocolState struct {
+	mu       sync.Mutex
+	logSeq   map[string]int64
+	jobMasks map[string][]string
+}
+
+const maxTrackedRunnerJobs = 4096
+
+func runnerJobKey(jobID int64, attempt int) string {
+	return strconv.FormatInt(jobID, 10) + ":" + strconv.Itoa(attempt)
+}
+
+func (rs *runnerProtocolState) setMasks(jobID int64, attempt int, secrets map[string]string) {
+	masks := ci.BuildSecretMasks(secrets)
+	if len(masks) == 0 {
+		return
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.jobMasks == nil {
+		rs.jobMasks = map[string][]string{}
+	}
+	if len(rs.jobMasks) >= maxTrackedRunnerJobs {
+		clear(rs.jobMasks)
+	}
+	rs.jobMasks[runnerJobKey(jobID, attempt)] = masks
+}
+
+func (rs *runnerProtocolState) redact(jobID int64, attempt int, b []byte) []byte {
+	rs.mu.Lock()
+	masks := rs.jobMasks[runnerJobKey(jobID, attempt)]
+	rs.mu.Unlock()
+	return ci.RedactBytes(b, masks)
+}
+
+// acceptLogSeq returns true if seq should be applied, or false if seq was
+// already applied for this (jobID, attempt) (duplicate retry).
+func (rs *runnerProtocolState) acceptLogSeq(jobID int64, attempt int, seq int64) bool {
+	if seq <= 0 {
+		return true
+	}
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if rs.logSeq == nil {
+		rs.logSeq = map[string]int64{}
+	}
+	key := runnerJobKey(jobID, attempt)
+	if prev, ok := rs.logSeq[key]; ok && seq <= prev {
+		return false
+	}
+	if len(rs.logSeq) >= maxTrackedRunnerJobs {
+		clear(rs.logSeq)
+	}
+	rs.logSeq[key] = seq
+	return true
+}
+
+func (rs *runnerProtocolState) forget(jobID int64, attempt int) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	key := runnerJobKey(jobID, attempt)
+	delete(rs.logSeq, key)
+	delete(rs.jobMasks, key)
+}
+
 func (s *Server) runnerRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/v1/runner/register", s.registerRunner)
 	mux.HandleFunc("POST /api/v1/runner/claim", s.runnerAuth(s.claim))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/log", s.runnerAuth(s.appendLog))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/heartbeat", s.runnerAuth(s.heartbeat))
@@ -61,23 +130,78 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/report", s.runnerAuth(s.uploadReport))
 }
 
+func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		RegistrationToken string   `json:"registration_token"`
+		Name              string   `json:"name"`
+		Labels            []string `json:"labels"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeErr(w, err)
+		return
+	}
+	regTok := strings.TrimSpace(req.RegistrationToken)
+	if regTok == "" {
+		regTok = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	}
+	if regTok == "" {
+		writeErr(w, fmt.Errorf("%w: registration token required", errUnauthorized))
+		return
+	}
+	rn, tok, err := s.F.RegisterRunner(r.Context(), regTok, req.Name, req.Labels)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, fmt.Errorf("%w: invalid registration token", errUnauthorized))
+			return
+		}
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"name":      rn.Name,
+		"token":     tok,
+		"scope":     rn.Scope,
+		"protected": rn.Protected,
+		"labels":    rn.Labels,
+	})
+}
+
 func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
 	var req struct {
-		Protocol int      `json:"protocol"`
-		Labels   []string `json:"labels"`
-		Version  string   `json:"version"`
-		Wait     bool     `json:"wait"`
-		Features []string `json:"features"` // see ci.RunnerFeatures
+		Protocol    int      `json:"protocol"`
+		Labels      []string `json:"labels"`
+		Version     string   `json:"version"`
+		Wait        bool     `json:"wait"`
+		Features    []string `json:"features"` // see ci.RunnerFeatures
+		OS          string   `json:"os"`
+		Arch        string   `json:"arch"`
+		Executor    string   `json:"executor"`
+		Concurrency int      `json:"concurrency"`
+		MaxMemory   string   `json:"max_memory"`
+		MaxCPUs     string   `json:"max_cpus"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	if req.Protocol != ci.RunnerProtocol {
-		return errors.New("incompatible runner protocol; upgrade server and runner together")
+	w.Header().Set("X-FRG-Protocol-Version", strconv.Itoa(ci.RunnerProtocol))
+	if req.Protocol < ci.MinRunnerProtocol || req.Protocol > ci.RunnerProtocol {
+		return fmt.Errorf("incompatible runner protocol %d (server supports %d..%d); upgrade server and runner together", req.Protocol, ci.MinRunnerProtocol, ci.RunnerProtocol)
 	}
 	// An idle runner polls every 25s: write last_seen at most every
-	// store.RunnerSeenEvery unless its reported version or labels changed.
-	if time.Since(rn.LastSeen) >= store.RunnerSeenEvery || rn.Version != req.Version || (req.Labels != nil && !slices.Equal(rn.Reported, req.Labels)) {
+	// store.RunnerSeenEvery unless its reported metadata/labels changed.
+	if req.OS != "" || req.Arch != "" || req.Executor != "" || len(req.Features) > 0 || req.Concurrency > 0 {
+		s.F.Store.RunnerSeenMeta(r.Context(), rn.ID, store.RunnerMeta{
+			Version:     req.Version,
+			Labels:      req.Labels,
+			Features:    req.Features,
+			OS:          req.OS,
+			Arch:        req.Arch,
+			Executor:    req.Executor,
+			Concurrency: req.Concurrency,
+			MaxMemory:   req.MaxMemory,
+			MaxCPUs:     req.MaxCPUs,
+		})
+	} else if time.Since(rn.LastSeen) >= store.RunnerSeenEvery || rn.Version != req.Version || (req.Labels != nil && !slices.Equal(rn.Reported, req.Labels)) {
 		s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
 	}
 	// A disabled runner waits like an idle one: the store gives it no jobs, and
@@ -126,6 +250,12 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			if s.metrics != nil {
 				s.metrics.claims.job.Add(1)
 			}
+			// Register server-side secret redaction masks (defense-in-depth).
+			masks := map[string]string{"FRG_TOKEN": p.CloneToken}
+			for k, v := range p.Secrets {
+				masks[k] = v
+			}
+			s.runnerState.setMasks(j.ID, j.Attempt, masks)
 			writeJSON(w, 200, p)
 			return nil
 		}
@@ -307,6 +437,18 @@ func (s *Server) appendLog(w http.ResponseWriter, r *http.Request, rn *store.Run
 	if err != nil {
 		return err
 	}
+	var seq int64
+	if raw := r.URL.Query().Get("seq"); raw != "" {
+		if parsed, perr := strconv.ParseInt(raw, 10, 64); perr == nil && parsed > 0 {
+			seq = parsed
+		}
+	}
+	if seq > 0 && !s.runnerState.acceptLogSeq(j.ID, j.Attempt, seq) {
+		// Duplicate chunk from a network retry after the first write succeeded.
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	b = s.runnerState.redact(j.ID, j.Attempt, b)
 	if err := s.F.CI.PublishJobFile(r.Context(), j, func() error { return s.F.Logs.Append(j.ID, b) }); err != nil {
 		return err
 	}
@@ -318,7 +460,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn *store.Run
 	j, err := s.ownJob(r, rn)
 	if errors.Is(err, errJobNotRunning) {
 		// e.g. reaped as stale: tell the runner to stop
-		writeJSON(w, 200, map[string]bool{"cancel": true})
+		writeJSON(w, 200, map[string]any{"cancel": true, "draining": rn.Draining})
 		return nil
 	}
 	if err != nil {
@@ -331,8 +473,9 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn *store.Run
 	}
 	resp := struct {
 		Cancel        bool                     `json:"cancel"`
+		Draining      bool                     `json:"draining,omitempty"`
 		DebugSessions []ci.DebugSessionRequest `json:"debug_sessions,omitempty"`
-	}{Cancel: cancel}
+	}{Cancel: cancel, Draining: rn.Draining}
 	if !cancel {
 		resp.DebugSessions = s.F.PendingDebugSessions(j.ID, j.Attempt)
 	}
@@ -364,6 +507,15 @@ func (s *Server) attachRunnerDebug(w http.ResponseWriter, r *http.Request, rn *s
 
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
 	j, err := s.ownJob(r, rn)
+	if errors.Is(err, errJobNotRunning) && j != nil {
+		// Idempotent finish: if the same attempt already reached a terminal
+		// state (e.g. first 204 response was lost in transit), return 204.
+		if r.URL.Query().Get("attempt") == strconv.Itoa(j.Attempt) && store.IsTerminal(j.Status) {
+			s.runnerState.forget(j.ID, j.Attempt)
+			w.WriteHeader(http.StatusNoContent)
+			return nil
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -383,6 +535,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 	if err := s.F.CI.JobFinishedWithReason(r.Context(), j, req.Status, req.ExitCode, req.FailureReason); err != nil {
 		return err
 	}
+	s.runnerState.forget(j.ID, j.Attempt)
 	w.WriteHeader(204)
 	return nil
 }
