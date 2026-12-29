@@ -184,6 +184,10 @@ func ParseDeb(filePath string) (*DebMeta, error) {
 	return meta, nil
 }
 
+const maxControlArchiveBytes = 16 << 20 // 16 MiB decompressed cap for control.tar.*
+
+var debFieldKeyRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+
 func extractDebControl(memberName string, r io.Reader) ([]byte, error) {
 	var trSrc io.Reader
 	var closer io.Closer
@@ -205,7 +209,10 @@ func extractDebControl(memberName string, r io.Reader) ([]byte, error) {
 		}
 		trSrc = xr
 	case "control.tar.zst":
-		zr, err := zstd.NewReader(r)
+		zr, err := zstd.NewReader(r,
+			zstd.WithDecoderMaxMemory(32<<20),
+			zstd.WithDecoderMaxWindow(8<<20),
+		)
 		if err != nil {
 			return nil, fmt.Errorf("decompress %s: %w", memberName, err)
 		}
@@ -218,13 +225,19 @@ func extractDebControl(memberName string, r io.Reader) ([]byte, error) {
 		defer closer.Close()
 	}
 
-	tr := tar.NewReader(trSrc)
+	// Bound total decompressed bytes across all entries in control.tar.* to
+	// block decompression bombs even when control is preceded by large entries.
+	lim := &io.LimitedReader{R: trSrc, N: maxControlArchiveBytes + 1}
+	tr := tar.NewReader(lim)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			if lim.N == 0 {
+				return nil, fmt.Errorf("%s exceeds decompressed size limit", memberName)
+			}
 			return nil, fmt.Errorf("read %s: %w", memberName, err)
 		}
 		clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
@@ -238,6 +251,9 @@ func extractDebControl(memberName string, r io.Reader) ([]byte, error) {
 			}
 			return b, nil
 		}
+	}
+	if lim.N == 0 {
+		return nil, fmt.Errorf("%s exceeds decompressed size limit", memberName)
 	}
 	return nil, fmt.Errorf("control file not found inside %s", memberName)
 }
@@ -277,8 +293,11 @@ func parseDebControl(data []byte) (*DebMeta, error) {
 		}
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
-		if k == "" {
-			return nil, fmt.Errorf("invalid control line: empty field name")
+		if !debFieldKeyRe.MatchString(k) {
+			return nil, fmt.Errorf("invalid control field name: %q", k)
+		}
+		if strings.ContainsAny(v, "\r\x00") {
+			return nil, fmt.Errorf("invalid control field value for %q", k)
 		}
 		fields = append(fields, DebField{Key: k, Value: v})
 	}
@@ -287,10 +306,21 @@ func parseDebControl(data []byte) (*DebMeta, error) {
 	}
 
 	m := &DebMeta{}
+	seenSingle := map[string]bool{}
 	for _, f := range fields {
 		lk := strings.ToLower(f.Key)
 		if skipControlFields[lk] {
 			continue
+		}
+		switch lk {
+		case "package", "version", "architecture":
+			// Reject duplicate identity fields so an attacker cannot slip a
+			// second Package: field past upload authorization while APT reads
+			// the first one from the signed Packages index.
+			if seenSingle[lk] {
+				return nil, fmt.Errorf("duplicate debian control field %q", f.Key)
+			}
+			seenSingle[lk] = true
 		}
 		m.Fields = append(m.Fields, f)
 		switch lk {

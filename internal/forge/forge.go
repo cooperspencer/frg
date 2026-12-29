@@ -24,6 +24,7 @@ import (
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/secretbox"
 	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/storage"
@@ -48,8 +49,11 @@ type Forge struct {
 
 	secret       []byte                 // HMAC key for job-scoped clone tokens
 	box          *secretbox.Box         // encrypts CI secrets at rest
-	mfaTries     tries                  // wrong codes per user
-	usedTickets  usedTickets            // sign-in steps that are done
+	ticketBox    *secretbox.Box         // isolated AES-GCM subkey for ephemeral auth tickets
+	auditLog     zerolog.Logger         // always-on structured security audit logger
+	rateLimit    rateLimiter            // bounded-memory auth & endpoint rate limiter
+	mfaTries     tries                  // in-memory fallback for MFA tries
+	usedTickets  usedTickets            // in-memory fallback for consumed tickets
 	oidc         oidcManager            // lazy OIDC discovery & JWKS cache
 	pkgMu        sync.RWMutex           // package GC/expiry (exclusive) vs. content being added (shared)
 	pkgCommitMu  sync.Mutex             // serializes package quota checks and blob/row commits; acquired after pkgMu.RLock
@@ -65,6 +69,7 @@ type Forge struct {
 	email        *emailNotifier         // nil unless cfg.SMTP.Enabled
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
+	mergeMu      [64]sync.Mutex         // serializes MergePR per repo against concurrent merge races
 	expireMu     sync.Mutex             // uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
 	searchSem    chan struct{} // global concurrency cap for git grep
@@ -82,6 +87,7 @@ type Forge struct {
 	// Optional overrides for tests (0 uses configured defaults).
 	DebugMaxDuration       time.Duration
 	DebugRendezvousTimeout time.Duration
+	DisableRateLimit       bool
 }
 
 func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
@@ -119,7 +125,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, err
 	}
 	logs.MaxBytes = int64(cfg.CI.MaxLogMB) << 20
-	secret, err := loadSecret(cfg.Path("secret.key"))
+	secret, err := loadSecret(cfg.Path("secret.key"), log)
 	if err != nil {
 		return nil, err
 	}
@@ -127,11 +133,15 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	if err != nil {
 		return nil, err
 	}
+	ticketBox, err := secretbox.New(append([]byte("frg-tickets-v1:"), secret...))
+	if err != nil {
+		return nil, err
+	}
 	objs, err := newObjectStore(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("object storage: %w", err)
 	}
-	f := &Forge{Cfg: cfg, Store: st, Objects: objs, Logs: logs, Broker: ci.NewBroker(), Log: log, secret: secret, box: box}
+	f := &Forge{Cfg: cfg, Store: st, Objects: objs, Logs: logs, Broker: ci.NewBroker(), Log: log, auditLog: logging.AuditLogger(log), secret: secret, box: box, ticketBox: ticketBox}
 	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, ExecuteTrigger: f.executeTrigger, ArtifactDir: f.ArtifactDir, Log: log,
 		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook, JobEnded: f.CloseJobDebugSessions}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
@@ -182,20 +192,56 @@ func (f *Forge) Close() error {
 	return f.Store.Close()
 }
 
-// loadSecret reads the server's key, creating it on the first start only: a
-// new key in place of an unreadable one would make all CI secrets, mirror
-// credentials and signing keys encrypted with it unusable.
-func loadSecret(path string) ([]byte, error) {
+// loadSecret reads the server's key, creating it atomically on the first start
+// only: a new key in place of an unreadable one would make all CI secrets,
+// mirror credentials and signing keys encrypted with it unusable.
+func loadSecret(path string, log zerolog.Logger) ([]byte, error) {
 	b, err := os.ReadFile(path)
-	if err == nil && len(b) < 32 {
-		return nil, fmt.Errorf("%s is damaged: it has %d bytes instead of at least 32. Restore it from a backup; deleting it creates a new key, but values encrypted with the old one are lost", path, len(b))
+	if err == nil {
+		if len(b) < 32 {
+			return nil, fmt.Errorf("%s is damaged: it has %d bytes instead of at least 32. Restore it from a backup; deleting it creates a new key, but values encrypted with the old one are lost", path, len(b))
+		}
+		if fi, serr := os.Stat(path); serr == nil && fi.Mode().Perm()&0o077 != 0 {
+			log.Warn().Str("path", path).Str("mode", fi.Mode().Perm().String()).Msg("secret.key is accessible to other local users; run chmod 600 on it")
+		}
+		return b, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return b, err
+		return nil, err
 	}
 	b = make([]byte, 32)
-	rand.Read(b)
-	return b, os.WriteFile(path, b, 0o600)
+	if _, err := rand.Read(b); err != nil {
+		return nil, fmt.Errorf("generating secret key: %w", err)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".secret.key-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpName := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if _, err := tmp.Write(b); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return nil, err
+	}
+	return b, nil
 }
 
 // bootstrap creates the initial admin from configured keys on an empty install.
@@ -341,11 +387,15 @@ func (f *Forge) Register(ctx context.Context, name string, pk gossh.PublicKey) (
 		return nil, err
 	}
 	key := store.SSHKey{Title: comment, Fingerprint: Fingerprint(parsed), PublicKey: line}
-	return f.Store.RegisterUser(ctx, name, []store.SSHKey{key}, f.Cfg.AllowRegistration, f.Cfg.AllowFirstAdmin)
+	u, err := f.Store.RegisterUser(ctx, name, []store.SSHKey{key}, f.Cfg.AllowRegistration, f.Cfg.AllowFirstAdmin)
+	if err == nil {
+		f.AuditEvent(ctx, u, "user.register", u.Name, "ok", "", "ssh self-registration")
+	}
+	return u, err
 }
 
 func requireAdmin(u *store.User) error {
-	if u == nil || !u.SiteAdmin() {
+	if u == nil || !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
 		return ErrForbidden
 	}
 	return nil
@@ -1047,6 +1097,9 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return ErrForbidden
 	}
+	if i == nil || i.RepoID != r.ID {
+		return store.ErrNotFound
+	}
 	if c.Review == "approve" || c.Review == "changes" {
 		if !i.IsPR {
 			return fmt.Errorf("reviews apply to pull requests only")
@@ -1086,12 +1139,17 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	return nil
 }
 
-// SetIssueState closes/reopens. Authors may close their own issues; others need write.
+// SetIssueState closes/reopens. Authors may close their own issues (while they
+// still have at least read access to the repository); others need write.
 func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, state string) error {
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
 	}
-	if actor.ID != i.AuthorID && f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if i == nil || i.RepoID != r.ID {
+		return store.ErrNotFound
+	}
+	acc := f.AccessLevel(ctx, actor, r)
+	if acc < store.AccessRead || (actor.ID != i.AuthorID && acc < store.AccessWrite) {
 		return ErrForbidden
 	}
 	if i.State == "merged" {
@@ -1111,15 +1169,31 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 		f.refreshPRMergeResult(ctx, r, i, actor.ID)
 	}
 	if i.IsPR && state == "closed" {
-		f.stopReviewEnvironmentsForPR(ctx, actor, r, i.Number, "pull request closed")
+		f.stopReviewEnvironmentsForPR(ctx, r, i.Number, "pull request closed")
 	}
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }
 
 func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) error {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || (actor.ID != i.AuthorID && f.AccessLevel(ctx, actor, r) < store.AccessWrite) {
+	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
+	}
+	if i == nil || i.RepoID != r.ID {
+		return store.ErrNotFound
+	}
+	acc := f.AccessLevel(ctx, actor, r)
+	if acc < store.AccessRead || (actor.ID != i.AuthorID && acc < store.AccessWrite) {
+		return ErrForbidden
+	}
+	// Issue/PR authors without write access may edit title/body only, never labels or state.
+	if acc < store.AccessWrite {
+		cur, err := f.Store.IssueByID(ctx, i.ID)
+		if err != nil || cur.RepoID != r.ID {
+			return store.ErrNotFound
+		}
+		i.State = cur.State
+		i.Labels = cur.Labels
 	}
 	return f.Store.UpdateIssue(ctx, i)
 }
@@ -1326,22 +1400,55 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return "", ErrForbidden
 	}
-	if !i.IsPR || i.State != "open" {
-		return "", fmt.Errorf("pull request is not open")
+	if i == nil || i.RepoID != r.ID {
+		return "", store.ErrNotFound
 	}
 	if r.Mirror {
 		return "", f.ReadOnlyError(ctx, r)
 	}
+	if method == "" {
+		method = "merge"
+	}
+
+	// Serialize merges per repository so concurrent MergePR calls cannot both
+	// pass state/protection checks and land duplicate merge/squash commits.
+	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
+	mu.Lock()
+	defer mu.Unlock()
+
+	freshIssue, ferr := f.Store.IssueByID(ctx, i.ID)
+	if errors.Is(ferr, store.ErrNotFound) {
+		return "", store.ErrNotFound
+	}
+	if ferr == nil {
+		if freshIssue.RepoID != r.ID {
+			return "", store.ErrNotFound
+		}
+		i = freshIssue
+	}
+	if !i.IsPR || i.State != "open" {
+		return "", fmt.Errorf("pull request is not open")
+	}
+	rule, protected, rerr := f.BranchRule(ctx, r, i.PR.BaseBranch)
+	if rerr != nil {
+		return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, rerr)
+	}
+
 	st, err := f.PRStatus(ctx, r, i)
 	if err != nil {
-		if _, protected, rerr := f.BranchRule(ctx, r, i.PR.BaseBranch); protected || rerr != nil {
+		if protected {
 			return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, err)
 		}
 	} else if b := f.MergeBlockers(ctx, actor, r, i, st); len(b) > 0 {
 		return "", fmt.Errorf("%s is protected: %s", i.PR.BaseBranch, strings.Join(b, "; "))
 	}
-	if method == "" {
-		method = "merge"
+	// Server-created merge/squash commits are unsigned; refuse them on branches
+	// requiring signed commits (fast-forward preserves existing signed commits).
+	if protected && rule.RequireSigned && method != "ff" {
+		adminBypass := rule.AdminBypass && f.Store.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+		if !adminBypass {
+			return "", fmt.Errorf("%s requires signed commits; only fast-forward merges are allowed on the server (or merge and sign locally)", i.PR.BaseBranch)
+		}
 	}
 	g := f.Git(r)
 	headSHA := st.HeadSHA // merge exactly what was checked above
@@ -1359,8 +1466,8 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 		}
 		return "", err
 	}
-	if st != nil && st.MergeResult && st.BaseSHA != "" && oldBase != st.BaseSHA {
-		return "", fmt.Errorf("%s moved while checking merge requirements; wait for merge-result checks on the new base", i.PR.BaseBranch)
+	if st != nil && st.BaseSHA != "" && oldBase != st.BaseSHA {
+		return "", fmt.Errorf("%s moved while checking merge requirements; retry the merge", i.PR.BaseBranch)
 	}
 	ref := "refs/heads/" + i.PR.BaseBranch
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldBase, New: sha, MergedPR: i.ID},
@@ -1369,7 +1476,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 		return "", err
 	}
 	apply()
-	f.stopReviewEnvironmentsForPR(ctx, actor, r, i.Number, "pull request merged")
+	f.stopReviewEnvironmentsForPR(ctx, r, i.Number, "pull request merged")
 	if now, err := f.Store.IssueByID(context.WithoutCancel(ctx), i.ID); err != nil || now.State != "merged" {
 		return "", fmt.Errorf("%s has the merge commit %s, but the pull request couldn't be marked as merged; that is tried again when the server starts", i.PR.BaseBranch, sha)
 	}
@@ -1422,6 +1529,27 @@ func (f *Forge) TriggerManual(ctx context.Context, actor *store.User, r *store.R
 	return f.TriggerManualWithOptions(ctx, actor, r, ref, pipeline, nil, nil)
 }
 
+// isRestrictedManualEnv reports whether k is a reserved FRG/runtime/loader
+// environment variable that callers must not inject into manual pipeline runs.
+func isRestrictedManualEnv(k string) bool {
+	uk := strings.ToUpper(k)
+	for _, p := range []string{"FRG_", "FORGE_", "LD_", "DYLD_", "GIT_CONFIG_", "GIT_SSH"} {
+		if strings.HasPrefix(uk, p) {
+			return true
+		}
+	}
+	switch uk {
+	case "CI", "FRG", "FORGE", "PATH", "HOME", "SHELL", "IFS",
+		"BASH_ENV", "ENV", "CDPATH", "GLOBIGNORE", "PS4",
+		"GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "SSH_ASKPASS",
+		"NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "PERL5OPT", "RUBYOPT", "GOFLAGS", "MAKEFLAGS",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+		"SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_HOME", "NETRC":
+		return true
+	}
+	return false
+}
+
 // TriggerManualWithOptions starts one or more pipelines manually with optional
 // typed inputs and pipeline variable overrides.
 func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string, inputs, env map[string]string) ([]*store.Run, error) {
@@ -1431,6 +1559,9 @@ func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User,
 	for k, v := range env {
 		if err := ci.ValidEnvName(k); err != nil {
 			return nil, fmt.Errorf("invalid variable %q: %w", k, err)
+		}
+		if isRestrictedManualEnv(k) {
+			return nil, fmt.Errorf("variable %q is reserved and cannot be overridden on manual runs", k)
 		}
 		if strings.IndexByte(v, 0) >= 0 || len(v) > ci.MaxTriggerInputBytes {
 			return nil, fmt.Errorf("invalid variable value for %q", k)
@@ -1450,9 +1581,15 @@ func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User,
 		}
 		full = ref
 	}
+	protected := f.onProtected(ctx, r, full, sha)
+	// Do not allow non-admin writers to inject arbitrary environment variables
+	// into protected runs that can access protected secrets or protected runners.
+	if protected && len(env) > 0 && f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+		return nil, fmt.Errorf("%w: overriding environment variables on protected runs requires repository admin access", ErrForbidden)
+	}
 	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{
 		Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline,
-		Protected: f.onProtected(ctx, r, full, sha), Inputs: inputs, Env: env,
+		Protected: protected, Inputs: inputs, Env: env,
 	})
 	if err == nil && len(runs) == 0 {
 		return nil, fmt.Errorf("no pipeline accepts manual triggers (add `on: {manual: true}` or name one explicitly)")
@@ -1477,6 +1614,9 @@ func (f *Forge) ApproveRun(ctx context.Context, actor *store.User, r *store.Repo
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
+	if run == nil || run.RepoID != r.ID {
+		return store.ErrNotFound
+	}
 	if run.IsMergeResult() {
 		if cur, err := f.Git(r).ResolveRef(ctx, run.Ref); err != nil || cur != run.SHA {
 			return fmt.Errorf("run #%d is outdated (the pull request or base branch has moved)", run.Number)
@@ -1500,14 +1640,13 @@ func shortSHA(s string) string {
 }
 
 func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) error {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	who := ""
-	if actor != nil {
-		who = actor.Name
+	if run == nil || run.RepoID != r.ID {
+		return store.ErrNotFound
 	}
-	return f.CI.CancelWithReason(ctx, run.ID, "manual", who)
+	return f.CI.CancelWithReason(ctx, run.ID, "manual", actor.Name)
 }
 
 // CancelJob cancels a single active job within run.

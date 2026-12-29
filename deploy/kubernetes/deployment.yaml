@@ -47,7 +47,9 @@ spec:
         app: frg-runner
     spec:
       serviceAccountName: frg-runner
-      terminationGracePeriodSeconds: 600
+      # Must exceed drain_timeout (10m) so running jobs can finish and clean up
+      # pods/secrets before kubelet sends SIGKILL.
+      terminationGracePeriodSeconds: 660
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -57,10 +59,14 @@ spec:
           type: RuntimeDefault
       containers:
         - name: runner
+          # Pin to a release tag or image digest in production (avoid :latest).
           image: ghcr.io/cooperspencer/frg-runner:latest
+          # ENTRYPOINT is already ["frg", "runner"]; pass only runner flags here.
           args:
-            - runner
             - --config=/etc/frg-runner-config/runner.yaml
+          env:
+            - name: HOME
+              value: /tmp
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -53,7 +53,7 @@ func (l *LocalStore) Put(ctx context.Context, key string, r io.Reader, size int6
 		return 0, err
 	}
 	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return 0, err
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-obj-*")
@@ -69,8 +69,9 @@ func (l *LocalStore) Put(ctx context.Context, key string, r io.Reader, size int6
 	}()
 
 	n, copyErr := copyContext(ctx, tmp, r)
+	syncErr := tmp.Sync()
 	closeErr := tmp.Close()
-	if err := errors.Join(copyErr, closeErr); err != nil {
+	if err := errors.Join(copyErr, syncErr, closeErr); err != nil {
 		return n, err
 	}
 	if size >= 0 && n != size {
@@ -87,22 +88,26 @@ func (l *LocalStore) Open(ctx context.Context, key string) (io.ReadCloser, int64
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	p, err := l.Path(key)
+	clean, err := CleanKey(key)
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(p)
+	// Use os.OpenRoot so symlinks anywhere under l.root can never escape l.root.
+	root, err := os.OpenRoot(l.root)
 	if err != nil {
 		return nil, 0, err
 	}
-	fi, err := f.Stat()
+	defer root.Close()
+	fi, err := root.Lstat(clean)
 	if err != nil {
-		f.Close()
 		return nil, 0, err
 	}
 	if !fi.Mode().IsRegular() {
-		f.Close()
 		return nil, 0, ErrNotFound
+	}
+	f, err := root.Open(clean)
+	if err != nil {
+		return nil, 0, err
 	}
 	return f, fi.Size(), nil
 }
@@ -115,11 +120,12 @@ func (l *LocalStore) Stat(ctx context.Context, key string) (ObjectInfo, error) {
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	p, err := l.Path(clean)
+	root, err := os.OpenRoot(l.root)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
-	fi, err := os.Stat(p)
+	defer root.Close()
+	fi, err := root.Lstat(clean)
 	if err != nil {
 		return ObjectInfo{}, err
 	}
@@ -154,14 +160,17 @@ func (l *LocalStore) DeletePrefix(ctx context.Context, prefix string) error {
 	if clean == "" {
 		return errors.New("refusing to delete empty storage prefix")
 	}
-	// If prefix maps cleanly to a directory, RemoveAll handles it directly.
+	// If prefix maps cleanly to a real (non-symlink) directory inside l.root,
+	// RemoveAll handles it directly without following symlinks.
 	trimmed := strings.TrimSuffix(clean, "/")
-	dirPath, err := l.Path(trimmed)
-	if err != nil {
-		return err
-	}
-	if fi, statErr := os.Stat(dirPath); statErr == nil && fi.IsDir() {
-		return os.RemoveAll(dirPath)
+	if root, rerr := os.OpenRoot(l.root); rerr == nil {
+		fi, statErr := root.Lstat(trimmed)
+		root.Close()
+		if statErr == nil && fi.IsDir() {
+			if dirPath, perr := l.Path(trimmed); perr == nil {
+				return os.RemoveAll(dirPath)
+			}
+		}
 	}
 	objs, err := l.List(ctx, clean)
 	if err != nil {

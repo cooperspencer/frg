@@ -4,10 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/pprof"
-	"strings"
 
 	"github.com/cooperspencer/frg/internal/forge"
-	"github.com/cooperspencer/frg/internal/store"
 )
 
 // pprofRoutes mounts Go pprof endpoints behind service-layer authorization.
@@ -24,18 +22,13 @@ func (s *Server) pprofRoutes(mux *http.ServeMux) {
 
 func (s *Server) authPprof(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		var u *store.User
-		if !s.F.IsMetricsToken(tok) {
-			pr, err := s.authenticate(r)
-			if err != nil || pr.user == nil {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="frg pprof"`)
-				writeErr(w, errUnauthorized)
-				return
-			}
-			u = pr.user
+		pr, err := s.authenticate(r)
+		if err != nil || pr.user == nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="frg pprof"`)
+			writeErr(w, errUnauthorized)
+			return
 		}
-		if err := s.F.AuthorizePprof(tok, u); errors.Is(err, forge.ErrPprofOff) {
+		if err := s.F.AuthorizePprof("", pr.user); errors.Is(err, forge.ErrPprofOff) {
 			http.NotFound(w, r)
 			return
 		} else if err != nil {

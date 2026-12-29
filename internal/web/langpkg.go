@@ -68,6 +68,10 @@ func (s *Server) langOwner(w http.ResponseWriter, r *http.Request) (forge.PkgAct
 		writeErr(w, store.ErrNotFound)
 		return forge.PkgActor{}, nil, false
 	}
+	if !isRead && !s.F.CanStagePackageUpload(r.Context(), a, owner) {
+		writeErr(w, forge.ErrForbidden)
+		return forge.PkgActor{}, nil, false
+	}
 	return a, owner, true
 }
 
@@ -268,6 +272,7 @@ func (s *Server) pypiDispatch(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		projects, hasHidden, err := s.F.PyPISimpleRoot(r.Context(), a, owner)
 		if err != nil {
 			writeLangErr(w, a, false, err)

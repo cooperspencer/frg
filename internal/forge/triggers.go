@@ -94,6 +94,9 @@ func (f *Forge) executeProjectTrigger(ctx context.Context, parent *store.Run, jo
 	if parent.IsFork || spec.Fork {
 		return nil, fmt.Errorf("cross-project pipeline triggers are not allowed from fork pull requests")
 	}
+	if parent.PRNumber != 0 {
+		return nil, fmt.Errorf("cross-project pipeline triggers are not allowed from pull requests")
+	}
 	if parent.ActorID == 0 {
 		return nil, fmt.Errorf("cross-project pipeline trigger to %s requires an authenticated actor with write access", tr.Project)
 	}

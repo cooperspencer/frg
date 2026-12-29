@@ -1,6 +1,7 @@
 {{define "content"}}
 {{template "accnav" "sessions"}}
 <p class="meta">Browsers signed in to your account. A session ends when the SSH key, passkey or linked identity it was opened with is removed, after two weeks without use, and after 60 days at the latest.</p>
+{{if gt (len .List) 1}}<form method="post" action="/-/sessions/revoke-others" class="acts"><button class="btn">Sign out all other sessions</button></form>{{end}}
 <ul class="list">{{range .List}}<li class="row">
   <span class="grow"><span class="ti">{{or .UserAgent "Unknown browser"}}</span>
   <span class="meta">{{with .With}}with {{.}} · {{end}}signed in {{template "time" .CreatedAt}} · last used {{template "time" .LastSeen}}</span></span>

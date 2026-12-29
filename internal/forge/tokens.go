@@ -41,7 +41,11 @@ func (f *Forge) CreateToken(ctx context.Context, actor *store.User, spec TokenSp
 	if !spec.Expires.IsZero() && !spec.Expires.After(time.Now()) {
 		return "", errors.New("the expiry date is in the past")
 	}
-	return f.Store.CreateToken(ctx, actor.ID, store.NewToken{Name: spec.Name, Grant: spec.Grant, Expires: spec.Expires})
+	tok, err := f.Store.CreateToken(ctx, actor.ID, store.NewToken{Name: spec.Name, Grant: spec.Grant, Expires: spec.Expires})
+	if err == nil {
+		f.AuditEvent(ctx, actor, "token.create", actor.Name, "ok", "", fmt.Sprintf("name=%s scopes=%s", spec.Name, spec.Grant.String()))
+	}
+	return tok, err
 }
 
 // ParseExpiry parses a token lifetime: "never" (or ""), a duration like

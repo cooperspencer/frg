@@ -1212,4 +1212,37 @@ CREATE INDEX deployment_audit_repo_id ON deployment_audit(repo_id, id DESC);
 ALTER TABLE deployments ADD COLUMN action TEXT NOT NULL DEFAULT 'deploy';
 ALTER TABLE deployments ADD COLUMN stop_reason TEXT NOT NULL DEFAULT '';
 `,
+	// 49: Security hardening — account suspension, persistent security audit log,
+	// persistent anti-replay tickets, and persistent MFA lockout tracking.
+	`
+ALTER TABLE users ADD COLUMN suspended INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN suspended_at INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE audit_logs (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	actor_id   INTEGER,
+	actor      TEXT NOT NULL DEFAULT '',
+	action     TEXT NOT NULL,
+	target     TEXT NOT NULL DEFAULT '',
+	outcome    TEXT NOT NULL DEFAULT 'ok',
+	remote_ip  TEXT NOT NULL DEFAULT '',
+	detail     TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX audit_logs_created_at ON audit_logs(created_at DESC, id DESC);
+CREATE INDEX audit_logs_actor ON audit_logs(actor, id DESC);
+CREATE INDEX audit_logs_action ON audit_logs(action, id DESC);
+
+CREATE TABLE used_tickets (
+	ticket_id  TEXT PRIMARY KEY,
+	expires_at INTEGER NOT NULL
+);
+CREATE INDEX used_tickets_expires ON used_tickets(expires_at);
+
+CREATE TABLE mfa_attempts (
+	user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	attempts   INTEGER NOT NULL DEFAULT 0,
+	window_end INTEGER NOT NULL DEFAULT 0
+);
+`,
 }

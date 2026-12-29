@@ -1,5 +1,6 @@
 # /etc/systemd/system/frg-runner.service
-# Put FRG_RUNNER_SERVER and FRG_RUNNER_TOKEN in /etc/frg/runner.env (mode 0600).
+# Store the runner token in /etc/frg/runner.token (mode 0600, owned by frg-runner)
+# and FRG_RUNNER_SERVER in /etc/frg/runner.env (mode 0600).
 [Unit]
 Description=frg CI runner
 After=docker.service network-online.target
@@ -7,11 +8,20 @@ Requires=docker.service
 
 [Service]
 User=frg-runner
+Group=frg-runner
 SupplementaryGroups=docker
+UMask=0077
 EnvironmentFile=/etc/frg/runner.env
-ExecStart=/usr/local/bin/frg runner --concurrency 2 --workdir /var/lib/frg-runner
+ExecStart=/usr/local/bin/frg runner --token-file /etc/frg/runner.token --concurrency 2 --workdir /var/lib/frg-runner --cap-drop ALL
 Restart=always
 RestartSec=5
+# Must exceed runner drain_timeout (default 10m) so in-flight jobs finish cleanly.
+TimeoutStopSec=660s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/frg-runner
 
 [Install]
 WantedBy=multi-user.target

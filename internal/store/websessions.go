@@ -70,7 +70,14 @@ func (s *Store) WebLoginUser(ctx context.Context, code string) (*User, error) {
 	if err != nil {
 		return nil, notFound(err)
 	}
-	return s.UserByID(ctx, id)
+	u, err := s.UserByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if u.Suspended {
+		return nil, ErrAccountSuspended
+	}
+	return u, nil
 }
 
 // RedeemWebLogin uses up a code and returns whose it was and the SSH key it
@@ -86,7 +93,13 @@ func (s *Store) RedeemWebLogin(ctx context.Context, code string) (u *User, keyID
 		return nil, 0, notFound(err)
 	}
 	u, err = s.UserByID(ctx, uid)
-	return u, keyID, err
+	if err != nil {
+		return nil, 0, err
+	}
+	if u.Suspended {
+		return nil, 0, ErrAccountSuspended
+	}
+	return u, keyID, nil
 }
 
 // WebSignIn is what a session is opened with. It ends with the SSH key,
@@ -108,7 +121,7 @@ func (s *Store) OpenWebSession(ctx context.Context, in WebSignIn) (string, error
 	}
 	token, hash := RandomToken("fgw_")
 	res, err := s.db.ExecContext(ctx, `INSERT INTO web_sessions(token_hash,user_id,ssh_key_id,passkey_id,external_id,method,user_agent,created_at,last_seen,verified_at)
-		SELECT ?, u.id, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ? FROM users u WHERE u.id=?
+		SELECT ?, u.id, NULLIF(?,0), NULLIF(?,0), NULLIF(?,0), ?, ?, ?, ?, ? FROM users u WHERE u.id=? AND u.suspended=0
 		AND (?=0 OR EXISTS (SELECT 1 FROM ssh_keys k WHERE k.id=? AND k.user_id=u.id AND `+webKeyOK+`))
 		AND (?=0 OR EXISTS (SELECT 1 FROM passkeys p WHERE p.id=? AND p.user_id=u.id))
 		AND (?=0 OR EXISTS (SELECT 1 FROM external_identities e WHERE e.id=? AND e.user_id=u.id))`,
@@ -157,6 +170,9 @@ func (s *Store) UserByWebSession(ctx context.Context, token string) (*User, int6
 	u, err := s.UserByID(ctx, uid)
 	if err != nil {
 		return nil, 0, err
+	}
+	if u.Suspended {
+		return nil, 0, ErrNotFound
 	}
 	if t.Unix()-seen > 600 { // not on every request
 		s.db.ExecContext(ctx, `UPDATE web_sessions SET last_seen=? WHERE id=?`, t.Unix(), id)

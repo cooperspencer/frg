@@ -469,7 +469,7 @@ func (s *shellExecutor) Stop()                                          {}
 func (s *shellExecutor) Exec(ctx context.Context, script string, out io.Writer) (int, error) {
 	c := exec.CommandContext(ctx, "sh", "-e", "-c", script)
 	c.Dir = s.dir
-	c.Env = append(hostEnv(), envList(s.env, true)...)
+	c.Env = append(shellHostEnv(), envList(s.env, true)...)
 	c.Env = append(c.Env, "FRG_WORKSPACE="+s.dir, "FORGE_WORKSPACE="+s.dir)
 	c.Stdout, c.Stderr = out, out
 	killTree(c) // cancellation also kills children (sleep, make, …)
@@ -486,7 +486,7 @@ func (s *shellExecutor) DebugExec(ctx context.Context, req ci.DebugSessionReques
 	}
 	c := exec.CommandContext(ctx, "sh", args...)
 	c.Dir = s.dir
-	c.Env = append(hostEnv(), envList(s.env, true)...)
+	c.Env = append(shellHostEnv(), envList(s.env, true)...)
 	c.Env = append(c.Env, "FRG_WORKSPACE="+s.dir, "FORGE_WORKSPACE="+s.dir)
 	if req.Term != "" {
 		c.Env = append(c.Env, "TERM="+req.Term)
@@ -495,6 +495,28 @@ func (s *shellExecutor) DebugExec(ctx context.Context, req ci.DebugSessionReques
 		return startPTY(c, req.Cols, req.Rows)
 	}
 	return startPipes(c)
+}
+
+// shellHostEnv returns a minimal allowlisted host environment for shell jobs
+// and host git helpers so runner host credentials (AWS_*, KUBECONFIG,
+// SSH_AUTH_SOCK, DOCKER_HOST, FRG_RUNNER_*, etc.) never leak into untrusted jobs.
+func shellHostEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		k, _, ok := strings.Cut(kv, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP", "LANG", "TZ", "TERM", "SHELL":
+			out = append(out, kv)
+		default:
+			if strings.HasPrefix(k, "LC_") {
+				out = append(out, kv)
+			}
+		}
+	}
+	return out
 }
 
 // hostEnv is the runner's environment minus its own credentials and

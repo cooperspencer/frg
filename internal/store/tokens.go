@@ -308,6 +308,9 @@ func (s *Store) UserByToken(ctx context.Context, token string) (*User, error) {
 	if err != nil {
 		return nil, err
 	}
+	if u.Suspended {
+		return nil, ErrAccountSuspended
+	}
 	u.Grant = loadGrant(scopes, repos)
 	if t := now(); t-used >= 60 { // not on every request, which would have to wait for others that write
 		s.db.ExecContext(ctx, `UPDATE access_tokens SET last_used=? WHERE token_hash=?`, t, h)

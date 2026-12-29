@@ -339,22 +339,83 @@ func collectArtifactFiles(ctx context.Context, root *os.Root, ws string, sp ci.A
 	}
 
 	if sp.Untracked {
-		cmd := exec.CommandContext(ctx, "git", "ls-files", "--others", "--exclude-standard", "-z")
-		cmd.Dir = ws
-		if raw, err := cmd.Output(); err == nil {
-			for _, part := range bytes.Split(raw, []byte{0}) {
-				if len(part) == 0 {
-					continue
-				}
+		if untracked, uerr := listUntrackedFilesSafe(ctx, ws, root); uerr == nil {
+			for _, rel := range untracked {
 				if len(out) >= maxBundleFiles {
 					return nil, fmt.Errorf("artifact exceeds %d files", maxBundleFiles)
 				}
-				addFile(string(part))
+				addFile(rel)
 			}
 		}
 	}
 
 	sort.Strings(out)
+	return out, nil
+}
+
+// listUntrackedFilesSafe runs `git ls-files --others --exclude-standard -z`
+// against a host-created minimal GIT_DIR containing an empty, trusted config
+// file and only a copy of .git/index. This guarantees that a container step
+// modifying /workspace/.git/config (e.g. core.fsmonitor, include.path) or
+// /workspace/.git/hooks can never execute commands on the runner host.
+func listUntrackedFilesSafe(ctx context.Context, ws string, wsRoot *os.Root) ([]string, error) {
+	safeGit, err := os.MkdirTemp("", "frg-untracked-git-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(safeGit)
+
+	for _, sub := range []string{"objects", "refs"} {
+		if err := os.MkdirAll(filepath.Join(safeGit, sub), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	const minimalConfig = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tfsmonitor = false\n\thooksPath = " + os.DevNull + "\n"
+	if err := os.WriteFile(filepath.Join(safeGit, "config"), []byte(minimalConfig), 0o600); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(safeGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+		return nil, err
+	}
+	// Copy .git/index if present as a regular file inside wsRoot (bounded to 64 MiB).
+	if idxFi, err := wsRoot.Lstat(".git/index"); err == nil && idxFi.Mode().IsRegular() && idxFi.Size() <= 64<<20 {
+		if src, err := wsRoot.Open(".git/index"); err == nil {
+			dst, derr := os.OpenFile(filepath.Join(safeGit, "index"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+			if derr == nil {
+				_, _ = io.Copy(dst, io.LimitReader(src, 64<<20))
+				_ = dst.Close()
+			}
+			_ = src.Close()
+		}
+	}
+
+	cmd := exec.CommandContext(ctx, "git",
+		"--git-dir="+safeGit,
+		"--work-tree="+ws,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath="+os.DevNull,
+		"-c", "core.pager=cat",
+		"-c", "diff.external=false",
+		"-c", "safe.directory=*",
+		"ls-files", "--others", "--exclude-standard", "-z",
+	)
+	cmd.Dir = ws
+	cmd.Env = append(shellHostEnv(),
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_TERMINAL_PROMPT=0",
+	)
+	raw, err := cmd.Output()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, part := range bytes.Split(raw, []byte{0}) {
+		if len(part) == 0 {
+			continue
+		}
+		out = append(out, string(part))
+	}
 	return out, nil
 }
 

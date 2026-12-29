@@ -76,6 +76,72 @@ func (s *Server) manageSite(w http.ResponseWriter, r *http.Request, u *store.Use
 	return noContent(w, s.F.DeleteUser(ctx, u, target))
 }
 
+func (s *Server) suspendUserAPI(suspended bool) apiFunc {
+	return func(w http.ResponseWriter, r *http.Request, u *store.User) error {
+		if !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
+			return forge.ErrForbidden
+		}
+		target, err := s.F.Store.UserByName(r.Context(), r.PathValue("name"))
+		if err != nil {
+			return err
+		}
+		return noContent(w, s.F.SuspendUser(r.Context(), u, target, suspended))
+	}
+}
+
+func (s *Server) revokeUserSessionsAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
+		return forge.ErrForbidden
+	}
+	target, err := s.F.Store.UserByName(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.RevokeUserSessions(r.Context(), u, target))
+}
+
+func (s *Server) revokeUserTokensAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
+		return forge.ErrForbidden
+	}
+	target, err := s.F.Store.UserByName(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.RevokeUserTokens(r.Context(), u, target))
+}
+
+func (s *Server) listAuditLogsAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
+		return forge.ErrForbidden
+	}
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
+			limit = n
+		}
+	}
+	entries, err := s.F.ListAuditLogs(r.Context(), u, limit)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, map[string]any{
+			"id":         e.ID,
+			"actor":      e.Actor,
+			"action":     e.Action,
+			"target":     e.Target,
+			"outcome":    e.Outcome,
+			"remote_ip":  e.RemoteIP,
+			"detail":     e.Detail,
+			"created_at": e.CreatedAt,
+		})
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
 func (s *Server) members(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	ctx := r.Context()
 	org, err := s.F.Store.UserByName(ctx, r.PathValue("org"))

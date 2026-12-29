@@ -10,6 +10,7 @@ package logging
 import (
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -77,4 +78,26 @@ func New(o Options) zerolog.Logger {
 func isTerminal(w io.Writer) bool {
 	f, ok := w.(*os.File)
 	return ok && (isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
+}
+
+// AuditLogger returns a logger that emits structured security audit events
+// tagged with "audit": true and pinned to at least InfoLevel so setting a
+// higher application log level (warn/error) never silences audit records.
+func AuditLogger(base zerolog.Logger) zerolog.Logger {
+	return base.Level(zerolog.InfoLevel).With().Bool("audit", true).Logger()
+}
+
+// RedactURL strips embedded credentials, query parameters, and fragments from
+// raw before logging so tokens or passwords in URLs are never written to logs.
+func RedactURL(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" {
+		return "<invalid-url>"
+	}
+	u.User = nil
+	if u.RawQuery != "" {
+		u.RawQuery = "redacted"
+	}
+	u.Fragment = ""
+	return u.String()
 }

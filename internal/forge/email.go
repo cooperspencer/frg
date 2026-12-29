@@ -74,7 +74,8 @@ func (n *emailNotifier) enqueue(msg emailMessage) {
 	n.mu.Unlock()
 }
 
-// Close stops accepting new emails and waits for queued messages to drain.
+// Close stops accepting new emails and waits briefly (up to 10s) for queued
+// messages to drain so an unreachable SMTP server cannot stall server shutdown.
 func (n *emailNotifier) Close() {
 	n.mu.Lock()
 	if n.closed {
@@ -84,7 +85,16 @@ func (n *emailNotifier) Close() {
 	n.closed = true
 	close(n.queue)
 	n.mu.Unlock()
-	n.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		n.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		n.log.Warn().Msg("timed out draining outbound email queue during shutdown")
+	}
 }
 
 func (n *emailNotifier) worker() {

@@ -130,9 +130,15 @@ func (f *Forge) RunnerRepos(rn *store.Runner) string {
 }
 
 // needsRepos: jobs can take over the machine of such a runner, so it serves
-// nobody until somebody says whom.
+// nobody until somebody says whom. Check both labels and persisted executor/
+// reported labels so a compromised runner cannot bypass the guard by omitting
+// "shell" or "docker-socket" from a claim request.
 func needsRepos(labels []string) bool {
 	return slices.Contains(labels, "shell") || slices.Contains(labels, "docker-socket")
+}
+
+func runnerNeedsRepos(rn *store.Runner) bool {
+	return strings.EqualFold(rn.Executor, "shell") || needsRepos(rn.Labels) || needsRepos(rn.Reported) || needsRepos(rn.Extra)
 }
 
 func hasLabels(rn *store.Runner, labels []string) bool {
@@ -156,7 +162,7 @@ func (f *Forge) serves(rn *store.Runner, repo string) bool {
 		if rn.Scope == store.RunnerScopeRepo {
 			return true // explicitly bound to a single repository
 		}
-		return !needsRepos(rn.Labels)
+		return !runnerNeedsRepos(rn)
 	}
 	for _, l := range [][]string{rn.Repos, conf} {
 		if l != nil && !slices.ContainsFunc(l, func(s string) bool { return s == "*" || strings.EqualFold(s, repo) }) {
@@ -251,7 +257,7 @@ func (f *Forge) claimer(ctx context.Context, runnerID int64, labels []string) (*
 	if labels != nil {
 		rn.Labels = store.MergeLabels(labels, rn.Extra)
 	}
-	if rn.Scope != store.RunnerScopeRepo && rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && needsRepos(rn.Labels) {
+	if rn.Scope != store.RunnerScopeRepo && rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && runnerNeedsRepos(rn) {
 		return nil, fmt.Errorf("shell and docker-socket runners need a list of repositories: `runner repos %s owner/name`, or ci.runner_repos in the server's config", rn.Name)
 	}
 	return rn, nil

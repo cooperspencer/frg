@@ -341,9 +341,22 @@ func (f *Forge) syncBasePRsLocked(ctx context.Context, r *store.Repo, branch str
 		}
 		fromFork := pr.PR.HeadRepoID != r.ID
 		hold := fromFork && !f.prHeadTrusted(ctx, r, pr, headSHA)
-		allErr = errors.Join(allErr, f.dispatchMergeResultLocked(ctx, r, pr, headSHA, fromFork, hold, c.ActorID, c.ID))
+		// Attribute merge-result runs to the PR head's pusher/author, never the
+		// base-branch pusher, to prevent confused-deputy privilege escalation.
+		prActorID := f.prHeadActorID(ctx, pr, headSHA)
+		allErr = errors.Join(allErr, f.dispatchMergeResultLocked(ctx, r, pr, headSHA, fromFork, hold, prActorID, c.ID))
 	}
 	return allErr
+}
+
+func (f *Forge) prHeadActorID(ctx context.Context, pr *store.Issue, headSHA string) int64 {
+	if revs, err := f.Store.PRRevisions(ctx, pr.ID); err == nil && len(revs) > 0 {
+		last := revs[len(revs)-1]
+		if last.HeadSHA == headSHA && last.PusherID > 0 {
+			return last.PusherID
+		}
+	}
+	return pr.AuthorID
 }
 
 // prHeadTrusted reports whether the person who pushed the pull request's

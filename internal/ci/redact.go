@@ -2,6 +2,7 @@ package ci
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"net/url"
 	"sort"
 	"strings"
@@ -9,7 +10,8 @@ import (
 
 // BuildSecretMasks expands secret values into sorted (longest-first) redaction
 // patterns covering raw values, individual lines of multi-line secrets, and
-// common encodings (base64 standard/raw and URL-escaped) for secrets >= 6 bytes.
+// common encodings (base64 std/raw/url, trailing-newline base64, hex, and
+// URL-escaped) for secrets >= 6 bytes.
 func BuildSecretMasks(secrets map[string]string) []string {
 	seen := map[string]bool{}
 	var masks []string
@@ -25,6 +27,14 @@ func BuildSecretMasks(secrets map[string]string) []string {
 		}
 		add(base64.StdEncoding.EncodeToString([]byte(v)))
 		add(base64.RawStdEncoding.EncodeToString([]byte(v)))
+		add(base64.URLEncoding.EncodeToString([]byte(v)))
+		add(base64.RawURLEncoding.EncodeToString([]byte(v)))
+		// Standard `echo "$SECRET" | base64` appends a newline which changes the final quantum.
+		add(base64.StdEncoding.EncodeToString([]byte(v + "\n")))
+		add(base64.RawStdEncoding.EncodeToString([]byte(v + "\n")))
+		hx := hex.EncodeToString([]byte(v))
+		add(hx)
+		add(strings.ToUpper(hx))
 		if esc := url.QueryEscape(v); esc != v {
 			add(esc)
 		}
@@ -43,6 +53,7 @@ func BuildSecretMasks(secrets map[string]string) []string {
 				line = strings.TrimRight(line, "\r")
 				if len(strings.TrimSpace(line)) >= 3 {
 					add(line)
+					addEncodings(line)
 				}
 			}
 		}

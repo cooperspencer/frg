@@ -64,8 +64,15 @@ func New(f *forge.Forge) (*Server, error) {
 // they need it enabled. Otherwise the client sees a normal "Permission
 // denied (publickey)" and tries its next key.
 func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
+	if !s.F.AllowAuthRequest("ssh-auth", forge.ClientIP(ctx.RemoteAddr().String())) {
+		s.F.AuditEvent(ctx, nil, "auth.ssh", "", "denied", forge.ClientIP(ctx.RemoteAddr().String()), "rate limited")
+		return false
+	}
 	if _, err := s.F.UserForKey(ctx, key); err == nil {
 		return true
+	} else if errors.Is(err, store.ErrAccountSuspended) {
+		s.F.AuditEvent(ctx, nil, "auth.ssh", forge.Fingerprint(key), "denied", forge.ClientIP(ctx.RemoteAddr().String()), "account suspended")
+		return false
 	}
 	if s.F.Cfg.AnonymousRead {
 		return true

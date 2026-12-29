@@ -22,6 +22,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -728,7 +729,7 @@ func (f *Forge) deliver(ctx context.Context, d *store.Delivery) {
 		return
 	}
 	if d.Status != store.DeliveryOK {
-		f.Log.Warn().Str("url", h.URL).Int64("delivery", d.ID).Int("attempt", d.Attempts).Str("error", d.Error).Msg("webhook delivery failed")
+		f.Log.Warn().Str("url", logging.RedactURL(h.URL)).Int64("delivery", d.ID).Int("attempt", d.Attempts).Str("error", d.Error).Msg("webhook delivery failed")
 	}
 	if d.Status != store.DeliveryPending {
 		if err := f.Store.PruneDeliveries(dbCtx, h.ID, webhookKeep); err != nil {

@@ -517,6 +517,8 @@ func (f *Forge) wakeMirrors() {
 func (f *Forge) MirrorLoop(ctx context.Context) {
 	st := f.mirrorState()
 	sem := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for {
 		due, err := f.Store.DueMirrors(ctx, time.Now())
 		if err != nil {
@@ -531,8 +533,10 @@ func (f *Forge) MirrorLoop(ctx context.Context) {
 				continue
 			}
 			sem <- struct{}{}
+			wg.Add(1)
 			go func(id int64) {
 				defer func() {
+					wg.Done()
 					<-sem
 					st.mu.Lock()
 					delete(st.running, id)
@@ -999,14 +1003,39 @@ func (f *Forge) pushMirror(ctx context.Context, r *store.Repo, m *store.Mirror) 
 	return err
 }
 
+const maxMirrorGitOutput = 4 << 20 // 4 MiB cap on remote git stdout/stderr capture
+
+type limitedMirrorBuf struct {
+	buf      bytes.Buffer
+	max      int
+	exceeded bool
+	cancel   context.CancelFunc
+}
+
+func (b *limitedMirrorBuf) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > b.max {
+		b.exceeded = true
+		if b.cancel != nil {
+			b.cancel()
+		}
+		return 0, errors.New("remote git output exceeded size limit")
+	}
+	return b.buf.Write(p)
+}
+
 func runGit(ctx context.Context, env, args []string) (string, error) {
-	c := exec.CommandContext(ctx, "git", args...)
+	cmdCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c := exec.CommandContext(cmdCtx, "git", args...)
 	c.Env = env
-	var out bytes.Buffer
-	c.Stdout, c.Stderr = &out, &out
+	out := &limitedMirrorBuf{max: maxMirrorGitOutput, cancel: cancel}
+	c.Stdout, c.Stderr = out, out
 	err := c.Run()
-	text := strings.TrimSpace(out.String())
+	text := strings.TrimSpace(out.buf.String())
 	if err != nil {
+		if out.exceeded {
+			return "", errors.New("remote git output exceeded size limit")
+		}
 		if ctx.Err() != nil {
 			return text, fmt.Errorf("timed out after %s", mirrorTimeout)
 		}

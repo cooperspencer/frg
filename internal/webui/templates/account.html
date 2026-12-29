@@ -23,7 +23,7 @@
   <p class="meta">External identities connected to your account. Unlinking one also signs out sessions opened with it.</p>
   {{if .Identities}}<ul class="list">{{range .Identities}}<li class="row wrapx"><span class="grow"><span class="ti">{{.Label}}</span><span class="meta">{{if .Email}}{{.Email}} · {{end}}<code>{{.Subject}}</code> · linked {{template "time" .CreatedAt}}</span></span>
     {{if .CanUnlink}}{{template "confirm" dict "Key" (printf "ext%d" .ID) "To" "/-/account" "Do" "unlink" "ID" .ID "Label" "Unlink" "Ask" (printf "Unlink %s? Browsers signed in with it are signed out." .Label)}}{{else}}<span class="meta">Only sign-in method</span>{{end}}</li>{{end}}</ul>{{else}}<p class="empty">No linked external accounts.</p>{{end}}
-  {{if .OIDCProviders}}<div class="acts">{{range .OIDCProviders}}<a class="btn" href="/-/auth/oidc/{{.Name}}?link=1">Link {{.Label}}</a>{{end}}</div>{{end}}
+  {{if .OIDCProviders}}<div class="acts">{{range .OIDCProviders}}<form method="post" action="/-/auth/oidc/{{.Name}}/link"><button class="btn">Link {{.Label}}</button></form>{{end}}</div>{{end}}
 </section>
 {{end}}
 
@@ -51,6 +51,7 @@
 {{with .NewToken}}<section class="card pad fresh" role="status"><h2>Your new token</h2><p>Copy it now. It isn't shown again.</p><div class="clone"><code>{{.}}</code><button type="button" class="btn" data-copy="{{.}}">Copy</button></div>
 <p class="meta">It may do this: {{$.NewWhat}}. Try it: <code>curl -H 'Authorization: Bearer TOKEN' {{$.API}}</code></p></section>{{end}}
 {{if .Tokens}}<ul class="list">{{range .Tokens}}<li class="row"><span class="grow"><span class="ti">{{.Name}}</span><span class="meta">{{.Grant.Summary}} · {{expiry . $.Now}} · {{if gt .LastUsed.Unix 0}}used {{template "time" .LastUsed}}{{else}}never used{{end}}</span></span>
+  {{template "confirm" dict "Key" (printf "tr%d" .ID) "To" "/-/account/tokens" "Do" "rotate" "ID" .ID "Label" "Rotate" "Ask" (printf "Rotate %s? The current token stops working immediately and a new one is shown once." .Name)}}
   {{template "confirm" dict "Key" (printf "t%d" .ID) "To" "/-/account/tokens" "Do" "revoke" "ID" .ID "Label" "Revoke" "Ask" (printf "Revoke %s? Whatever uses it stops working." .Name)}}</li>{{end}}</ul>{{else}}<p class="empty">No tokens yet.</p>{{end}}
 <form method="post" class="form card pad"><h2>New token</h2><input type="hidden" name="do" value="create">
   <div class="pair"><label class="grow">Name<input name="name" required maxlength="64" placeholder="What it is for" autocomplete="off"></label>

@@ -50,11 +50,23 @@ func (s *Server) runnerAuth(fn runnerFunc) http.HandlerFunc {
 }
 
 // runnerProtocolState tracks idempotent log sequence numbers and defense-in-depth
-// server-side secret masks for active job attempts.
+// server-side secret masks (with cross-chunk overlap buffering) for active job attempts.
 type runnerProtocolState struct {
 	mu       sync.Mutex
-	logSeq   map[string]int64
-	jobMasks map[string][]string
+	logSeq   map[string]trackedSeq
+	jobMasks map[string]trackedMasks
+}
+
+type trackedSeq struct {
+	seq  int64
+	seen time.Time
+}
+
+type trackedMasks struct {
+	masks  []string
+	maxLen int
+	tail   string // trailing overlap from previous /log chunk to catch split secrets
+	seen   time.Time
 }
 
 const maxTrackedRunnerJobs = 4096
@@ -63,27 +75,165 @@ func runnerJobKey(jobID int64, attempt int) string {
 	return strconv.FormatInt(jobID, 10) + ":" + strconv.Itoa(attempt)
 }
 
+func (rs *runnerProtocolState) evictOldestMasksLocked() {
+	if len(rs.jobMasks) < maxTrackedRunnerJobs {
+		return
+	}
+	// Evict stale entries (>2h) first, then oldest quarter by timestamp — never
+	// wipe masks for all currently running jobs.
+	cutoff := time.Now().Add(-2 * time.Hour)
+	for k, v := range rs.jobMasks {
+		if v.seen.Before(cutoff) {
+			delete(rs.jobMasks, k)
+		}
+	}
+	if len(rs.jobMasks) < maxTrackedRunnerJobs {
+		return
+	}
+	type kv struct {
+		k string
+		t time.Time
+	}
+	all := make([]kv, 0, len(rs.jobMasks))
+	for k, v := range rs.jobMasks {
+		all = append(all, kv{k, v.seen})
+	}
+	slices.SortFunc(all, func(a, b kv) int { return a.t.Compare(b.t) })
+	for i := 0; i < len(all)/4 && i < len(all); i++ {
+		delete(rs.jobMasks, all[i].k)
+	}
+}
+
+func (rs *runnerProtocolState) evictOldestSeqLocked() {
+	if len(rs.logSeq) < maxTrackedRunnerJobs {
+		return
+	}
+	cutoff := time.Now().Add(-2 * time.Hour)
+	for k, v := range rs.logSeq {
+		if v.seen.Before(cutoff) {
+			delete(rs.logSeq, k)
+		}
+	}
+	if len(rs.logSeq) < maxTrackedRunnerJobs {
+		return
+	}
+	type kv struct {
+		k string
+		t time.Time
+	}
+	all := make([]kv, 0, len(rs.logSeq))
+	for k, v := range rs.logSeq {
+		all = append(all, kv{k, v.seen})
+	}
+	slices.SortFunc(all, func(a, b kv) int { return a.t.Compare(b.t) })
+	for i := 0; i < len(all)/4 && i < len(all); i++ {
+		delete(rs.logSeq, all[i].k)
+	}
+}
+
 func (rs *runnerProtocolState) setMasks(jobID int64, attempt int, secrets map[string]string) {
 	masks := ci.BuildSecretMasks(secrets)
 	if len(masks) == 0 {
 		return
 	}
+	maxLen := 0
+	for _, m := range masks {
+		if len(m) > maxLen {
+			maxLen = len(m)
+		}
+	}
+	if maxLen > 4096 {
+		maxLen = 4096
+	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.jobMasks == nil {
-		rs.jobMasks = map[string][]string{}
+		rs.jobMasks = map[string]trackedMasks{}
 	}
-	if len(rs.jobMasks) >= maxTrackedRunnerJobs {
-		clear(rs.jobMasks)
+	rs.evictOldestMasksLocked()
+	rs.jobMasks[runnerJobKey(jobID, attempt)] = trackedMasks{
+		masks:  masks,
+		maxLen: maxLen,
+		seen:   time.Now(),
 	}
-	rs.jobMasks[runnerJobKey(jobID, attempt)] = masks
 }
 
 func (rs *runnerProtocolState) redact(jobID int64, attempt int, b []byte) []byte {
+	if len(b) == 0 {
+		return b
+	}
+	key := runnerJobKey(jobID, attempt)
 	rs.mu.Lock()
-	masks := rs.jobMasks[runnerJobKey(jobID, attempt)]
+	tm, ok := rs.jobMasks[key]
+	if !ok || len(tm.masks) == 0 {
+		rs.mu.Unlock()
+		return b
+	}
+	tm.seen = time.Now()
+	combined := tm.tail + string(b)
+	redacted := ci.RedactString(combined, tm.masks)
+	// Strip the prefix that belonged to the previous chunk (already written)
+	// unless a secret spanned the boundary and replaced it with "***".
+	out := redacted
+	if len(tm.tail) > 0 {
+		if strings.HasPrefix(redacted, tm.tail) {
+			out = redacted[len(tm.tail):]
+		} else {
+			// Boundary match occurred: replace the matched span cleanly.
+			out = "***" + ci.RedactString(string(b), tm.masks)
+		}
+	}
+	if tm.maxLen > 1 {
+		keep := tm.maxLen - 1
+		if len(combined) > keep {
+			tm.tail = combined[len(combined)-keep:]
+		} else {
+			tm.tail = combined
+		}
+	}
+	rs.jobMasks[key] = tm
 	rs.mu.Unlock()
-	return ci.RedactBytes(b, masks)
+	return []byte(out)
+}
+
+func (rs *runnerProtocolState) redactString(jobID int64, attempt int, s string) string {
+	if s == "" {
+		return s
+	}
+	rs.mu.Lock()
+	tm := rs.jobMasks[runnerJobKey(jobID, attempt)]
+	rs.mu.Unlock()
+	return ci.RedactString(s, tm.masks)
+}
+
+func (rs *runnerProtocolState) redactReport(jobID int64, attempt int, rep *ci.TestReport) {
+	if rep == nil {
+		return
+	}
+	rs.mu.Lock()
+	masks := rs.jobMasks[runnerJobKey(jobID, attempt)].masks
+	rs.mu.Unlock()
+	if len(masks) == 0 {
+		return
+	}
+	for i := range rep.Failures {
+		rep.Failures[i].Message = ci.RedactString(rep.Failures[i].Message, masks)
+		rep.Failures[i].Name = ci.RedactString(rep.Failures[i].Name, masks)
+		rep.Failures[i].Suite = ci.RedactString(rep.Failures[i].Suite, masks)
+	}
+	if rep.Security != nil {
+		for i := range rep.Security.Findings {
+			rep.Security.Findings[i].Message = ci.RedactString(rep.Security.Findings[i].Message, masks)
+		}
+	}
+	if rep.Secrets != nil {
+		for i := range rep.Secrets.Findings {
+			rep.Secrets.Findings[i].Message = ci.RedactString(rep.Secrets.Findings[i].Message, masks)
+		}
+	}
+	for i := range rep.Problems {
+		rep.Problems[i] = ci.RedactString(rep.Problems[i], masks)
+	}
 }
 
 // acceptLogSeq returns true if seq should be applied, or false if seq was
@@ -95,16 +245,14 @@ func (rs *runnerProtocolState) acceptLogSeq(jobID int64, attempt int, seq int64)
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.logSeq == nil {
-		rs.logSeq = map[string]int64{}
+		rs.logSeq = map[string]trackedSeq{}
 	}
 	key := runnerJobKey(jobID, attempt)
-	if prev, ok := rs.logSeq[key]; ok && seq <= prev {
+	if prev, ok := rs.logSeq[key]; ok && seq <= prev.seq {
 		return false
 	}
-	if len(rs.logSeq) >= maxTrackedRunnerJobs {
-		clear(rs.logSeq)
-	}
-	rs.logSeq[key] = seq
+	rs.evictOldestSeqLocked()
+	rs.logSeq[key] = trackedSeq{seq: seq, seen: time.Now()}
 	return true
 }
 
@@ -131,6 +279,12 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
+	ip := forge.ClientIP(r.RemoteAddr)
+	if !s.F.AllowAuthRequest("runner-register", ip) {
+		s.F.AuditEvent(r.Context(), nil, "runner.register", "", "denied", ip, "rate limited")
+		writeErr(w, forge.ErrRateLimited)
+		return
+	}
 	var req struct {
 		RegistrationToken string   `json:"registration_token"`
 		Name              string   `json:"name"`
@@ -681,6 +835,7 @@ func (s *Server) uploadReport(w http.ResponseWriter, r *http.Request, rn *store.
 	if err := json.Unmarshal(body, &rep); err != nil {
 		return fmt.Errorf("invalid report JSON: %w", err)
 	}
+	s.runnerState.redactReport(j.ID, j.Attempt, &rep)
 	if s.reportSem != nil {
 		select {
 		case s.reportSem <- struct{}{}:

@@ -237,6 +237,8 @@ func (h *rpmHeader) getString(tag uint32) string {
 	return string(rest)
 }
 
+const maxRPMStringArray = 65536
+
 func (h *rpmHeader) getStrings(tag uint32) []string {
 	e, ok := h.entries[tag]
 	if !ok || (e.typ != rpmTypeStringArray && e.typ != rpmTypeI18NString && e.typ != rpmTypeString) {
@@ -245,9 +247,13 @@ func (h *rpmHeader) getStrings(tag uint32) []string {
 	if int(e.offset) >= len(h.store) {
 		return nil
 	}
+	limit := e.count
+	if limit > maxRPMStringArray {
+		limit = maxRPMStringArray
+	}
 	rest := h.store[e.offset:]
-	out := make([]string, 0, min(e.count, 1024))
-	for i := uint32(0); i < e.count && len(rest) > 0; i++ {
+	out := make([]string, 0, min(limit, 1024))
+	for i := uint32(0); i < limit && len(rest) > 0; i++ {
 		idx := bytes.IndexByte(rest, 0)
 		if idx < 0 {
 			out = append(out, string(rest))

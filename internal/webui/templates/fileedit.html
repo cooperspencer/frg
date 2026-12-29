@@ -35,8 +35,8 @@
       <input name="message" value="{{.Message}}" placeholder="{{if .OldPath}}Update {{.OldPath}}{{else}}Create file{{end}}" autocomplete="off">
     </label>
     {{if not .Empty}}
-    <label class="check"><input type="radio" name="target" value="direct"{{if not .CreatePR}} checked{{end}}> Commit directly to the <code>{{.Branch}}</code> branch</label>
-    <label class="check"><input type="radio" name="target" value="pr"{{if .CreatePR}} checked{{end}}> Create a new branch for this commit and start a pull request</label>
+    <label class="check"><input type="radio" name="target" value="direct"{{if not .CreatePR}} checked{{end}}> <span>Commit directly to the <code>{{.Branch}}</code> branch</span></label>
+    <label class="check"><input type="radio" name="target" value="pr"{{if .CreatePR}} checked{{end}}> <span>Create a new branch for this commit and start a pull request</span></label>
     <label class="subbranch">New branch name (optional)
       <input name="new_branch" value="{{.NewBranch}}" maxlength="200" placeholder="edit-..." autocomplete="off" spellcheck="false">
     </label>

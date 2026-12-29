@@ -15,7 +15,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	stdpath "path"
@@ -90,8 +93,11 @@ type Runner struct {
 	log         zerolog.Logger
 	rootless    bool // detected rootless Podman daemon
 	draining    atomic.Bool
+	forceAbort  atomic.Bool
 	claimMu     sync.Mutex
 	claimCancel context.CancelFunc
+	jobCancelMu sync.Mutex
+	jobCancel   context.CancelFunc
 }
 
 func New(cfg Config, log zerolog.Logger) (*Runner, error) {
@@ -233,6 +239,18 @@ func (r *Runner) Drain() {
 	r.claimMu.Unlock()
 }
 
+// ForceAbort immediately cancels any in-flight jobs (called on a second signal
+// or after DrainTimeout has already expired).
+func (r *Runner) ForceAbort() {
+	r.forceAbort.Store(true)
+	r.Drain()
+	r.jobCancelMu.Lock()
+	if r.jobCancel != nil {
+		r.jobCancel()
+	}
+	r.jobCancelMu.Unlock()
+}
+
 // Draining reports whether Drain has been initiated on this runner.
 func (r *Runner) Draining() bool { return r.draining.Load() }
 
@@ -257,21 +275,41 @@ func (r *Runner) Run(ctx context.Context) error {
 	r.claimMu.Unlock()
 	defer claimCancel()
 
-	// jobCtx controls in-flight jobs. When DrainTimeout > 0, cancelling ctx
-	// enters drain mode for up to DrainTimeout before cancelling jobCtx.
+	// jobCtx controls in-flight jobs. Graceful draining is initiated via
+	// r.Drain() (stopping new claims while running jobs finish). Cancelling ctx
+	// forces immediate cancellation of in-flight jobs (e.g. on second signal or
+	// after DrainTimeout has already elapsed), unless ctx was cancelled before
+	// Drain() was ever called and DrainTimeout > 0.
 	jobCtx, jobCancel := context.WithCancel(context.Background())
 	defer jobCancel()
+	r.jobCancelMu.Lock()
+	r.jobCancel = jobCancel
+	if r.forceAbort.Load() {
+		jobCancel()
+	}
+	r.jobCancelMu.Unlock()
+	var drainTimerMu sync.Mutex
+	var drainTimer *time.Timer
 	stopWatch := context.AfterFunc(ctx, func() {
 		claimCancel()
-		if r.cfg.DrainTimeout > 0 {
+		if !r.forceAbort.Load() && r.cfg.DrainTimeout > 0 {
 			r.draining.Store(true)
 			r.log.Info().Dur("drain_timeout", r.cfg.DrainTimeout).Msg("draining; waiting for running jobs to complete")
-			time.AfterFunc(r.cfg.DrainTimeout, jobCancel)
+			drainTimerMu.Lock()
+			drainTimer = time.AfterFunc(r.cfg.DrainTimeout, jobCancel)
+			drainTimerMu.Unlock()
 			return
 		}
 		jobCancel()
 	})
-	defer stopWatch()
+	defer func() {
+		stopWatch()
+		drainTimerMu.Lock()
+		if drainTimer != nil {
+			drainTimer.Stop()
+		}
+		drainTimerMu.Unlock()
+	}()
 
 	sem := make(chan struct{}, r.cfg.Concurrency)
 	var wg sync.WaitGroup
@@ -886,14 +924,15 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	}
 
 	env := map[string]string{}
-	for k, v := range p.Env {
-		env[k] = v
-	}
 	for k, v := range p.Spec.Env {
 		if err := ci.ValidEnvName(k); err != nil || strings.IndexByte(v, 0) >= 0 {
 			out.Printf("%s[frg] invalid job environment variable %q%s\n", cRed, k, cReset)
 			return "error", -1, "invalid_config"
 		}
+		env[k] = v
+	}
+	// Server-authoritative FRG_*/FORGE_*/CI variables always win over job env.
+	for k, v := range p.Env {
 		env[k] = v
 	}
 	for k, v := range p.Secrets {
@@ -1096,6 +1135,7 @@ func checkoutGitEnv(cloneURL, auth string) []string {
 	cfg := [][2]string{
 		{"credential.helper", ""},
 		{"core.hooksPath", os.DevNull},
+		{"core.fsmonitor", "false"},
 		{"protocol.file.allow", "never"},
 	}
 	if auth != "" && cloneURL != "" {
@@ -1146,9 +1186,13 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 		}
 	}
 	if fi, err := os.Lstat(filepath.Join(ws, ".gitmodules")); err == nil && fi.Mode().IsRegular() {
-		git("submodule", "update", "--init", "--recursive", "--depth=1")
+		if safeSubmodules(filepath.Join(ws, ".gitmodules"), cloneURL) {
+			_ = git("submodule", "update", "--init", "--recursive", "--depth=1")
+		} else {
+			fmt.Fprintf(out, "%s[frg] skipped .gitmodules containing disallowed or private/loopback submodule URL%s\n", cYellow, cReset)
+		}
 	}
-	if p.LFS || usesLFS(ws) {
+	if p.LFS {
 		if _, err := exec.LookPath("git-lfs"); err != nil {
 			fmt.Fprintf(out, "%s[frg] this repository uses Git LFS, but git-lfs is not installed on the runner: LFS files stay pointer files%s\n", cYellow, cReset)
 		} else if err := git("lfs", "pull"); err != nil {
@@ -1159,6 +1203,86 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 	}
 	fmt.Fprintf(out, "%scheckout complete%s\n", cDim, cReset)
 	return nil
+}
+
+// safeSubmodules inspects .gitmodules before running host-side
+// `git submodule update`, blocking non-http(s) protocols and private/loopback/
+// link-local/metadata IP targets (preventing runner-host SSRF) unless the URL
+// is relative or targets the exact same host as cloneURL.
+func safeSubmodules(gitmodulesPath, cloneURL string) bool {
+	b, err := os.ReadFile(gitmodulesPath)
+	if err != nil || len(b) > 256<<10 {
+		return false
+	}
+	cloneHost := ""
+	if cu, err := url.Parse(cloneURL); err == nil {
+		cloneHost = strings.ToLower(cu.Hostname())
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(k), "url") {
+			continue
+		}
+		raw := strings.TrimSpace(v)
+		if raw == "" {
+			continue
+		}
+		// Relative submodule URLs resolve against origin (cloneURL).
+		if strings.HasPrefix(raw, "./") || strings.HasPrefix(raw, "../") {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
+			return false
+		}
+		host := strings.ToLower(u.Hostname())
+		if host == "" {
+			return false
+		}
+		if cloneHost != "" && host == cloneHost {
+			continue
+		}
+		if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+			return false
+		}
+		if addr, err := netip.ParseAddr(host); err == nil {
+			if isPrivateOrMetaIP(addr) {
+				return false
+			}
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		cancel()
+		if err != nil || len(addrs) == 0 {
+			return false
+		}
+		for _, a := range addrs {
+			if isPrivateOrMetaIP(a) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isPrivateOrMetaIP(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return true
+	}
+	if addr.Is4() {
+		b := addr.As4()
+		// CGNAT 100.64.0.0/10, benchmarking 198.18.0.0/15, 0.0.0.0/8
+		if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) || (b[0] == 198 && (b[1] == 18 || b[1] == 19)) || b[0] == 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // uploadArtifacts globs patterns relative to the workspace. Directories are

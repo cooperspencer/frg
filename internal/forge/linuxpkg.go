@@ -134,6 +134,21 @@ func (f *Forge) generateAndStoreSigningKey(ctx context.Context, owner *store.Use
 	return k, priv, nil
 }
 
+// ExistingSigningPublicKey returns owner's signing public key of kind if one
+// has already been created (without triggering RSA/OpenPGP key generation).
+func (f *Forge) ExistingSigningPublicKey(ctx context.Context, owner *store.User, kind string) (*store.PkgSigningKey, error) {
+	if kind != store.SigningKeyPGP && kind != store.SigningKeyRSA {
+		return nil, fmt.Errorf("unknown signing key kind %q (want pgp or rsa)", kind)
+	}
+	k, err := f.Store.SigningKey(ctx, owner.ID, kind)
+	if err != nil {
+		return nil, err
+	}
+	cp := *k
+	cp.PrivateKey = ""
+	return &cp, nil
+}
+
 // SigningPublicKey ensures owner has a signing key of kind and returns it
 // with the PrivateKey field cleared.
 func (f *Forge) SigningPublicKey(ctx context.Context, owner *store.User, kind string) (*store.PkgSigningKey, error) {
@@ -262,6 +277,7 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 		}
 		return nil, nil, err
 	}
+	_, _, _ = f.EnsureSigningKey(ctx, owner, store.SigningKeyPGP)
 	f.PackageEvent(ctx, p, actor, fmt.Sprintf("published deb %s %s (%s/%s/%s)", p.FullName(), meta.Version, dist, comp, meta.Architecture))
 	return fl, meta, nil
 }
@@ -342,6 +358,7 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 	if group != "" {
 		where = group + "/" + fl.Arch
 	}
+	_, _, _ = f.EnsureSigningKey(ctx, owner, store.SigningKeyPGP)
 	f.PackageEvent(ctx, p, actor, fmt.Sprintf("published rpm %s %s (%s)", p.FullName(), fl.Version, where))
 	return fl, meta, nil
 }
@@ -417,6 +434,7 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 		}
 		return nil, nil, err
 	}
+	_, _, _ = f.EnsureSigningKey(ctx, owner, store.SigningKeyRSA)
 	f.PackageEvent(ctx, p, actor, fmt.Sprintf("published apk %s %s (%s/%s/%s)", p.FullName(), meta.Version, branch, repo, meta.Arch))
 	return fl, meta, nil
 }

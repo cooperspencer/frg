@@ -953,7 +953,7 @@ func ValidArtifactName(name string) bool {
 }
 
 // ValidWorkspacePath reports whether p is a relative path that stays inside
-// the workspace.
+// the workspace and does not target .git metadata.
 func ValidWorkspacePath(p string) bool {
 	if p == "" {
 		return true
@@ -962,7 +962,13 @@ func ValidWorkspacePath(p string) bool {
 		return false
 	}
 	c := path.Clean(p)
-	return c != ".." && !strings.HasPrefix(c, "../")
+	if c == ".." || strings.HasPrefix(c, "../") {
+		return false
+	}
+	if c == ".git" || strings.HasPrefix(c, ".git/") || strings.Contains(c, "/.git/") || strings.HasSuffix(c, "/.git") {
+		return false
+	}
+	return true
 }
 
 func (p *Pipeline) checkDownloads(k string, j *Job) error {
@@ -1675,11 +1681,17 @@ func GlobMatch(pattern, name string) bool { return globMatch(pattern, name) }
 // globMatch matches name against pattern, supporting "**" across path
 // separators alongside standard path.Match syntax (*, ?, [...], \).
 func globMatch(pattern, name string) bool {
+	if len(pattern) > 512 || len(name) > 4096 {
+		return false
+	}
 	if !strings.Contains(pattern, "**") {
 		ok, _ := path.Match(pattern, name)
 		return ok
 	}
 	cols := len(name) + 1
+	if (len(pattern)+1)*cols > 262144 {
+		return MatchGlob(pattern, name)
+	}
 	memo := make([]uint8, (len(pattern)+1)*cols) // 0=unknown, 1=false, 2=true
 	var match func(pi, ni int) bool
 	match = func(pi, ni int) bool {

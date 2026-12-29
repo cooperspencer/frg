@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // schedule timezones work without system zoneinfo (e.g. Alpine images)
@@ -77,8 +78,10 @@ func (cmd *registerRunnerCmd) Run() error {
 }
 
 type serveCmd struct {
-	Config string `short:"c" env:"FRG_CONFIG" placeholder:"FILE" help:"Config file (default ./frg.yaml if present)."`
-	Debug  bool   `help:"Debug logging (or set FRG_DEBUG)."`
+	Config    string `short:"c" env:"FRG_CONFIG" placeholder:"FILE" help:"Config file (default ./frg.yaml if present)."`
+	LogFormat string `env:"FRG_LOG_FORMAT" help:"Log format: pretty or json."`
+	LogLevel  string `env:"FRG_LOG_LEVEL" help:"Log level: debug, info, warn or error."`
+	Debug     bool   `help:"Debug logging (or set FRG_DEBUG)."`
 }
 
 func (serveCmd) Help() string {
@@ -306,7 +309,28 @@ func loadForge(cfgPath string, debug bool) (*forge.Forge, zerolog.Logger, error)
 }
 
 func (cmd *serveCmd) Run() error {
-	f, log, err := loadForge(cmd.Config, cmd.Debug)
+	if err := (logging.Options{Format: cmd.LogFormat, Level: cmd.LogLevel}).Validate(); err != nil {
+		return err
+	}
+	cfg, log, err := loadConfig(cmd.Config, cmd.Debug)
+	if err != nil {
+		return err
+	}
+	if cmd.LogFormat != "" || cmd.LogLevel != "" {
+		fmtVal := cfg.Log.Format
+		if cmd.LogFormat != "" {
+			fmtVal = cmd.LogFormat
+		}
+		lvlVal := cfg.Log.Level
+		if cmd.LogLevel != "" {
+			lvlVal = cmd.LogLevel
+		}
+		log = newLogger(fmtVal, lvlVal, cmd.Debug)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return err
+	}
+	f, err := forge.New(cfg, log)
 	if err != nil {
 		return err
 	}
@@ -328,16 +352,26 @@ func (cmd *serveCmd) Run() error {
 			runtime.SetMutexProfileFraction(f.Cfg.Pprof.MutexFraction)
 		}
 		log.Warn().Int("block_rate", f.Cfg.Pprof.BlockRate).Int("mutex_fraction", f.Cfg.Pprof.MutexFraction).
-			Msg("pprof endpoints enabled at /debug/pprof/ (authenticated)")
+			Msg("pprof endpoints enabled at /debug/pprof/ (site-admin authenticated)")
 	}
-	go f.Recover(ctx)() // finds what is left over before anything new comes in
-	go f.CI.Loop(ctx)
-	go f.ScheduleLoop(ctx)
-	go f.MirrorLoop(ctx)
-	go f.WebhookLoop(ctx)
-	go f.ExpireLoop(ctx)
+
+	var bgWG sync.WaitGroup
+	startBG := func(fn func()) {
+		bgWG.Add(1)
+		go func() {
+			defer bgWG.Done()
+			fn()
+		}()
+	}
+	recoverFn := f.Recover(ctx)
+	startBG(recoverFn) // finds what is left over before anything new comes in
+	startBG(func() { f.CI.Loop(ctx) })
+	startBG(func() { f.ScheduleLoop(ctx) })
+	startBG(func() { f.MirrorLoop(ctx) })
+	startBG(func() { f.WebhookLoop(ctx) })
+	startBG(func() { f.ExpireLoop(ctx) })
 	if cfg := f.Cfg; cfg.Packages.Enabled {
-		go f.PackageGCLoop(ctx)
+		startBG(func() { f.PackageGCLoop(ctx) })
 	}
 
 	errc := make(chan error, 2)
@@ -353,23 +387,59 @@ func (cmd *serveCmd) Run() error {
 	if f.Cfg.AllowRegistration && !f.Cfg.TUI.Enabled {
 		log.Warn().Msg("allow_registration has no effect while the TUI is disabled: users sign up in the TUI")
 	}
-	if u, err := url.Parse(f.Cfg.HTTP.PublicURL); f.Cfg.Web.Enabled && err == nil && u.Scheme == "http" && !isLoopback(u.Hostname()) {
-		log.Warn().Msg("the web UI is served without TLS: sign-in links and sessions can be read on the way. Use a reverse proxy and an https http.public_url")
+	if u, err := url.Parse(f.Cfg.HTTP.PublicURL); err == nil && u.Scheme == "http" && !isLoopback(u.Hostname()) {
+		log.Warn().Msg("http.public_url uses plaintext http without TLS: tokens, git credentials, and sessions can be intercepted in transit. Put FRG behind a TLS reverse proxy and set an https http.public_url")
+	}
+	for _, w := range f.Cfg.SecurityWarnings() {
+		log.Warn().Msg("security config: " + w)
 	}
 
+	var serveErr error
 	select {
 	case <-ctx.Done():
-	case err := <-errc:
-		if err != nil {
-			return err
-		}
+	case serveErr = <-errc:
 	}
 	log.Info().Msg("shutting down")
-	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	sshSrv.Shutdown(sctx)
-	httpSrv.Shutdown(sctx)
-	return nil
+	// Flip /readyz to 503 immediately, stop accepting new work, and cancel loops.
+	f.MarkDraining()
+	stop()
+	f.CloseDebugSessions()
+
+	// Shut down SSH and HTTP concurrently with independent 10s budgets so a
+	// slow SSH session cannot starve HTTP request draining.
+	var srvWG sync.WaitGroup
+	srvWG.Add(2)
+	go func() {
+		defer srvWG.Done()
+		sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := sshSrv.Shutdown(sctx); err != nil {
+			log.Warn().Err(err).Msg("ssh shutdown")
+		}
+	}()
+	go func() {
+		defer srvWG.Done()
+		hctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := httpSrv.Shutdown(hctx); err != nil {
+			log.Warn().Err(err).Msg("http shutdown")
+		}
+	}()
+	srvWG.Wait()
+
+	// Wait for background loops (webhook/mirror/recovery DB writes) to finish
+	// before defer f.Close() closes SQLite, bounded to 15s so shutdown cannot hang.
+	bgDone := make(chan struct{})
+	go func() {
+		bgWG.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+	case <-time.After(15 * time.Second):
+		log.Warn().Msg("timed out waiting for background workers during shutdown")
+	}
+	return serveErr
 }
 
 func (cmd *runnerCmd) Run() error {
@@ -413,8 +483,14 @@ func (cmd *runnerCmd) Run() error {
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(sigCh)
+	runDone := make(chan struct{})
+	defer close(runDone)
 	go func() {
-		<-sigCh
+		select {
+		case <-sigCh:
+		case <-runDone:
+			return
+		}
 		log.Info().Msg("signal received: draining runner (send a second signal to force immediate shutdown)")
 		r.Drain()
 		if rcfg.DrainTimeout > 0 {
@@ -423,14 +499,13 @@ func (cmd *runnerCmd) Run() error {
 			select {
 			case <-sigCh:
 				log.Warn().Msg("second signal received: aborting running jobs")
-				cancel()
 			case <-timer.C:
-				log.Warn().Msg("drain timeout exceeded: aborting remaining jobs")
-				cancel()
-			case <-ctx.Done():
+				log.Warn().Dur("drain_timeout", rcfg.DrainTimeout).Msg("drain timeout reached: aborting running jobs")
+			case <-runDone:
+				return
 			}
-			return
 		}
+		r.ForceAbort()
 		cancel()
 	}()
 	return r.Run(ctx)

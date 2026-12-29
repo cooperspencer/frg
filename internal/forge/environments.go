@@ -76,7 +76,7 @@ func ParseEnvironmentWait(raw string) (int, error) {
 
 // Environments lists all configured deployment environments of r.
 func (f *Forge) Environments(ctx context.Context, actor *store.User, r *store.Repo) ([]store.Environment, error) {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	return f.Store.Environments(ctx, r.ID)
@@ -84,7 +84,7 @@ func (f *Forge) Environments(ctx context.Context, actor *store.User, r *store.Re
 
 // Environment returns one configured deployment environment of r.
 func (f *Forge) Environment(ctx context.Context, actor *store.User, r *store.Repo, name string) (store.Environment, error) {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return store.Environment{}, ErrForbidden
 	}
 	return f.Store.Environment(ctx, r.ID, name)
@@ -230,7 +230,7 @@ func (f *Forge) DeleteEnvironment(ctx context.Context, actor *store.User, r *sto
 
 // EnvironmentVariables lists non-secret variables scoped to an environment.
 func (f *Forge) EnvironmentVariables(ctx context.Context, actor *store.User, r *store.Repo, envName string) ([]store.EnvironmentVariable, error) {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	e, err := f.Store.Environment(ctx, r.ID, envName)
@@ -483,7 +483,7 @@ func (f *Forge) prepareDeployment(ctx context.Context, run *store.Run, j *store.
 			return nil, err
 		}
 		if !e.Ephemeral {
-			if !isStop && e.Locked {
+			if e.Locked {
 				return &ci.DeploymentPlan{Refuse: fmt.Sprintf("environment %s is locked for deployments", e.Name)}, nil
 			}
 			if err := f.checkDeploymentPolicy(ctx, r, run, e); err != nil {
@@ -529,9 +529,9 @@ func (f *Forge) prepareDeployment(ctx context.Context, run *store.Run, j *store.
 		ActorID:       actorID,
 		RollbackOf:    j.RollbackOf,
 	}
-	needsReview := !isStop && !e.Ephemeral && len(e.Approvers) > 0
+	needsReview := !e.Ephemeral && len(e.Approvers) > 0
 	wait := time.Duration(e.WaitSeconds) * time.Second
-	if isStop || e.Ephemeral {
+	if e.Ephemeral {
 		wait = 0
 	}
 	return &ci.DeploymentPlan{
@@ -673,13 +673,13 @@ func (f *Forge) AssignmentSecrets(ctx context.Context, r *store.Repo, run *store
 	if run.PRNumber != 0 {
 		return nil, ErrForbidden
 	}
-	if spec.EnvironmentAction != "stop" && e.Locked {
+	if e.Locked {
 		return nil, fmt.Errorf("environment %s is locked for deployments", e.Name)
 	}
 	if err := f.checkDeploymentPolicy(ctx, r, run, e); err != nil {
 		return nil, err
 	}
-	if spec.EnvironmentAction != "stop" && len(e.Approvers) > 0 && j.ApprovedBy == "" {
+	if len(e.Approvers) > 0 && j.ApprovedBy == "" {
 		return nil, ErrForbidden
 	}
 	secrets, err := f.jobSecrets(ctx, r, run, spec.Secrets, e.ID)
@@ -687,7 +687,7 @@ func (f *Forge) AssignmentSecrets(ctx context.Context, r *store.Repo, run *store
 		return nil, err
 	}
 	// Re-verify the grant after decrypting secrets to close TOCTOU races.
-	if spec.EnvironmentAction != "stop" && len(e.Approvers) > 0 {
+	if len(e.Approvers) > 0 {
 		u, err := f.Store.DeploymentApprover(ctx, j, run, e)
 		if err != nil || f.Store.AccessLevel(ctx, u, r) < store.AccessWrite {
 			return nil, fmt.Errorf("deployment approval expired, retry this job for fresh approval")
@@ -724,7 +724,7 @@ func (f *Forge) AssignmentEnvironmentVars(ctx context.Context, r *store.Repo, ru
 
 // DeploymentAudit lists structured audit records for a repository or single environment.
 func (f *Forge) DeploymentAudit(ctx context.Context, actor *store.User, r *store.Repo, envName string, limit int) ([]store.DeploymentAuditEntry, error) {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	return f.Store.DeploymentAudit(ctx, r.ID, envName, limit)
@@ -733,9 +733,17 @@ func (f *Forge) DeploymentAudit(ctx context.Context, actor *store.User, r *store
 // StopEnvironment stops an active environment, triggering its configured
 // on_stop cleanup job when available and recording an auditable stop entry.
 func (f *Forge) StopEnvironment(ctx context.Context, actor *store.User, r *store.Repo, envName, reason string) (store.Environment, error) {
-	if actor != nil && f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if actor == nil || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return store.Environment{}, ErrForbidden
 	}
+	return f.stopEnvironmentInternal(ctx, actor, r, envName, reason)
+}
+
+func (f *Forge) stopEnvironmentSystem(ctx context.Context, r *store.Repo, envName, reason string) (store.Environment, error) {
+	return f.stopEnvironmentInternal(ctx, nil, r, envName, reason)
+}
+
+func (f *Forge) stopEnvironmentInternal(ctx context.Context, actor *store.User, r *store.Repo, envName, reason string) (store.Environment, error) {
 	e, err := f.Store.Environment(ctx, r.ID, envName)
 	if err != nil {
 		return store.Environment{}, err
@@ -791,13 +799,13 @@ func (f *Forge) StopEnvironment(ctx context.Context, actor *store.User, r *store
 	return f.Store.EnvironmentByID(ctx, e.ID)
 }
 
-func (f *Forge) stopReviewEnvironmentsForPR(ctx context.Context, actor *store.User, r *store.Repo, prNumber int64, reason string) {
+func (f *Forge) stopReviewEnvironmentsForPR(ctx context.Context, r *store.Repo, prNumber int64, reason string) {
 	envs, err := f.Store.ReviewEnvironmentsForPR(ctx, r.ID, prNumber)
 	if err != nil {
 		return
 	}
 	for _, e := range envs {
-		if _, err := f.StopEnvironment(ctx, actor, r, e.Name, reason); err != nil {
+		if _, err := f.stopEnvironmentSystem(ctx, r, e.Name, reason); err != nil {
 			f.Log.Warn().Err(err).Str("repo", r.FullName()).Str("environment", e.Name).Msg("failed to stop review environment")
 		}
 	}
@@ -809,7 +817,7 @@ func (f *Forge) stopReviewEnvironmentsForRef(ctx context.Context, actor *store.U
 		return
 	}
 	for _, e := range envs {
-		if _, err := f.StopEnvironment(ctx, actor, r, e.Name, reason); err != nil {
+		if _, err := f.stopEnvironmentSystem(ctx, r, e.Name, reason); err != nil {
 			f.Log.Warn().Err(err).Str("repo", r.FullName()).Str("environment", e.Name).Msg("failed to stop review environment")
 		}
 	}
@@ -830,7 +838,7 @@ func (f *Forge) ExpireEnvironments(ctx context.Context) (stopped int, pruned int
 		if rerr != nil {
 			continue
 		}
-		if _, serr := f.StopEnvironment(ctx, nil, r, e.Name, "expired (auto_stop_in)"); serr == nil {
+		if _, serr := f.stopEnvironmentSystem(ctx, r, e.Name, "expired (auto_stop_in)"); serr == nil {
 			stopped++
 		}
 	}
@@ -840,7 +848,7 @@ func (f *Forge) ExpireEnvironments(ctx context.Context) (stopped int, pruned int
 
 // Deployments returns deployment history for r, optionally filtered to envName.
 func (f *Forge) Deployments(ctx context.Context, actor *store.User, r *store.Repo, envName string, limit int, before int64) ([]store.Deployment, error) {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	var envID int64

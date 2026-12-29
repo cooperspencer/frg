@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cooperspencer/frg/internal/secretbox"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
@@ -196,6 +197,9 @@ func (f *Forge) CheckPasskey(ctx context.Context, ticket, answer string) (*store
 		if err != nil {
 			return nil, err
 		}
+		if u.Suspended {
+			return nil, store.ErrAccountSuspended
+		}
 		p, err = f.passkeyUser(ctx, u)
 		return p, err
 	}, session, parsed)
@@ -245,6 +249,13 @@ type ticket struct {
 	Data json.RawMessage
 }
 
+func (f *Forge) ticketCipher() *secretbox.Box {
+	if f.ticketBox != nil {
+		return f.ticketBox
+	}
+	return f.box
+}
+
 func (f *Forge) Ticket(purpose string, v any, ttl time.Duration) (string, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -254,21 +265,38 @@ func (f *Forge) Ticket(purpose string, v any, ttl time.Duration) (string, error)
 	if err != nil {
 		return "", err
 	}
-	return f.box.Seal(string(b), "ticket:"+purpose), nil
+	return f.ticketCipher().Seal(string(b), "ticket:"+purpose), nil
 }
 
 // OpenTicket reads a ticket. Call use when its step has succeeded: it reports
-// false if that happened before.
+// false if that happened before (persisted in SQLite so server restarts cannot
+// reopen a passkey or MFA step replay window).
 func (f *Forge) OpenTicket(purpose, s string, v any) (use func() bool, err error) {
 	var t ticket
-	pt, err := f.box.Open(s, "ticket:"+purpose)
+	pt, err := f.ticketCipher().Open(s, "ticket:"+purpose)
 	if err != nil || json.Unmarshal([]byte(pt), &t) != nil || time.Now().Unix() >= t.Exp || f.usedTickets.has(t.ID) {
 		return nil, ErrTicket
+	}
+	if f.Store != nil {
+		if used, derr := f.Store.IsTicketUsed(context.Background(), t.ID); derr == nil && used {
+			return nil, ErrTicket
+		}
 	}
 	if err := json.Unmarshal(t.Data, v); err != nil {
 		return nil, ErrTicket
 	}
-	return func() bool { return f.usedTickets.add(t.ID, t.Exp) }, nil
+	return func() bool {
+		if f.Store != nil {
+			ok, derr := f.Store.ConsumeTicket(context.Background(), t.ID, t.Exp)
+			if derr == nil {
+				if ok {
+					f.usedTickets.add(t.ID, t.Exp)
+				}
+				return ok
+			}
+		}
+		return f.usedTickets.add(t.ID, t.Exp)
+	}, nil
 }
 
 type usedTickets struct {

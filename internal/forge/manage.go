@@ -33,7 +33,7 @@ func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo,
 		return err
 	}
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: gitx.ZeroSHA},
-		func(ctx context.Context) error { return g.DeleteRef(ctx, ref) })
+		func(ctx context.Context) error { return g.DeleteRefOld(ctx, ref, old) })
 	if err != nil {
 		return err
 	}
@@ -131,9 +131,17 @@ func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, acces
 	if err != nil {
 		return err
 	}
-	return f.Store.ChangeOwnKey(ctx, u.ID, id, access)
+	if err := f.Store.ChangeOwnKey(ctx, u.ID, id, access); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, u, "ssh_key.access", u.Name, "ok", "", fmt.Sprintf("key_id=%d access=%s", id, access))
+	return nil
 }
 
 func (f *Forge) DeleteKey(ctx context.Context, u *store.User, id int64) error {
-	return f.Store.ChangeOwnKey(ctx, u.ID, id, "")
+	if err := f.Store.ChangeOwnKey(ctx, u.ID, id, ""); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, u, "ssh_key.delete", u.Name, "ok", "", fmt.Sprintf("key_id=%d", id))
+	return nil
 }

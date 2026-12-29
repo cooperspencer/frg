@@ -7,12 +7,21 @@ Wants=network-online.target
 [Service]
 User=frg
 Group=frg
+UMask=0077
 WorkingDirectory=/var/lib/frg
 ExecStart=/usr/local/bin/frg serve -c /etc/frg/frg.yaml
 Restart=on-failure
+TimeoutStopSec=30s
 NoNewPrivileges=true
+CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateDevices=true
+LockPersonality=true
+RestrictSUIDSGID=true
 ReadWritePaths=/var/lib/frg
 PrivateTmp=true
 

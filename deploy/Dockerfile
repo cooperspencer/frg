@@ -15,11 +15,13 @@ ARG TARGETOS TARGETARCH
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /frg ./cmd/frg
 
 # Runner: git for checkouts, the docker CLI to start job containers through
-# the host's Docker socket. Runs as root because it needs that socket anyway.
+# the host's Docker socket. Includes UID 1000 user for non-root Kubernetes pods;
+# Docker-socket deployments can override with --user 0 or docker group GID.
 FROM alpine:3.25 AS runner
-RUN apk add --no-cache git git-lfs docker-cli docker-cli-buildx ca-certificates
+RUN apk add --no-cache git git-lfs docker-cli docker-cli-buildx ca-certificates && \
+    adduser -D -u 1000 -h /tmp frg-runner
 COPY --from=build /frg /usr/local/bin/frg
-ENV FRG_RUNNER_EXECUTOR=docker FRG_LOG_FORMAT=json
+ENV FRG_RUNNER_EXECUTOR=docker FRG_LOG_FORMAT=json HOME=/tmp
 ENTRYPOINT ["frg", "runner"]
 
 # Server.
@@ -30,5 +32,7 @@ USER frg
 ENV FRG_DATA_DIR=/data FRG_SSH_LISTEN=:23231 FRG_HTTP_LISTEN=:23232
 VOLUME /data
 EXPOSE 23231 23232
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:23232/healthz >/dev/null 2>&1 || exit 1
 ENTRYPOINT ["frg"]
 CMD ["serve"]
