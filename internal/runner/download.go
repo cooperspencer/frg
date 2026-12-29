@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Defaults for what the artifacts that one job downloads may unpack to.
@@ -86,23 +89,53 @@ func localPath(dir, name string) (string, error) {
 	return stdpath.Join(dir, stdpath.Clean(name)), nil
 }
 
-// unpack extracts a .tar.gz with directories and regular files only.
+// unpack extracts a .tar.gz archive with directories and regular files only,
+// verifying the gzip trailer (CRC32/ISIZE) on completion.
 func (u *unpacker) unpack(dir string, r io.Reader) error {
-	gz, err := gzip.NewReader(r)
-	if err != nil {
-		return err
+	return u.unpackCompressed(dir, "gzip", r)
+}
+
+func (u *unpacker) unpackCompressed(dir, compression string, r io.Reader) error {
+	var dec io.Reader
+	var closeDec func() error
+	switch strings.ToLower(strings.TrimSpace(compression)) {
+	case "zstd", "zst":
+		zr, err := zstd.NewReader(r)
+		if err != nil {
+			return err
+		}
+		dec = zr
+		closeDec = func() error {
+			// Drain remaining stream so zstd verifies frame checksum.
+			_, derr := io.Copy(io.Discard, io.LimitReader(zr, 1<<20))
+			zr.Close()
+			return derr
+		}
+	default:
+		gz, err := gzip.NewReader(r)
+		if err != nil {
+			return err
+		}
+		dec = gz
+		closeDec = func() error {
+			// Drain gzip trailer so CRC32 and ISIZE are verified.
+			_, derr := io.Copy(io.Discard, io.LimitReader(gz, 1<<20))
+			return errors.Join(derr, gz.Close())
+		}
 	}
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(dec)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			return nil
+			return closeDec()
 		}
 		if err != nil {
+			_ = closeDec()
 			return err
 		}
 		rel, err := localPath(dir, hdr.Name)
 		if err != nil {
+			_ = closeDec()
 			return err
 		}
 		switch hdr.Typeflag {
@@ -114,6 +147,7 @@ func (u *unpacker) unpack(dir string, r io.Reader) error {
 			err = fmt.Errorf("refusing to unpack %q: only files and directories are unpacked", hdr.Name)
 		}
 		if err != nil {
+			_ = closeDec()
 			return err
 		}
 	}
@@ -136,7 +170,7 @@ func (r *Runner) downloadArtifacts(ctx context.Context, p *ci.JobPayload, ws str
 			}
 			dir = stdpath.Clean(d.Path)
 		}
-		if err := r.downloadOne(ctx, p, d, u, dir); err != nil {
+		if err := r.downloadOne(ctx, p, d, u, ws, dir); err != nil {
 			if errors.Is(err, errDownloadLimit) {
 				err = fmt.Errorf("%w: this runner unpacks at most %d MB in %d files for a job (--max-download-mb, --max-download-files)", err, r.cfg.MaxDownloadMB, r.cfg.MaxDownloadFiles)
 			}
@@ -151,9 +185,10 @@ func (r *Runner) downloadArtifacts(ctx context.Context, p *ci.JobPayload, ws str
 	return nil
 }
 
-func (r *Runner) downloadOne(ctx context.Context, p *ci.JobPayload, d ci.ArtifactDownload, u *unpacker, dir string) error {
+func (r *Runner) downloadOne(ctx context.Context, p *ci.JobPayload, d ci.ArtifactDownload, u *unpacker, ws, dir string) error {
 	path := fmt.Sprintf("/api/v1/runner/jobs/%d/artifacts/%d?attempt=%d", p.JobID, d.ID, p.Attempt)
 	var body io.ReadCloser
+	var respSHA, respComp string
 	// a server that is restarting gets a while; then the job fails
 	rctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -174,20 +209,57 @@ func (r *Runner) downloadOne(ctx context.Context, p *ci.JobPayload, d ci.Artifac
 			return resp.StatusCode, fmt.Errorf("%s: %s", resp.Status, strings.TrimSpace(string(b)))
 		}
 		body = resp.Body
+		respSHA = strings.ToLower(strings.TrimSpace(resp.Header.Get("X-FRG-SHA256")))
+		respComp = strings.ToLower(strings.TrimSpace(resp.Header.Get("X-FRG-Compression")))
 		return resp.StatusCode, nil
 	})
 	if err != nil {
 		return err
 	}
 	defer body.Close()
-	if d.Archive {
-		return u.unpack(dir, body)
+
+	wantSHA := strings.ToLower(strings.TrimSpace(d.SHA256))
+	if wantSHA == "" {
+		wantSHA = respSHA
 	}
+	h := sha256.New()
+	tr := io.TeeReader(body, h)
+
+	if d.Archive {
+		comp := d.Compression
+		if comp == "" {
+			comp = respComp
+		}
+		if comp == "" && strings.HasSuffix(strings.ToLower(d.Name), ".tar.zst") {
+			comp = "zstd"
+		}
+		if err := u.unpackCompressed(dir, comp, tr); err != nil {
+			return err
+		}
+		// Drain any trailing bytes before verifying SHA-256.
+		_, _ = io.Copy(io.Discard, io.LimitReader(tr, 64<<10))
+		if wantSHA != "" {
+			if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
+				return fmt.Errorf("checksum mismatch: expected %s, got %s", wantSHA, got)
+			}
+		}
+		return nil
+	}
+
 	rel, err := localPath(dir, d.Name)
 	if err != nil {
 		return err
 	}
-	return u.file(rel, 0, body)
+	if err := u.file(rel, 0, tr); err != nil {
+		return err
+	}
+	if wantSHA != "" {
+		if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
+			_ = u.root.Remove(rel)
+			return fmt.Errorf("checksum mismatch: expected %s, got %s", wantSHA, got)
+		}
+	}
+	return nil
 }
 
 func size(n int64) string {
