@@ -79,7 +79,7 @@ func (p *Pipeline) lintFile(root *yaml.Node) error {
 		if len(j.Extends) == 0 {
 			v.matrixRefs(n, where, func(key string) bool { _, ok := j.Matrix[key]; return ok })
 		}
-		if a := child(n, "artifacts"); a != nil {
+		if a := target(child(n, "artifacts")); a != nil && a.Kind == yaml.SequenceNode && len(a.Content) > 0 && target(a.Content[0]).Kind == yaml.ScalarNode {
 			for _, s := range scalars(a) {
 				if exprRe.MatchString(s.Value) {
 					v.add(s, "%s: ${{ … }} is not replaced in artifacts", where)
@@ -152,6 +152,30 @@ func (v *validationErrors) unknownKeys(n *yaml.Node, t reflect.Type, where strin
 		t = t.Elem()
 	}
 	switch {
+	case t == reflect.TypeFor[ArtifactConfig]():
+		if n.Kind == yaml.MappingNode {
+			v.unknownKeys(n, reflect.TypeFor[ArtifactSpec](), where)
+		} else if n.Kind == yaml.SequenceNode {
+			for _, c := range n.Content {
+				if target(c).Kind == yaml.MappingNode {
+					v.unknownKeys(c, reflect.TypeFor[ArtifactSpec](), where)
+				}
+			}
+		}
+	case t == reflect.TypeFor[CacheList]():
+		if n.Kind == yaml.MappingNode {
+			v.unknownKeys(n, reflect.TypeFor[Cache](), where)
+		} else if n.Kind == yaml.SequenceNode {
+			for _, c := range n.Content {
+				v.unknownKeys(c, reflect.TypeFor[Cache](), where)
+			}
+		}
+	case t == reflect.TypeFor[StringList]() && strings.HasSuffix(where, ".needs") && n.Kind == yaml.SequenceNode:
+		for _, c := range n.Content {
+			if target(c).Kind == yaml.MappingNode {
+				v.unknownKeys(c, reflect.TypeFor[NeedItem](), where)
+			}
+		}
 	case t.Kind() == reflect.Slice && n.Kind == yaml.SequenceNode:
 		for _, c := range n.Content {
 			v.unknownKeys(c, t.Elem(), where)

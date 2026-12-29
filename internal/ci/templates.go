@@ -16,16 +16,19 @@ const MaxExtendsDepth = 8
 // JobDefaults holds pipeline-level default settings inherited by jobs unless
 // overridden on the job itself.
 type JobDefaults struct {
-	Stage         string              `yaml:"stage"`
-	Image         string              `yaml:"image"`
-	RunsOn        StringList          `yaml:"runs-on"`
-	Env           map[string]string   `yaml:"env"`
-	Variables     map[string]string   `yaml:"variables"`
-	Timeout       string              `yaml:"timeout"`
-	Retry         *Retry              `yaml:"retry"`
-	Interruptible *bool               `yaml:"interruptible"`
-	Cache         *Cache              `yaml:"cache"`
-	Services      map[string]*Service `yaml:"services"`
+	Stage            string              `yaml:"stage"`
+	Image            string              `yaml:"image"`
+	RunsOn           StringList          `yaml:"runs-on"`
+	Env              map[string]string   `yaml:"env"`
+	Variables        map[string]string   `yaml:"variables"`
+	Timeout          string              `yaml:"timeout"`
+	Retry            *Retry              `yaml:"retry"`
+	Interruptible    *bool               `yaml:"interruptible"`
+	Artifacts        ArtifactConfig      `yaml:"artifacts"`
+	KeepArtifactDays int                 `yaml:"keep_artifact_days"`
+	AutoArtifacts    bool                `yaml:"auto_artifacts"`
+	Cache            CacheList           `yaml:"cache"`
+	Services         map[string]*Service `yaml:"services"`
 }
 
 func mergeEnvAndVars(where string, env, vars map[string]string) (map[string]string, error) {
@@ -230,6 +233,7 @@ func mergeJob(base, over *Job) *Job {
 	}
 	if over.needsSet {
 		out.Needs = slices.Clone(over.Needs)
+		out.needDownloads = slices.Clone(over.needDownloads)
 		out.needsSet = true
 	}
 	if len(over.RunsOn) > 0 {
@@ -268,8 +272,11 @@ func mergeJob(base, over *Job) *Job {
 	if len(over.Steps) > 0 {
 		out.Steps = slices.Clone(over.Steps)
 	}
-	if len(over.Artifacts) > 0 {
-		out.Artifacts = slices.Clone(over.Artifacts)
+	if !over.Artifacts.Empty() {
+		out.Artifacts = over.Artifacts.Clone()
+	}
+	if over.AutoArtifacts {
+		out.AutoArtifacts = true
 	}
 	if len(over.Download) > 0 {
 		out.Download = slices.Clone(over.Download)
@@ -296,12 +303,8 @@ func mergeJob(base, over *Job) *Job {
 			}
 		}
 	}
-	if over.Cache != nil {
-		c := *over.Cache
-		c.Files = slices.Clone(c.Files)
-		c.Paths = slices.Clone(c.Paths)
-		c.RestoreKeys = slices.Clone(c.RestoreKeys)
-		out.Cache = &c
+	if len(over.Cache) > 0 {
+		out.Cache = over.Cache.Clone()
 	}
 	if over.Timeout != "" {
 		out.Timeout = over.Timeout
@@ -351,6 +354,7 @@ func cloneJob(j *Job) *Job {
 	}
 	cp := *j
 	cp.Needs = slices.Clone(j.Needs)
+	cp.needDownloads = slices.Clone(j.needDownloads)
 	cp.RunsOn = slices.Clone(j.RunsOn)
 	cp.Extends = slices.Clone(j.Extends)
 	cp.Env = maps.Clone(j.Env)
@@ -365,7 +369,7 @@ func cloneJob(j *Job) *Job {
 	cp.Include = cloneMapSlice(j.Include)
 	cp.Exclude = cloneMapSlice(j.Exclude)
 	cp.Steps = slices.Clone(j.Steps)
-	cp.Artifacts = slices.Clone(j.Artifacts)
+	cp.Artifacts = j.Artifacts.Clone()
 	cp.Download = slices.Clone(j.Download)
 	if j.Reports != nil {
 		r := *j.Reports
@@ -382,13 +386,7 @@ func cloneJob(j *Job) *Job {
 			}
 		}
 	}
-	if j.Cache != nil {
-		c := *j.Cache
-		c.Files = slices.Clone(c.Files)
-		c.Paths = slices.Clone(c.Paths)
-		c.RestoreKeys = slices.Clone(c.RestoreKeys)
-		cp.Cache = &c
-	}
+	cp.Cache = j.Cache.Clone()
 	if j.Retry != nil {
 		r := *j.Retry
 		r.When = slices.Clone(r.When)
@@ -456,12 +454,17 @@ func applyDefaults(j *Job, d *JobDefaults) {
 		r.When = slices.Clone(r.When)
 		j.Retry = &r
 	}
-	if j.Cache == nil && d.Cache != nil {
-		c := *d.Cache
-		c.Files = slices.Clone(c.Files)
-		c.Paths = slices.Clone(c.Paths)
-		c.RestoreKeys = slices.Clone(c.RestoreKeys)
-		j.Cache = &c
+	if j.Artifacts.Empty() && !d.Artifacts.Empty() {
+		j.Artifacts = d.Artifacts.Clone()
+	}
+	if j.KeepArtifactDays == 0 && d.KeepArtifactDays > 0 {
+		j.KeepArtifactDays = d.KeepArtifactDays
+	}
+	if !j.AutoArtifacts && d.AutoArtifacts {
+		j.AutoArtifacts = true
+	}
+	if len(j.Cache) == 0 && len(d.Cache) > 0 {
+		j.Cache = d.Cache.Clone()
 	}
 	if len(j.Services) == 0 && len(d.Services) > 0 {
 		j.Services = make(map[string]*Service, len(d.Services))
