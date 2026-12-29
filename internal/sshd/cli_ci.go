@@ -16,16 +16,16 @@ import (
 )
 
 type ciCmds struct {
-	Runs      ciRunsCmd      `cmd:"" help:"List pipeline runs."`
-	View      ciViewCmd      `cmd:"" help:"Show the jobs of a run."`
-	Logs      ciLogsCmd      `cmd:"" help:"Print (or follow) job logs."`
-	Trigger   ciTriggerCmd   `cmd:"" help:"Start a pipeline manually."`
-	Approve   ciApproveCmd   `cmd:"" help:"Run a held pull request run from a fork."`
-	Cancel    ciCancelCmd    `cmd:"" help:"Cancel a run or a single job."`
-	Start     ciStartCmd     `cmd:"" help:"Start a waiting manual or delayed job."`
-	Rerun     ciRerunCmd     `cmd:"" help:"Re-run a run."`
-	Retry     ciRetryCmd     `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
-	Debug     ciDebugCmd     `cmd:"" help:"Attach an interactive debug shell to a running job."`
+	Runs           ciRunsCmd           `cmd:"" help:"List pipeline runs."`
+	View           ciViewCmd           `cmd:"" help:"Show the jobs of a run."`
+	Logs           ciLogsCmd           `cmd:"" help:"Print (or follow) job logs."`
+	Trigger        ciTriggerCmd        `cmd:"" help:"Start a pipeline manually."`
+	Approve        ciApproveCmd        `cmd:"" help:"Run a held pull request run from a fork."`
+	Cancel         ciCancelCmd         `cmd:"" help:"Cancel a run or a single job."`
+	Start          ciStartCmd          `cmd:"" help:"Start a waiting manual or delayed job."`
+	Rerun          ciRerunCmd          `cmd:"" help:"Re-run a run."`
+	Retry          ciRetryCmd          `cmd:"" help:"Retry one finished job of a run (and its skipped dependents)."`
+	Debug          ciDebugCmd          `cmd:"" help:"Attach an interactive debug shell to a running job."`
 	Artifact       ciArtifactCmd       `cmd:"" help:"Write an artifact to stdout."`
 	ArtifactFiles  ciArtifactFilesCmd  `cmd:"" name:"artifact-files" help:"List files inside an archive artifact, or extract one file to stdout."`
 	ArtifactKeep   ciArtifactKeepCmd   `cmd:"" name:"artifact-keep" help:"Preserve (or unpreserve) an artifact from expiration."`
@@ -34,9 +34,9 @@ type ciCmds struct {
 	CacheDelete    ciCacheDeleteCmd    `cmd:"" name:"cache-delete" help:"Delete a shared CI cache entry."`
 	CachePurge     ciCachePurgeCmd     `cmd:"" name:"cache-purge" help:"Purge all CI caches and rotate cache scope for a repository."`
 	Lint           ciLintCmd           `cmd:"" help:"Validate pipeline files (use '-' as ref to read YAML from stdin)."`
-	Plan      ciPlanCmd      `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
-	Schedules ciSchedulesCmd `cmd:"" help:"List active scheduled pipelines for a repository."`
-	Queue     ciQueueCmd     `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
+	Plan           ciPlanCmd           `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
+	Schedules      ciSchedulesCmd      `cmd:"" help:"List active scheduled pipelines for a repository."`
+	Queue          ciQueueCmd          `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
 }
 
 type secretCmds struct {

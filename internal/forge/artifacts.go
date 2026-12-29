@@ -26,8 +26,9 @@ const maxJobArtifacts = 5000
 // ArtifactUsage is the space that a repository's artifacts use, of Limit bytes
 // (0 = no limit).
 type ArtifactUsage struct {
-	Count        int   `json:"count"`
-	Bytes, Limit int64 `json:"bytes"`
+	Count int   `json:"count"`
+	Bytes int64 `json:"bytes"`
+	Limit int64 `json:"limit"`
 }
 
 func (f *Forge) effectiveRepoArtifactLimit(r *store.Repo) int64 {

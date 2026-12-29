@@ -123,7 +123,18 @@ jobs:
 		t.Fatalf("run 3 fallback log:\n%s", log3)
 	}
 
-	// Corrupt all cached archives on disk -> next run must treat as clean miss, evict, and succeed!
+	// Delete server-side shared cache entries (without rotating the scope token)
+	// and corrupt all local cached archives on disk -> next run must detect the
+	// corrupt local cache, evict it, treat as clean miss, and rebuild.
+	if repoObj, err := e.f.Store.RepoByName(ctx, "admin", "app"); err == nil {
+		if entries, err := e.f.ListCaches(ctx, e.admin, repoObj); err == nil {
+			for _, ce := range entries {
+				if err := e.f.DeleteCache(ctx, e.admin, repoObj, ce.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
 	entries, err := os.ReadDir(cacheDir)
 	if err != nil {
 		t.Fatal(err)

@@ -321,3 +321,5 @@ stateDiagram-v2
 | List active schedules | `ci schedules owner/repo` | `GET /api/v1/repos/{o}/{r}/ci/schedules` | `/{o}/{r}/runs` banner | — |
 | Global active/queued jobs | `ci queue [--limit 50]` | `GET /api/v1/ci/queue` | — | — |
 | Run & job visibility | `ci view` (stage, needs, status/cancelling, runner, exit, reason, allowed failure) | `GET .../runs/{n}` (`runDTO` & `jobDTO` metadata + `waiting`) | `/{o}/{r}/runs/{n}` (stage, needs, lock, labels, reason, waiting banner) | `RunPage` + `StageGraph` (stage labels, cancelling, allowed failure, exit, reason, retry history) |
+
+For structured multi-artifact rules, exclusions, archive browsing, preservation, cross-pipeline/cross-project artifact retrieval, shared dependency caching, and optional S3-compatible object storage (MinIO, AWS S3, OCI Object Storage), see [Artifacts, Dependency Caches & Object Storage](artifacts-and-caches.md).

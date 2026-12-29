@@ -369,7 +369,7 @@ func TestSharedCacheIsolationArchConcurrencyEvictionAndS3(t *testing.T) {
 	}, bytes.NewReader(poison)); err != nil {
 		t.Fatalf("fork cache publish: %v", err)
 	}
-	ent, rc, err = f.GetSharedCache(ctx, jNormal, "linux/amd64", pathsHash, "go-mod-abc123", nil)
+	_, rc, err = f.GetSharedCache(ctx, jNormal, "linux/amd64", pathsHash, "go-mod-abc123", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

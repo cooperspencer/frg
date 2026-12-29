@@ -203,11 +203,11 @@ type Job struct {
 	Secrets       []string            `yaml:"secrets"`
 	Matrix        map[string][]string `yaml:"matrix"`
 	Paths         StringList          `yaml:"paths"`
-	Steps            []Step           `yaml:"steps"`
-	Artifacts        ArtifactConfig   `yaml:"artifacts"`
-	AutoArtifacts    bool             `yaml:"auto_artifacts"`
-	Download         []Download       `yaml:"download"`
-	Reports          *Reports         `yaml:"reports"`
+	Steps         []Step              `yaml:"steps"`
+	Artifacts     ArtifactConfig      `yaml:"artifacts"`
+	AutoArtifacts bool                `yaml:"auto_artifacts"`
+	Download      []Download          `yaml:"download"`
+	Reports       *Reports            `yaml:"reports"`
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
