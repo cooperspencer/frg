@@ -54,12 +54,12 @@ type Rule struct {
 	AdminBypass         bool     `json:"admins_bypass"`
 	RequireSigned       bool     `json:"require_signed_commits"`
 	MergeResult         bool     `json:"merge_result_pipelines"`
-	MaxCriticalVulns    *int     `json:"max_critical_vulns,omitempty"`    // nil = disabled; 0 = block any critical finding
-	MaxHighVulns        *int     `json:"max_high_vulns,omitempty"`        // nil = disabled; 0 = block any high finding
-	BlockOnSecrets      bool     `json:"block_on_secrets,omitempty"`      // block merge if secret scanner reports findings
+	MaxCriticalVulns    *int     `json:"max_critical_vulns,omitempty"`     // nil = disabled; 0 = block any critical finding
+	MaxHighVulns        *int     `json:"max_high_vulns,omitempty"`         // nil = disabled; 0 = block any high finding
+	BlockOnSecrets      bool     `json:"block_on_secrets,omitempty"`       // block merge if secret scanner reports findings
 	BlockOnTestFailures bool     `json:"block_on_test_failures,omitempty"` // block merge if test report has failures
-	MaxCoverageDrop     *float64 `json:"max_coverage_drop,omitempty"`     // nil = disabled; max allowed pp drop vs base branch
-	MinCoverage         *float64 `json:"min_coverage,omitempty"`          // nil = disabled; minimum coverage percentage (0..100)
+	MaxCoverageDrop     *float64 `json:"max_coverage_drop,omitempty"`      // nil = disabled; max allowed pp drop vs base branch
+	MinCoverage         *float64 `json:"min_coverage,omitempty"`           // nil = disabled; minimum coverage percentage (0..100)
 }
 
 // Validate normalises and checks a rule.

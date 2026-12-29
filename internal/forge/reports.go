@@ -126,28 +126,28 @@ type SBOMDelta struct {
 
 // PipelineReportSummary aggregates all job reports in a pipeline run or PR.
 type PipelineReportSummary struct {
-	Jobs           int      `json:"jobs"`
-	HasTests       bool     `json:"has_tests,omitempty"`
-	Tests          int      `json:"tests"`
-	Passed         int      `json:"passed"`
-	Failed         int      `json:"failed"`
-	Skipped        int      `json:"skipped"`
-	Covered        int64    `json:"covered,omitempty"`
-	Lines          int64    `json:"lines,omitempty"`
-	BaseCovered    int64    `json:"base_covered,omitempty"`
-	BaseLines      int64    `json:"base_lines,omitempty"`
-	HasSecurity    bool     `json:"has_security,omitempty"`
-	VulnCritical   int      `json:"vuln_critical"`
-	VulnHigh       int      `json:"vuln_high"`
-	VulnMedium     int      `json:"vuln_medium"`
-	VulnLow        int      `json:"vuln_low"`
-	VulnInfo       int      `json:"vuln_info"`
-	HasSecrets     bool     `json:"has_secrets,omitempty"`
-	Secrets        int      `json:"secrets"`
-	HasSBOM        bool     `json:"has_sbom,omitempty"`
-	SBOMComponents int      `json:"sbom_components"`
-	Problems       int      `json:"problems,omitempty"`
-	Summary        string   `json:"summary"`
+	Jobs           int    `json:"jobs"`
+	HasTests       bool   `json:"has_tests,omitempty"`
+	Tests          int    `json:"tests"`
+	Passed         int    `json:"passed"`
+	Failed         int    `json:"failed"`
+	Skipped        int    `json:"skipped"`
+	Covered        int64  `json:"covered,omitempty"`
+	Lines          int64  `json:"lines,omitempty"`
+	BaseCovered    int64  `json:"base_covered,omitempty"`
+	BaseLines      int64  `json:"base_lines,omitempty"`
+	HasSecurity    bool   `json:"has_security,omitempty"`
+	VulnCritical   int    `json:"vuln_critical"`
+	VulnHigh       int    `json:"vuln_high"`
+	VulnMedium     int    `json:"vuln_medium"`
+	VulnLow        int    `json:"vuln_low"`
+	VulnInfo       int    `json:"vuln_info"`
+	HasSecrets     bool   `json:"has_secrets,omitempty"`
+	Secrets        int    `json:"secrets"`
+	HasSBOM        bool   `json:"has_sbom,omitempty"`
+	SBOMComponents int    `json:"sbom_components"`
+	Problems       int    `json:"problems,omitempty"`
+	Summary        string `json:"summary"`
 }
 
 // Coverage returns the aggregated coverage percentage (0..100).

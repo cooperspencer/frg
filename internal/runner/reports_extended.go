@@ -179,12 +179,12 @@ type trivyVuln struct {
 }
 
 type trivyMisconfig struct {
-	ID         string `json:"ID"`
-	Title      string `json:"Title"`
-	Message    string `json:"Message"`
-	Severity   string `json:"Severity"`
-	Status     string `json:"Status"`
-	CauseMeta  struct {
+	ID        string `json:"ID"`
+	Title     string `json:"Title"`
+	Message   string `json:"Message"`
+	Severity  string `json:"Severity"`
+	Status    string `json:"Status"`
+	CauseMeta struct {
 		StartLine int `json:"StartLine"`
 	} `json:"CauseMetadata"`
 }
@@ -231,7 +231,7 @@ func parseTrivy(dst *ci.TestReport, r io.Reader) error {
 		for _, v := range res.Vulnerabilities {
 			scanned++
 			if scanned > ci.MaxSARIFResults {
-				return fmt.Errorf("Trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
+				return fmt.Errorf("trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
 			}
 			hasSec = true
 			sev := ci.NormalizeSeverity(v.Severity)
@@ -265,7 +265,7 @@ func parseTrivy(dst *ci.TestReport, r io.Reader) error {
 			}
 			scanned++
 			if scanned > ci.MaxSARIFResults {
-				return fmt.Errorf("Trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
+				return fmt.Errorf("trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
 			}
 			hasSec = true
 			sev := ci.NormalizeSeverity(mc.Severity)
@@ -291,7 +291,7 @@ func parseTrivy(dst *ci.TestReport, r io.Reader) error {
 		for _, sf := range res.Secrets {
 			scanned++
 			if scanned > ci.MaxSARIFResults {
-				return fmt.Errorf("Trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
+				return fmt.Errorf("trivy report exceeds limit of %d findings", ci.MaxSARIFResults)
 			}
 			hasLeak = true
 			secrets.Total = min(secrets.Total+1, ci.MaxReportCount)

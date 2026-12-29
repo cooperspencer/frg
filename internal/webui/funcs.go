@@ -47,7 +47,7 @@ var funcs = template.FuncMap{
 		return 100 * float64(a) / float64(b)
 	},
 	"lower": strings.ToLower,
-	"base":     func(p string) string { return p[strings.LastIndexByte(p, '/')+1:] },
+	"base":  func(p string) string { return p[strings.LastIndexByte(p, '/')+1:] },
 }
 
 // dict passes several values to a template: dict "Name" value ….

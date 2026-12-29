@@ -55,7 +55,7 @@ func TestParseReportsValidation(t *testing.T) {
 	}{
 		{
 			name: "unknown report type",
-			yaml: "jobs:\n  t:\n    image: alpine\n    steps: [true]\n    reports:\n      lcov: cov.info\n",
+			yaml: "jobs:\n  t:\n    image: alpine\n    steps: [true]\n    reports:\n      bogus: cov.info\n",
 			want: "unknown report type",
 		},
 		{

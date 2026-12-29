@@ -39,24 +39,24 @@ func (x *protectListCmd) Run(c *CLI) error {
 }
 
 type protectSetCmd struct {
-	Tag                 bool     `help:"Protect tags: --push is who may create them, --allow-force lets them be moved."`
-	Push                string   `default:"write" enum:"write,admin,none" help:"Who may push directly: write, admin, or none (pull requests only)."`
-	Approvals           int      `help:"Approvals required to merge a pull request (the author's and the last pusher's don't count)."`
-	Checks              string   `placeholder:"ci,lint|*" help:"Pipelines that must pass to merge, comma separated (* = all)."`
-	AllowForce          bool     `help:"Allow force pushes."`
-	AllowDelete         bool     `help:"Allow deleting the branch or tag."`
-	BlockOnChanges      bool     `default:"true" negatable:"" help:"No merging while changes are requested."`
-	AdminsBypass        bool     `help:"Repository admins can bypass the rules."`
-	RequireSigned       bool     `help:"Require all commits to have a verified GPG or SSH signature."`
-	MergeResult         bool     `help:"Run pull request pipelines against a temporary merge commit with the target branch."`
-	MaxCriticalVulns    int      `default:"-1" help:"Maximum allowed critical security findings (-1 disables, 0 blocks any)."`
-	MaxHighVulns        int      `default:"-1" help:"Maximum allowed high security findings (-1 disables, 0 blocks any)."`
-	BlockOnSecrets      bool     `help:"Block merge when secret scanners report potential secrets."`
-	BlockOnTestFailures bool     `help:"Block merge when test reports contain failures."`
-	MinCoverage         float64  `default:"-1" help:"Minimum required coverage percentage (-1 disables)."`
-	MaxCoverageDrop     float64  `default:"-1" help:"Maximum allowed coverage drop in percentage points vs base branch (-1 disables)."`
-	Repo                string   `arg:"" help:"owner/name"`
-	Pattern             string   `arg:"" help:"Branch or tag name or pattern, e.g. main, release/* or v*."`
+	Tag                 bool    `help:"Protect tags: --push is who may create them, --allow-force lets them be moved."`
+	Push                string  `default:"write" enum:"write,admin,none" help:"Who may push directly: write, admin, or none (pull requests only)."`
+	Approvals           int     `help:"Approvals required to merge a pull request (the author's and the last pusher's don't count)."`
+	Checks              string  `placeholder:"ci,lint|*" help:"Pipelines that must pass to merge, comma separated (* = all)."`
+	AllowForce          bool    `help:"Allow force pushes."`
+	AllowDelete         bool    `help:"Allow deleting the branch or tag."`
+	BlockOnChanges      bool    `default:"true" negatable:"" help:"No merging while changes are requested."`
+	AdminsBypass        bool    `help:"Repository admins can bypass the rules."`
+	RequireSigned       bool    `help:"Require all commits to have a verified GPG or SSH signature."`
+	MergeResult         bool    `help:"Run pull request pipelines against a temporary merge commit with the target branch."`
+	MaxCriticalVulns    int     `default:"-1" help:"Maximum allowed critical security findings (-1 disables, 0 blocks any)."`
+	MaxHighVulns        int     `default:"-1" help:"Maximum allowed high security findings (-1 disables, 0 blocks any)."`
+	BlockOnSecrets      bool    `help:"Block merge when secret scanners report potential secrets."`
+	BlockOnTestFailures bool    `help:"Block merge when test reports contain failures."`
+	MinCoverage         float64 `default:"-1" help:"Minimum required coverage percentage (-1 disables)."`
+	MaxCoverageDrop     float64 `default:"-1" help:"Maximum allowed coverage drop in percentage points vs base branch (-1 disables)."`
+	Repo                string  `arg:"" help:"owner/name"`
+	Pattern             string  `arg:"" help:"Branch or tag name or pattern, e.g. main, release/* or v*."`
 }
 
 func (x *protectSetCmd) Run(c *CLI) error {

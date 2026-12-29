@@ -1113,47 +1113,47 @@ func (s *Step) UnmarshalYAML(n *yaml.Node) error {
 
 // JobSpec is a fully resolved job (one matrix cell) as handed to a runner.
 type JobSpec struct {
-	Condition        string            `json:"condition,omitempty"`
-	FailFast         bool              `json:"fail_fast,omitempty"`
-	AllowFailure     bool              `json:"allow_failure,omitempty"`
-	Interruptible    bool              `json:"interruptible,omitempty"`
-	ResourceGroup    string            `json:"resource_group,omitempty"`
-	Stage            string            `json:"stage,omitempty"`
-	Paths            []string          `json:"paths,omitempty"`
-	SkipByPaths      bool              `json:"skip_by_paths,omitempty"`
-	ParallelIndex    int               `json:"parallel_index,omitempty"`
-	ParallelTotal    int               `json:"parallel_total,omitempty"`
-	Pipeline         string            `json:"pipeline"`
-	Key              string            `json:"key"`
-	Name             string            `json:"name"`
-	Image            string            `json:"image"`
-	Steps            []Step            `json:"steps"`
-	Env              map[string]string `json:"env"`
-	Secrets          []string          `json:"secrets"`
-	Artifacts        []string          `json:"artifacts"`
-	ArtifactSpecs    []ArtifactSpec    `json:"artifact_specs,omitempty"`
-	Downloads        []Download        `json:"downloads,omitempty"`
-	Reports          *Reports          `json:"reports,omitempty"`
-	KeepArtifactDays int               `json:"keep_artifact_days,omitempty"`
-	Packages         []PackagePublish  `json:"packages,omitempty"`
-	Services         []Service         `json:"services,omitempty"` // sorted by name
-	Cache            *Cache            `json:"cache,omitempty"`
-	Caches           []Cache           `json:"caches,omitempty"`
-	Timeout          time.Duration     `json:"timeout"`
-	Labels           []string          `json:"labels"`
-	Needs            []string          `json:"needs"`
-	Matrix           map[string]string `json:"matrix,omitempty"`
-	When             string            `json:"when,omitempty"`
-	Delay            time.Duration     `json:"delay,omitempty"`
-	Retry            *Retry            `json:"retry,omitempty"`
+	Condition           string            `json:"condition,omitempty"`
+	FailFast            bool              `json:"fail_fast,omitempty"`
+	AllowFailure        bool              `json:"allow_failure,omitempty"`
+	Interruptible       bool              `json:"interruptible,omitempty"`
+	ResourceGroup       string            `json:"resource_group,omitempty"`
+	Stage               string            `json:"stage,omitempty"`
+	Paths               []string          `json:"paths,omitempty"`
+	SkipByPaths         bool              `json:"skip_by_paths,omitempty"`
+	ParallelIndex       int               `json:"parallel_index,omitempty"`
+	ParallelTotal       int               `json:"parallel_total,omitempty"`
+	Pipeline            string            `json:"pipeline"`
+	Key                 string            `json:"key"`
+	Name                string            `json:"name"`
+	Image               string            `json:"image"`
+	Steps               []Step            `json:"steps"`
+	Env                 map[string]string `json:"env"`
+	Secrets             []string          `json:"secrets"`
+	Artifacts           []string          `json:"artifacts"`
+	ArtifactSpecs       []ArtifactSpec    `json:"artifact_specs,omitempty"`
+	Downloads           []Download        `json:"downloads,omitempty"`
+	Reports             *Reports          `json:"reports,omitempty"`
+	KeepArtifactDays    int               `json:"keep_artifact_days,omitempty"`
+	Packages            []PackagePublish  `json:"packages,omitempty"`
+	Services            []Service         `json:"services,omitempty"` // sorted by name
+	Cache               *Cache            `json:"cache,omitempty"`
+	Caches              []Cache           `json:"caches,omitempty"`
+	Timeout             time.Duration     `json:"timeout"`
+	Labels              []string          `json:"labels"`
+	Needs               []string          `json:"needs"`
+	Matrix              map[string]string `json:"matrix,omitempty"`
+	When                string            `json:"when,omitempty"`
+	Delay               time.Duration     `json:"delay,omitempty"`
+	Retry               *Retry            `json:"retry,omitempty"`
 	Environment         string            `json:"environment,omitempty"`
 	EnvironmentURL      string            `json:"environment_url,omitempty"`
 	EnvironmentAction   string            `json:"environment_action,omitempty"`
 	EnvironmentOnStop   string            `json:"environment_on_stop,omitempty"`
 	EnvironmentAutoStop time.Duration     `json:"environment_auto_stop,omitempty"`
 	Deployment          bool              `json:"deployment,omitempty"`
-	Always           bool              `json:"always,omitempty"`
-	Trigger          *JobTrigger       `json:"trigger,omitempty"`
+	Always              bool              `json:"always,omitempty"`
+	Trigger             *JobTrigger       `json:"trigger,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
 	// its job token may not push packages.
 	Fork bool `json:"fork,omitempty"`
