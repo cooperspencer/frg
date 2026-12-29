@@ -322,10 +322,13 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		Readme     template.HTML
 		Release    *store.Release
 		Langs      []langBarSeg
+		CanEdit    bool
 	}{codePage: c}
 	if c.Ref.Name == "" {
+		data.CanEdit = c.Repo.CanWrite() && !c.Repo.Mirror
 		return u.render(w, 200, "tree", data)
 	}
+	data.CanEdit = c.Repo.CanWrite() && !c.Repo.Mirror && c.Ref.Kind == "branch"
 	if data.Entries, err = g.Tree(ctx, c.Ref.Rev, c.Ref.Path); err != nil {
 		if _, _, berr := g.Blob(ctx, c.Ref.Rev, c.Ref.Path, 1); berr == nil {
 			http.Redirect(w, r, escapePath(c.Repo.Path()+"/blob/"+c.Ref.Name+"/"+c.Ref.Path), http.StatusFound)
@@ -396,13 +399,15 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 	}
 	data := struct {
 		codePage
-		Kind     string // text | doc | image | binary | large
-		Size     int64
-		LFS      bool
-		Lines    []template.HTML
-		Doc      template.HTML
-		Markdown bool
-		Plain    bool
+		Kind      string // text | doc | image | binary | large
+		Size      int64
+		LFS       bool
+		Lines     []template.HTML
+		Doc       template.HTML
+		Markdown  bool
+		Plain     bool
+		CanEdit   bool
+		CanDelete bool
 	}{codePage: c, Size: int64(len(b)), Markdown: isMarkdown(c.Ref.Path), Plain: r.URL.Query().Has("plain")}
 	if ptr, ok := gitx.ParseLFSPointer(b); ok {
 		data.LFS, data.Size = true, ptr.Size
@@ -435,7 +440,203 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 		}
 		data.Lines = lines
 	}
+	if c.Repo.CanWrite() && !c.Repo.Mirror && c.Ref.Kind == "branch" {
+		data.CanDelete = true
+		if !data.LFS && (data.Kind == "text" || data.Kind == "doc") {
+			data.CanEdit = true
+		}
+	}
 	return u.render(w, 200, "blob", data)
+}
+
+type fileEditPage struct {
+	page
+	Branch    string
+	Head      string
+	OldPath   string
+	Path      string
+	Dir       string
+	Text      string
+	Message   string
+	NewBranch string
+	CreatePR  bool
+	Markdown  bool
+	CRLF      bool
+	Empty     bool
+	Err       string
+}
+
+func (u *UI) editFile(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	c, g, err := u.codePage(r, "blob")
+	if err != nil {
+		return err
+	}
+	if !c.Repo.CanWrite() {
+		return forge.ErrForbidden
+	}
+	if c.Repo.Mirror {
+		return u.F.ReadOnlyError(ctx, c.Repo.Repo)
+	}
+	if c.Ref.Kind != "branch" || c.Ref.Path == "" {
+		return store.ErrNotFound
+	}
+	b, more, err := g.Blob(ctx, c.Ref.Rev, c.Ref.Path, forge.MaxWebEditBytes)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	if more {
+		return fmt.Errorf("file is larger than the %d MiB web editing limit", forge.MaxWebEditBytes>>20)
+	}
+	if _, ok := gitx.ParseLFSPointer(b); ok {
+		return fmt.Errorf("cannot edit Git LFS files in the browser")
+	}
+	if gitx.IsBinary(b) {
+		return fmt.Errorf("binary files cannot be edited in the browser")
+	}
+	crlf := bytes.Contains(b, []byte("\r\n"))
+	src := strings.ReplaceAll(string(b), "\r\n", "\n")
+	d := fileEditPage{
+		page:     c.page,
+		Branch:   c.Ref.Name,
+		Head:     c.Ref.SHA,
+		OldPath:  c.Ref.Path,
+		Path:     c.Ref.Path,
+		Text:     src,
+		Markdown: isMarkdown(c.Ref.Path),
+		CRLF:     crlf,
+	}
+	d.Title = "Edit " + c.Ref.Path + " · " + c.Repo.FullName()
+	return u.render(w, 200, "fileedit", d)
+}
+
+func (u *UI) newFile(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, g, err := u.repo(r, "code", "New file")
+	if err != nil {
+		return err
+	}
+	if !p.Repo.CanWrite() {
+		return forge.ErrForbidden
+	}
+	if p.Repo.Mirror {
+		return u.F.ReadOnlyError(ctx, p.Repo.Repo)
+	}
+	refs, err := g.RefMap(ctx)
+	if err != nil {
+		return err
+	}
+	d := fileEditPage{page: p}
+	if len(refs) == 0 {
+		d.Empty = true
+		d.Branch = p.Repo.DefaultBranch
+	} else {
+		rp, err := splitRef(ctx, g, refs, r.PathValue("rest"), p.Repo.DefaultBranch)
+		if err != nil || rp.Kind != "branch" {
+			return store.ErrNotFound
+		}
+		d.Branch = rp.Name
+		d.Head = rp.SHA
+		if rp.Path != "" {
+			d.Dir = rp.Path
+			d.Path = rp.Path + "/"
+		}
+	}
+	d.Title = "New file · " + p.Repo.FullName()
+	return u.render(w, 200, "fileedit", d)
+}
+
+func (u *UI) saveFile(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, _, err := u.repo(r, "code", "Edit file")
+	if err != nil {
+		return err
+	}
+	if !p.Repo.CanWrite() {
+		return forge.ErrForbidden
+	}
+	branch := line(r, "branch")
+	oldPath := line(r, "old_path")
+	filePath := line(r, "path")
+	dir := line(r, "dir")
+	head := line(r, "head")
+	msg := line(r, "message")
+	newBranch := line(r, "new_branch")
+	createPR := r.PostFormValue("target") == "pr"
+	crlf := r.PostFormValue("crlf") == "1"
+	empty := r.PostFormValue("empty") == "1"
+	body := text(r, "body")
+	content := []byte(body)
+	if crlf {
+		content = []byte(strings.ReplaceAll(body, "\n", "\r\n"))
+	}
+
+	res, err := u.F.EditFile(ctx, p.Me, p.Repo.Repo, forge.FileEdit{
+		Branch:      branch,
+		OldPath:     oldPath,
+		Path:        filePath,
+		Content:     content,
+		Message:     msg,
+		Expect:      head,
+		NewBranch:   newBranch,
+		PullRequest: createPR,
+	})
+	if err != nil {
+		d := fileEditPage{
+			page:      p,
+			Branch:    branch,
+			Head:      head,
+			OldPath:   oldPath,
+			Path:      filePath,
+			Dir:       dir,
+			Text:      body,
+			Message:   msg,
+			NewBranch: newBranch,
+			CreatePR:  createPR,
+			Markdown:  isMarkdown(filePath) || isMarkdown(oldPath),
+			CRLF:      crlf,
+			Empty:     empty,
+			Err:       err.Error(),
+		}
+		if oldPath != "" {
+			d.Title = "Edit " + oldPath + " · " + p.Repo.FullName()
+		} else {
+			d.Title = "New file · " + p.Repo.FullName()
+		}
+		return u.render(w, http.StatusUnprocessableEntity, "fileedit", d)
+	}
+	if res.PR != nil {
+		return see(w, r, escapePath(fmt.Sprintf("%s/pulls/%d", p.Repo.Path(), res.PR.Number)))
+	}
+	return see(w, r, escapePath(fmt.Sprintf("%s/blob/%s/%s", p.Repo.Path(), res.Branch, res.Path)))
+}
+
+func (u *UI) deleteFile(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	c, _, err := u.codePage(r, "blob")
+	if err != nil {
+		return err
+	}
+	if !c.Repo.CanWrite() {
+		return forge.ErrForbidden
+	}
+	if c.Ref.Kind != "branch" || c.Ref.Path == "" {
+		return store.ErrNotFound
+	}
+	res, err := u.F.DeleteFile(ctx, c.Me, c.Repo.Repo, forge.FileDelete{
+		Branch:  c.Ref.Name,
+		Path:    c.Ref.Path,
+		Message: line(r, "message"),
+		Expect:  line(r, "head"),
+	})
+	if err != nil {
+		return err
+	}
+	dir := path.Dir(c.Ref.Path)
+	if dir == "." || dir == "/" {
+		return see(w, r, escapePath(fmt.Sprintf("%s/tree/%s", c.Repo.Path(), res.Branch)))
+	}
+	return see(w, r, escapePath(fmt.Sprintf("%s/tree/%s/%s", c.Repo.Path(), res.Branch, dir)))
 }
 
 var imageTypes = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",

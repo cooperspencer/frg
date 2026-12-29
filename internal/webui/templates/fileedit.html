@@ -1,0 +1,47 @@
+{{define "content"}}
+{{$action := path (printf "%s/new/%s" .Repo.Path .Branch)}}{{if .OldPath}}{{$action = path (printf "%s/edit/%s/%s" .Repo.Path .Branch .OldPath)}}{{end}}
+{{$cancel := path .Repo.Path}}{{if .OldPath}}{{$cancel = path (printf "%s/blob/%s/%s" .Repo.Path .Branch .OldPath)}}{{else if .Dir}}{{$cancel = path (printf "%s/tree/%s/%s" .Repo.Path .Branch .Dir)}}{{else if not .Empty}}{{$cancel = path (printf "%s/tree/%s" .Repo.Path .Branch)}}{{end}}
+<form method="post" action="{{$action}}" class="form">
+  <div class="bar">
+    <h1>{{if .OldPath}}Edit file{{else}}New file{{end}}</h1>
+    <span class="meta">on branch <code>{{.Branch}}</code></span>
+    <span class="grow"></span>
+    <a class="btn" href="{{$cancel}}">Cancel</a>
+  </div>
+  {{with .Err}}<p class="alert">{{.}}</p>{{end}}
+  <input type="hidden" name="branch" value="{{.Branch}}">
+  <input type="hidden" name="old_path" value="{{.OldPath}}">
+  <input type="hidden" name="head" value="{{.Head}}">
+  <input type="hidden" name="dir" value="{{.Dir}}">
+  {{if .CRLF}}<input type="hidden" name="crlf" value="1">{{end}}
+  {{if .Empty}}<input type="hidden" name="empty" value="1">{{end}}
+  <label>File path
+    <input name="path" value="{{.Path}}" required maxlength="512" placeholder="README.md or src/main.go" autocomplete="off" spellcheck="false"{{if not .OldPath}} autofocus{{end}}>
+  </label>
+  {{if .Markdown}}
+  <div class="ed" data-editor data-repo="{{.Repo.FullName}}">
+    <div class="edtabs" hidden><button type="button" data-write aria-pressed="true">Edit</button><button type="button" data-preview aria-pressed="false">Preview</button></div>
+    <textarea class="codeed" name="body" rows="24" aria-label="File content" spellcheck="false" data-code-editor{{if .OldPath}} autofocus{{end}}>{{.Text}}</textarea>
+    <div class="md edpre" hidden></div>
+  </div>
+  {{else}}
+  <label>Content
+    <textarea class="codeed" name="body" rows="24" spellcheck="false" data-code-editor{{if .OldPath}} autofocus{{end}}>{{.Text}}</textarea>
+  </label>
+  {{end}}
+  <section class="card pad commitbox">
+    <h2>Commit changes</h2>
+    <label>Commit message
+      <input name="message" value="{{.Message}}" placeholder="{{if .OldPath}}Update {{.OldPath}}{{else}}Create file{{end}}" autocomplete="off">
+    </label>
+    {{if not .Empty}}
+    <label class="check"><input type="radio" name="target" value="direct"{{if not .CreatePR}} checked{{end}}> Commit directly to the <code>{{.Branch}}</code> branch</label>
+    <label class="check"><input type="radio" name="target" value="pr"{{if .CreatePR}} checked{{end}}> Create a new branch for this commit and start a pull request</label>
+    <label class="subbranch">New branch name (optional)
+      <input name="new_branch" value="{{.NewBranch}}" maxlength="200" placeholder="edit-..." autocomplete="off" spellcheck="false">
+    </label>
+    {{end}}
+    <div class="acts"><a class="btn" href="{{$cancel}}">Cancel</a><button class="btn primary">Commit changes</button></div>
+  </section>
+</form>
+{{end}}

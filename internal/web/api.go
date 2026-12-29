@@ -3,6 +3,7 @@ package web
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -387,6 +388,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/commits/{sha}/cherry-pick", "code:write", s.applyChange(false, true))
 	h("GET "+R+"/tree", "code:read", s.getTree)
 	h("GET "+R+"/raw", "code:read", s.getRaw)
+	h("PUT "+R+"/contents/{path...}", "code:write", s.putFile)
+	h("DELETE "+R+"/contents/{path...}", "code:write", s.deleteFileAPI)
 	h("GET "+R+"/languages", "code:read", s.getLanguages)
 	h("GET "+R+"/collaborators", "admin", s.listCollabs)
 	h("PUT "+R+"/collaborators/{user}", "admin", s.putCollab)
@@ -2690,5 +2693,103 @@ func (s *Server) createRepoRegToken(w http.ResponseWriter, r *http.Request, u *s
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 201, map[string]any{"token": tok, "scope": rt.Scope, "repo": rp.FullName(), "expires_at": rt.ExpiresAt})
+	return nil
+}
+
+func (s *Server) putFile(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Branch      string `json:"branch"`
+		OldPath     string `json:"old_path"`
+		Content     string `json:"content"`
+		Encoding    string `json:"encoding"` // "" / "utf-8" (default) or "base64"
+		Message     string `json:"message"`
+		Expect      string `json:"expect"`
+		NewBranch   string `json:"new_branch"`
+		PullRequest bool   `json:"pull_request"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var data []byte
+	switch strings.ToLower(strings.TrimSpace(req.Encoding)) {
+	case "", "utf-8", "utf8", "text":
+		data = []byte(req.Content)
+	case "base64":
+		var derr error
+		data, derr = base64.StdEncoding.DecodeString(req.Content)
+		if derr != nil {
+			return fmt.Errorf("invalid base64 content: %w", derr)
+		}
+	default:
+		return fmt.Errorf("unsupported encoding %q (use utf-8 or base64)", req.Encoding)
+	}
+	res, err := s.F.EditFile(r.Context(), u, rp, forge.FileEdit{
+		Branch:         req.Branch,
+		OldPath:        req.OldPath,
+		Path:           r.PathValue("path"),
+		Content:        data,
+		Message:        req.Message,
+		Expect:         req.Expect,
+		NewBranch:      req.NewBranch,
+		PullRequest:    req.PullRequest,
+		AllowOverwrite: true,
+	})
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"sha": res.SHA, "branch": res.Branch, "path": res.Path}
+	if res.PR != nil {
+		out["pull_request"] = res.PR.Number
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) deleteFileAPI(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Branch      string `json:"branch"`
+		Message     string `json:"message"`
+		Expect      string `json:"expect"`
+		NewBranch   string `json:"new_branch"`
+		PullRequest bool   `json:"pull_request"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	if req.Branch == "" {
+		req.Branch = r.URL.Query().Get("branch")
+	}
+	if req.Message == "" {
+		req.Message = r.URL.Query().Get("message")
+	}
+	if req.Expect == "" {
+		req.Expect = r.URL.Query().Get("expect")
+	}
+	res, err := s.F.DeleteFile(r.Context(), u, rp, forge.FileDelete{
+		Branch:      req.Branch,
+		Path:        r.PathValue("path"),
+		Message:     req.Message,
+		Expect:      req.Expect,
+		NewBranch:   req.NewBranch,
+		PullRequest: req.PullRequest,
+	})
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"sha": res.SHA, "branch": res.Branch, "path": res.Path}
+	if res.PR != nil {
+		out["pull_request"] = res.PR.Number
+	}
+	writeJSON(w, 200, out)
 	return nil
 }

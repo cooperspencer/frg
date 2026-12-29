@@ -171,8 +171,24 @@ func (s *repoState) codeTab() *Tab {
 	t.Below = s.readmeView
 	t.BelowMore = "… press v to read the whole README"
 	t.Keys = []Key{{"enter", "open"}, {"b", "branch/tag"}, {"-", "parent dir"}, {"v", "README"}}
+	if s.ctx.Access(s.repo) >= store.AccessWrite && !s.repo.Mirror {
+		t.Keys = append(t.Keys, Key{"N", "new file"})
+	}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
+		case "N":
+			if s.ctx.Access(s.repo) < store.AccessWrite || s.repo.Mirror {
+				return nil, false
+			}
+			branch := s.currentBranch()
+			if branch == "" {
+				return toast("switch to a branch to create a file"), true
+			}
+			prefix := ""
+			if s.path != "" {
+				prefix = s.path + "/"
+			}
+			return push(s.fileEditForm(branch, "", prefix, "")), true
 		case "v":
 			if s.readme.name == "" {
 				return toast("no README in this directory"), true
@@ -249,16 +265,95 @@ func (s *repoState) filePageAt(p string, mark int) Page {
 		content = lfsNote + "\n\n" + content
 	}
 	tp := NewTextPage(s.ctx, path.Base(p), content)
+	editable := err == nil && !gitx.IsBinary(data) && lfsNote == "" && !trunc
 	tp.gutter = err == nil && !gitx.IsBinary(data) && lfsNote == ""
 	tp.mark = mark
+	branch := s.currentBranch()
+	canWrite := s.ctx.Access(s.repo) >= store.AccessWrite && !s.repo.Mirror && branch != ""
 	tp.keys = []Key{{"L", "history"}}
+	if canWrite && editable {
+		tp.keys = append(tp.keys, Key{"e", "edit"})
+	}
+	if canWrite {
+		tp.keys = append(tp.keys, Key{"D", "delete"})
+	}
 	tp.handle = func(k string) (tea.Cmd, bool) {
-		if k == "L" {
+		switch k {
+		case "L":
 			return push(s.historyPage(p)), true
+		case "e":
+			if canWrite && editable {
+				return push(s.fileEditForm(branch, p, p, strings.ReplaceAll(string(data), "\r\n", "\n"))), true
+			}
+		case "D":
+			if canWrite {
+				head, _ := s.git.ResolveRef(s.ctx.Ctx, "refs/heads/"+branch)
+				return push(NewConfirm(s.ctx, fmt.Sprintf("Delete %s from %s?", p, branch), func() tea.Cmd {
+					return do(func() error {
+						_, err := s.ctx.F.DeleteFile(s.ctx.Ctx, s.ctx.User, s.repo, forge.FileDelete{Branch: branch, Path: p, Expect: head})
+						return err
+					}, "deleted "+p, pop, refreshCmd)
+				})), true
+			}
 		}
 		return nil, false
 	}
 	return tp
+}
+
+// currentBranch returns the branch name currently browsed, or "" if viewing a
+// tag or detached commit.
+func (s *repoState) currentBranch() string {
+	if s.git.IsEmpty(s.ctx.Ctx) {
+		return s.repo.DefaultBranch
+	}
+	if b, ok := strings.CutPrefix(s.ref, "refs/heads/"); ok {
+		return b
+	}
+	if strings.HasPrefix(s.ref, "refs/tags/") {
+		return ""
+	}
+	if _, err := s.git.ResolveRef(s.ctx.Ctx, "refs/heads/"+s.ref); err == nil {
+		return s.ref
+	}
+	return ""
+}
+
+func (s *repoState) fileEditForm(branch, oldPath, filePath, content string) Page {
+	head, _ := s.git.ResolveRef(s.ctx.Ctx, "refs/heads/"+branch)
+	title := "New file on " + branch
+	if oldPath != "" {
+		title = "Edit " + oldPath + " on " + branch
+	}
+	fields := []*Field{
+		{Label: "Path", Value: filePath, Placeholder: "README.md or src/main.go"},
+		{Label: "Content", Value: content, Multiline: true, Tall: true},
+		{Label: "Message", Placeholder: "optional commit message"},
+	}
+	if head != "" {
+		fields = append(fields, &Field{Label: "Pull request", Checkbox: true, Value: "false", Placeholder: "commit to a new branch and open a PR"})
+	}
+	return NewForm(s.ctx, title, fields, func(v map[string]string) (tea.Cmd, error) {
+		res, err := s.ctx.F.EditFile(s.ctx.Ctx, s.ctx.User, s.repo, forge.FileEdit{
+			Branch:      branch,
+			OldPath:     oldPath,
+			Path:        v["Path"],
+			Content:     []byte(v["Content"]),
+			Message:     v["Message"],
+			Expect:      head,
+			PullRequest: v["Pull request"] == "true",
+		})
+		if err != nil {
+			return nil, err
+		}
+		if res.PR != nil {
+			return tea.Sequence(pop, toast(fmt.Sprintf("opened PR #%d", res.PR.Number)), refreshCmd), nil
+		}
+		if oldPath != "" {
+			return tea.Sequence(pop, replace(s.filePage(res.Path)), toast("committed "+res.Path)), nil
+		}
+		return tea.Sequence(pop, toast("created "+res.Path), refreshCmd), nil
+	})
 }
 
 func (s *repoState) historyPage(p string) Page {
