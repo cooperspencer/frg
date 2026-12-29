@@ -1120,4 +1120,38 @@ CREATE INDEX runner_reg_tokens_expires ON runner_reg_tokens(expires_at);
 CREATE INDEX runner_reg_tokens_owner ON runner_reg_tokens(owner_id) WHERE owner_id IS NOT NULL;
 CREATE INDEX runner_reg_tokens_repo ON runner_reg_tokens(repo_id) WHERE repo_id IS NOT NULL;
 `,
+
+	// 47: Integrated CI reporting — bounded historical report trends and
+	// configurable report-based branch protection merge policies.
+	`
+CREATE TABLE report_trends (
+	run_id          INTEGER PRIMARY KEY REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+	repo_id         INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	ref             TEXT NOT NULL,
+	pipeline        TEXT NOT NULL,
+	run_number      INTEGER NOT NULL,
+	sha             TEXT NOT NULL DEFAULT '',
+	tests           INTEGER NOT NULL DEFAULT 0,
+	failed          INTEGER NOT NULL DEFAULT 0,
+	skipped         INTEGER NOT NULL DEFAULT 0,
+	covered         INTEGER NOT NULL DEFAULT 0,
+	lines           INTEGER NOT NULL DEFAULT 0,
+	vuln_critical   INTEGER NOT NULL DEFAULT 0,
+	vuln_high       INTEGER NOT NULL DEFAULT 0,
+	vuln_medium     INTEGER NOT NULL DEFAULT 0,
+	vuln_low        INTEGER NOT NULL DEFAULT 0,
+	secrets         INTEGER NOT NULL DEFAULT 0,
+	sbom_components INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL
+);
+CREATE INDEX report_trends_repo_ref ON report_trends(repo_id, ref, created_at DESC);
+CREATE INDEX report_trends_repo_created ON report_trends(repo_id, created_at DESC);
+
+ALTER TABLE branch_protections ADD COLUMN max_critical_vulns INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN max_high_vulns INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN block_on_secrets INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE branch_protections ADD COLUMN block_on_test_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE branch_protections ADD COLUMN max_coverage_drop REAL NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN min_coverage REAL NOT NULL DEFAULT -1;
+`,
 }
