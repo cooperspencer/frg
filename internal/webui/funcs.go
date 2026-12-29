@@ -40,7 +40,13 @@ var funcs = template.FuncMap{
 	"took":     took,
 	"terminal": store.IsTerminal,
 	"add":      func(a, b int) int { return a + b },
-	"lower":    strings.ToLower,
+	"pct": func(a, b int64) float64 {
+		if b <= 0 {
+			return 0
+		}
+		return 100 * float64(a) / float64(b)
+	},
+	"lower": strings.ToLower,
 	"base":     func(p string) string { return p[strings.LastIndexByte(p, '/')+1:] },
 }
 

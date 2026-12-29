@@ -14,6 +14,7 @@ import (
 
 	"github.com/alecthomas/chroma/v2"
 	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/tui"
 	"github.com/microcosm-cc/bluemonday"
@@ -233,10 +234,11 @@ const (
 )
 
 type diffRow struct {
-	Kind     string // add | del | ctx | hunk | note
-	Old, New int    // line numbers, 0 = none
-	Code     template.HTML
-	Comments []comment // review comments on this line
+	Kind        string // add | del | ctx | hunk | note
+	Old, New    int    // line numbers, 0 = none
+	Code        template.HTML
+	Comments    []comment            // review comments on this line
+	Annotations []forge.PRAnnotation // CI report annotations on this line
 }
 
 type diffFile struct {

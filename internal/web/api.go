@@ -179,9 +179,10 @@ type runDTO struct {
 	Created          time.Time         `json:"created_at"`
 	Started          *time.Time        `json:"started_at,omitempty"`
 	Finished         *time.Time        `json:"finished_at,omitempty"`
-	History          []jobDTO          `json:"previous_attempts,omitempty"`
-	Jobs             []jobDTO          `json:"jobs,omitempty"`
-	Reports          []jobReportDTO    `json:"reports,omitempty"`
+	History       []jobDTO                   `json:"previous_attempts,omitempty"`
+	Jobs          []jobDTO                   `json:"jobs,omitempty"`
+	ReportSummary *forge.PipelineReportSummary `json:"report_summary,omitempty"`
+	Reports       []jobReportDTO             `json:"reports,omitempty"`
 }
 
 type jobReportDTO struct {
@@ -194,6 +195,7 @@ type jobReportDTO struct {
 	Passed        int                  `json:"passed"`
 	Failed        int                  `json:"failed"`
 	Skipped       int                  `json:"skipped"`
+	TestDelta     *forge.TestDelta     `json:"test_delta,omitempty"`
 	Coverage      *float64             `json:"coverage,omitempty"`
 	CoverageDelta *float64             `json:"coverage_delta,omitempty"`
 	Covered       int64                `json:"covered,omitempty"`
@@ -203,6 +205,10 @@ type jobReportDTO struct {
 	Failures      []ci.TestFailure     `json:"failures,omitempty"`
 	Security      *ci.SecurityReport   `json:"security,omitempty"`
 	SecurityDelta *forge.SecurityDelta `json:"security_delta,omitempty"`
+	Secrets       *ci.SecretReport     `json:"secrets,omitempty"`
+	SecretDelta   *forge.SecretDelta   `json:"secret_delta,omitempty"`
+	SBOM          *ci.SBOMReport       `json:"sbom,omitempty"`
+	SBOMDelta     *forge.SBOMDelta     `json:"sbom_delta,omitempty"`
 	Problems      []string             `json:"problems,omitempty"`
 	Summary       string               `json:"summary"`
 }
@@ -218,6 +224,7 @@ func toJobReports(in []*forge.JobReport) []jobReportDTO {
 			Passed:        r.Passed(),
 			Failed:        r.Failed,
 			Skipped:       r.Skipped,
+			TestDelta:     r.BaseTests,
 			Covered:       r.Covered,
 			Lines:         r.Lines,
 			BaseCovered:   r.BaseCovered,
@@ -225,6 +232,10 @@ func toJobReports(in []*forge.JobReport) []jobReportDTO {
 			Failures:      r.Failures,
 			Security:      r.Security,
 			SecurityDelta: r.BaseSecurity,
+			Secrets:       r.Secrets,
+			SecretDelta:   r.BaseSecrets,
+			SBOM:          r.SBOM,
+			SBOMDelta:     r.BaseSBOM,
 			Problems:      r.Problems,
 			Summary:       r.Summary(),
 		}
@@ -418,6 +429,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/pulls", "issues:write", s.createPR)
 	h("GET "+R+"/pulls/{n}", "issues:read", s.getPR)
 	h("GET "+R+"/pulls/{n}/reports", "issues:read", s.listPRReports)
+	h("GET "+R+"/pulls/{n}/annotations", "issues:read", s.listPRAnnotations)
 	h("PATCH "+R+"/pulls/{n}", "issues:write", s.patchIssue)
 	h("GET "+R+"/pulls/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
@@ -450,6 +462,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/jobs/{id}/log", "ci:read", s.getJobLog)
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
 	h("GET "+R+"/runs/{n}/reports", "ci:read", s.listRunReports)
+	h("GET "+R+"/reports/trends", "ci:read", s.listReportTrends)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
 	h("DELETE "+R+"/artifacts/{id}", "ci:write", s.deleteArtifact)
 	h("POST "+R+"/artifacts/{id}/keep", "ci:write", s.keepArtifact)
@@ -467,9 +480,16 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/environments/{env}/secrets", "admin", s.listEnvironmentSecrets)
 	h("PUT "+R+"/environments/{env}/secrets/{name}", "admin", s.putEnvironmentSecret)
 	h("DELETE "+R+"/environments/{env}/secrets/{name}", "admin", s.deleteEnvironmentSecret)
+	h("GET "+R+"/environments/{env}/variables", "ci:read", s.listEnvironmentVariables)
+	h("PUT "+R+"/environments/{env}/variables/{name}", "admin", s.putEnvironmentVariable)
+	h("DELETE "+R+"/environments/{env}/variables/{name}", "admin", s.deleteEnvironmentVariable)
+	h("POST "+R+"/environments/{env}/stop", "ci:write", s.stopEnvironment)
+	h("POST "+R+"/environments/{env}/lock", "admin", s.lockEnvironment)
+	h("GET "+R+"/environments/{env}/audit", "ci:read", s.listDeploymentAudit)
 	h("GET "+R+"/environments/{env}/deployments", "ci:read", s.listDeployments)
 	h("POST "+R+"/environments/{env}/deployments/{id}/rollback", "ci:write", s.rollbackDeployment)
 	h("GET "+R+"/deployments", "ci:read", s.listDeployments)
+	h("GET "+R+"/deployments/audit", "ci:read", s.listDeploymentAudit)
 
 	h("GET "+R+"/mirrors", "admin", s.listMirrors)
 	h("POST "+R+"/mirrors", "admin", s.createMirror)
@@ -1440,6 +1460,11 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
 		"merge_result_pipelines": st.MergeResult,
 	}
+	if len(st.Reports) > 0 {
+		sum := forge.SummarizeReports(st.Reports)
+		resp["report_summary"] = sum
+		resp["annotations"] = forge.AnnotationsFromReports(st.Reports)
+	}
 	if st.BaseSHA != "" {
 		resp["base_sha"] = st.BaseSHA
 	}
@@ -1463,6 +1488,22 @@ func (s *Server) listPRReports(w http.ResponseWriter, r *http.Request, u *store.
 		return err
 	}
 	writeJSON(w, 200, toJobReports(reps))
+	return nil
+}
+
+func (s *Server) listPRAnnotations(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	anns, err := s.F.PRAnnotations(r.Context(), u, rp, i)
+	if err != nil {
+		return err
+	}
+	if anns == nil {
+		anns = []forge.PRAnnotation{}
+	}
+	writeJSON(w, 200, anns)
 	return nil
 }
 
@@ -1747,6 +1788,8 @@ func (s *Server) getRun(w http.ResponseWriter, r *http.Request, u *store.User) e
 		d.Jobs = append(d.Jobs, x)
 	}
 	if reps, err := s.F.RunReports(r.Context(), u, rp, run); err == nil && len(reps) > 0 {
+		sum := forge.SummarizeReports(reps)
+		d.ReportSummary = &sum
 		d.Reports = toJobReports(reps)
 	}
 	writeJSON(w, 200, d)
@@ -1763,6 +1806,21 @@ func (s *Server) listRunReports(w http.ResponseWriter, r *http.Request, u *store
 		return err
 	}
 	writeJSON(w, 200, toJobReports(reps))
+	return nil
+}
+
+func (s *Server) listReportTrends(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	trends, err := s.F.ReportTrends(r.Context(), u, rp, q.Get("ref"), q.Get("pipeline"), limit)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, trends)
 	return nil
 }
 

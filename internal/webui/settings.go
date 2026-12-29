@@ -110,7 +110,8 @@ func newHookForm(h *store.Webhook) hookForm { return hookForm{Webhook: h, All: f
 
 type envForm struct {
 	store.Environment
-	Secrets []forge.SecretInfo
+	Secrets   []forge.SecretInfo
+	Variables []store.EnvironmentVariable
 }
 
 func splitListField(s string) []string {
@@ -219,7 +220,8 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 			if err != nil {
 				return err
 			}
-			d.Environments = append(d.Environments, envForm{Environment: e, Secrets: ss})
+			vs, _ := u.F.EnvironmentVariables(ctx, p.Me, rp, e.Name)
+			d.Environments = append(d.Environments, envForm{Environment: e, Secrets: ss, Variables: vs})
 		}
 	case "mirrors":
 		ms, err := u.F.Mirrors(ctx, p.Me, rp)
@@ -356,14 +358,24 @@ func (u *UI) saveEnvironment(r *http.Request, p page, do string) error {
 		if err != nil {
 			return err
 		}
+		reqApp := 1
+		if s := line(r, "required_approvals"); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil {
+				return errors.New("required approvals must be a number")
+			}
+			reqApp = n
+		}
 		_, err = u.F.SetEnvironment(ctx, p.Me, rp, store.Environment{
-			Name:             line(r, "name"),
-			URL:              line(r, "url"),
-			Refs:             splitListField(text(r, "refs")),
-			Approvers:        splitListField(text(r, "approvers")),
-			WaitSeconds:      wait,
-			AllowSelfApprove: ticked(r, "allow_self_approve"),
-			ProtectedOnly:    ticked(r, "protected_only"),
+			Name:              line(r, "name"),
+			URL:               line(r, "url"),
+			Refs:              splitListField(text(r, "refs")),
+			Approvers:         splitListField(text(r, "approvers")),
+			RequiredApprovals: reqApp,
+			WaitSeconds:       wait,
+			AllowSelfApprove:  ticked(r, "allow_self_approve"),
+			ProtectedOnly:     ticked(r, "protected_only"),
+			Locked:            ticked(r, "locked"),
 		})
 		return err
 	case "remove":
@@ -372,6 +384,10 @@ func (u *UI) saveEnvironment(r *http.Request, p page, do string) error {
 		return u.F.SetEnvironmentSecret(ctx, p.Me, rp, line(r, "env"), line(r, "name"), text(r, "value"))
 	case "secret-remove":
 		return u.F.DeleteEnvironmentSecret(ctx, p.Me, rp, line(r, "file"), r.PostFormValue("id"))
+	case "var-set":
+		return u.F.SetEnvironmentVariable(ctx, p.Me, rp, line(r, "env"), line(r, "name"), text(r, "value"))
+	case "var-remove":
+		return u.F.DeleteEnvironmentVariable(ctx, p.Me, rp, line(r, "file"), r.PostFormValue("id"))
 	}
 	return store.ErrNotFound
 }
@@ -382,7 +398,8 @@ func (u *UI) saveRule(r *http.Request, p page, do string) error {
 	case "set":
 		rule := protect.Rule{Pattern: line(r, "pattern"), Push: r.PostFormValue("push"), Checks: strings.Split(line(r, "checks"), ","),
 			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"),
-			RequireSigned: ticked(r, "signed"), MergeResult: ticked(r, "merge_result"), AdminBypass: ticked(r, "bypass")}
+			RequireSigned: ticked(r, "signed"), MergeResult: ticked(r, "merge_result"), AdminBypass: ticked(r, "bypass"),
+			BlockOnSecrets: ticked(r, "block_secrets"), BlockOnTestFailures: ticked(r, "block_test_failures")}
 		if ticked(r, "tags") {
 			rule.Pattern = protect.TagPattern(rule.Pattern)
 		}
@@ -391,6 +408,34 @@ func (u *UI) saveRule(r *http.Request, p page, do string) error {
 			if rule.Approvals, err = strconv.Atoi(n); err != nil {
 				return errors.New("required approvals must be a number")
 			}
+		}
+		if s := line(r, "max_critical_vulns"); s != "" {
+			v, err := strconv.Atoi(s)
+			if err != nil {
+				return errors.New("max critical vulnerabilities must be a number")
+			}
+			rule.MaxCriticalVulns = &v
+		}
+		if s := line(r, "max_high_vulns"); s != "" {
+			v, err := strconv.Atoi(s)
+			if err != nil {
+				return errors.New("max high vulnerabilities must be a number")
+			}
+			rule.MaxHighVulns = &v
+		}
+		if s := line(r, "min_coverage"); s != "" {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return errors.New("minimum coverage must be a number")
+			}
+			rule.MinCoverage = &v
+		}
+		if s := line(r, "max_coverage_drop"); s != "" {
+			v, err := strconv.ParseFloat(s, 64)
+			if err != nil {
+				return errors.New("max coverage drop must be a number")
+			}
+			rule.MaxCoverageDrop = &v
 		}
 		if err := rule.Validate(); err != nil {
 			return err

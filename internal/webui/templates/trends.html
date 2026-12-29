@@ -1,0 +1,34 @@
+{{define "content"}}
+<div class="bar">
+  <h1>Report trends</h1>
+  <span class="grow"></span>
+  <a class="btn" href="{{path .Repo.Path}}/runs">Pipelines</a>
+  <a class="btn" href="{{path .Repo.Path}}/deployments">Deployments</a>
+</div>
+<form method="get" class="bar">
+  <input name="ref" value="{{.Ref}}" placeholder="Branch (e.g. main)" aria-label="Branch">
+  <input name="pipeline" value="{{.Pipeline}}" placeholder="Pipeline name" aria-label="Pipeline">
+  <button class="btn">Filter</button>
+</form>
+{{if .Trends}}
+<div class="card scroll">
+<table class="files-t">
+  <thead><tr><th>Run</th><th>Ref</th><th>Commit</th><th class="num">Tests</th><th class="num">Failed</th><th class="num">Coverage</th><th class="num">Crit/High</th><th class="num">Secrets</th><th class="num">SBOM</th><th class="num">When</th></tr></thead>
+  <tbody>
+  {{range .Trends}}<tr>
+    <td><a href="{{path (printf "%s/runs/%d" $.Repo.Path .RunNumber)}}">{{.Pipeline}} #{{.RunNumber}}</a></td>
+    <td><code>{{ref .Ref}}</code></td>
+    <td><code>{{sha .SHA}}</code></td>
+    <td class="num">{{.Tests}}</td>
+    <td class="num">{{if .Failed}}<span class="bad-t">{{.Failed}}</span>{{else}}0{{end}}</td>
+    <td class="num">{{if gt .Lines 0}}{{printf "%.1f%%" (pct .Covered .Lines)}}{{else}}-{{end}}</td>
+    <td class="num">{{if or .VulnCritical .VulnHigh}}<span class="bad-t">{{.VulnCritical}}/{{.VulnHigh}}</span>{{else}}0/0{{end}}</td>
+    <td class="num">{{if .Secrets}}<span class="bad-t">{{.Secrets}}</span>{{else}}0{{end}}</td>
+    <td class="num">{{.SBOMComponents}}</td>
+    <td class="num">{{template "time" .CreatedAt}}</td>
+  </tr>{{end}}
+  </tbody>
+</table>
+</div>
+{{else}}<p class="empty">No historical report trends recorded yet. Push runs with <code>reports:</code> populate trends automatically.</p>{{end}}
+{{end}}
