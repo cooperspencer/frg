@@ -321,6 +321,10 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		if rerr != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(rerr).Msg("deleting old test reports")
 		}
+		stoppedEnvs, prunedEnvs, eerr := f.ExpireEnvironments(ctx)
+		if eerr != nil && ctx.Err() == nil {
+			f.Log.Warn().Err(eerr).Msg("expiring old review environments")
+		}
 		var expiredPkgs int64
 		if f.Cfg.Packages.Enabled {
 			var perr error
@@ -329,8 +333,8 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 				f.Log.Warn().Err(perr).Msg("expiring old packages")
 			}
 		}
-		if logs+artifacts+caches+reports > 0 || expiredPkgs > 0 {
-			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("caches", caches).Int("reports", reports).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, caches, reports and package versions")
+		if logs+artifacts+caches+reports+stoppedEnvs > 0 || expiredPkgs+prunedEnvs > 0 {
+			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("caches", caches).Int("reports", reports).Int("stopped_envs", stoppedEnvs).Int64("pruned_envs", prunedEnvs).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, caches, reports, environments and package versions")
 		}
 		select {
 		case <-ctx.Done():

@@ -628,11 +628,18 @@ func (s *Service) check(name string) error {
 	return nil
 }
 
+// MaxEnvironmentAutoStop caps a review environment's auto_stop_in duration.
+const MaxEnvironmentAutoStop = 30 * 24 * time.Hour
+
 // EnvironmentRef configures a job's deployment environment:
-// `environment: production` or `environment: {name: production, url: https://...}`.
+// `environment: production` or
+// `environment: {name: review/pr-$FRG_PR_NUMBER, url: https://..., action: start, on_stop: stop_review, auto_stop_in: 72h}`.
 type EnvironmentRef struct {
-	Name string `yaml:"name" json:"name"`
-	URL  string `yaml:"url" json:"url,omitempty"`
+	Name       string `yaml:"name" json:"name"`
+	URL        string `yaml:"url" json:"url,omitempty"`
+	Action     string `yaml:"action" json:"action,omitempty"`             // start (default) | stop | prepare | verify
+	OnStop     string `yaml:"on_stop" json:"on_stop,omitempty"`           // cleanup job key in the same pipeline
+	AutoStopIn string `yaml:"auto_stop_in" json:"auto_stop_in,omitempty"` // duration e.g. 24h, 72h (max 30d)
 }
 
 func (e *EnvironmentRef) UnmarshalYAML(n *yaml.Node) error {
@@ -642,6 +649,45 @@ func (e *EnvironmentRef) UnmarshalYAML(n *yaml.Node) error {
 	}
 	type raw EnvironmentRef
 	return n.Decode((*raw)(e))
+}
+
+// ValidEnvironmentName validates a static or hierarchical environment name
+// (e.g. "production", "staging", "review/pr-42"). Up to two slash-separated
+// segments are allowed, each matching store.ValidName.
+func ValidEnvironmentName(raw string) error {
+	name := strings.TrimSpace(raw)
+	if name == "" || len(name) > 100 {
+		return fmt.Errorf("environment name %q must be 1..100 characters", clip(raw))
+	}
+	segs := strings.Split(name, "/")
+	if len(segs) > 2 {
+		return fmt.Errorf("environment name %q may have at most one '/' separator", clip(raw))
+	}
+	for _, seg := range segs {
+		if err := store.ValidName(seg); err != nil {
+			return fmt.Errorf("environment name %q: %w", clip(raw), err)
+		}
+	}
+	return nil
+}
+
+// ExpandEnvVars replaces supported runtime placeholders ($FRG_PR_NUMBER,
+// $FRG_BRANCH, $FRG_REF_SLUG) inside dynamic environment names and URLs.
+func ExpandEnvVars(s string, vars map[string]string) string {
+	for k, v := range vars {
+		s = strings.ReplaceAll(s, "${"+k+"}", v)
+		s = strings.ReplaceAll(s, "$"+k, v)
+	}
+	return s
+}
+
+func replaceEnvPlaceholdersForCheck(s string) string {
+	return ExpandEnvVars(s, map[string]string{
+		"FRG_PR_NUMBER": "1",
+		"FRG_BRANCH":    "branch",
+		"FRG_REF_SLUG":  "branch",
+		"FRG_SHA":       "abcdef0",
+	})
 }
 
 // ValidEnvironmentURL validates an optional deployment environment URL.
@@ -657,7 +703,8 @@ func ValidEnvironmentURL(raw string) error {
 			return fmt.Errorf("environment url contains whitespace or control characters")
 		}
 	}
-	u, err := url.Parse(raw)
+	probe := replaceEnvPlaceholdersForCheck(raw)
+	u, err := url.Parse(probe)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return fmt.Errorf("environment url %q must be an http:// or https:// URL", clip(raw))
 	}
@@ -1099,9 +1146,12 @@ type JobSpec struct {
 	When             string            `json:"when,omitempty"`
 	Delay            time.Duration     `json:"delay,omitempty"`
 	Retry            *Retry            `json:"retry,omitempty"`
-	Environment      string            `json:"environment,omitempty"`
-	EnvironmentURL   string            `json:"environment_url,omitempty"`
-	Deployment       bool              `json:"deployment,omitempty"`
+	Environment         string            `json:"environment,omitempty"`
+	EnvironmentURL      string            `json:"environment_url,omitempty"`
+	EnvironmentAction   string            `json:"environment_action,omitempty"`
+	EnvironmentOnStop   string            `json:"environment_on_stop,omitempty"`
+	EnvironmentAutoStop time.Duration     `json:"environment_auto_stop,omitempty"`
+	Deployment          bool              `json:"deployment,omitempty"`
 	Always           bool              `json:"always,omitempty"`
 	Trigger          *JobTrigger       `json:"trigger,omitempty"`
 	// Fork: the job runs code from a fork's pull request — no secrets, and
@@ -1374,9 +1424,29 @@ func (p *Pipeline) validate() error {
 			if strings.IndexByte(j.Environment.Name, 0) >= 0 || strings.IndexByte(j.Environment.URL, 0) >= 0 {
 				return fmt.Errorf("job %q: environment contains NUL byte", k)
 			}
+			switch j.Environment.Action {
+			case "", "start", "stop", "prepare", "verify":
+			default:
+				return fmt.Errorf("job %q: environment.action must be start, stop, prepare, or verify", k)
+			}
+			if j.Environment.OnStop != "" {
+				stopJob, ok := p.Jobs[j.Environment.OnStop]
+				if !ok {
+					return fmt.Errorf("job %q: environment.on_stop references unknown job %q", k, j.Environment.OnStop)
+				}
+				if stopJob.Environment == nil || stopJob.Environment.Action != "stop" {
+					return fmt.Errorf("job %q: environment.on_stop job %q must declare environment.action: stop", k, j.Environment.OnStop)
+				}
+			}
+			if j.Environment.AutoStopIn != "" {
+				d, err := time.ParseDuration(j.Environment.AutoStopIn)
+				if err != nil || d < time.Minute || d > MaxEnvironmentAutoStop {
+					return fmt.Errorf("job %q: environment.auto_stop_in must be between 1m and %s", k, MaxEnvironmentAutoStop)
+				}
+			}
 			for _, cell := range j.cells() {
-				en := interpolate(j.Environment.Name, cell)
-				if err := store.ValidName(en); err != nil {
+				en := replaceEnvPlaceholdersForCheck(interpolate(j.Environment.Name, cell))
+				if err := ValidEnvironmentName(en); err != nil {
 					return fmt.Errorf("job %q environment %q: %w", k, en, err)
 				}
 				eu := interpolate(j.Environment.URL, cell)
@@ -1834,10 +1904,16 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				} else if j.Timeout != "" {
 					timeout, _ = time.ParseDuration(j.Timeout)
 				}
-				envName, envURL := "", ""
+				envName, envURL, envAction, envOnStop := "", "", "", ""
+				var envAutoStop time.Duration
 				if j.Environment != nil {
 					envName = interpolate(j.Environment.Name, cell)
 					envURL = interpolate(j.Environment.URL, cell)
+					envAction = j.Environment.Action
+					envOnStop = j.Environment.OnStop
+					if j.Environment.AutoStopIn != "" {
+						envAutoStop, _ = time.ParseDuration(j.Environment.AutoStopIn)
+					}
 				}
 				cond := j.If
 				when := j.When
@@ -1881,7 +1957,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 					Labels: labels, Needs: j.Needs, Matrix: cell, Paths: j.Paths, ParallelIndex: pIdx, ParallelTotal: pTot,
 					Condition: cond, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Interruptible: interruptible, ResourceGroup: j.ResourceGroup,
 					Always: cond == "always" || j.When == "always",
-					When:   when, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, Deployment: j.Deployment, Trigger: j.Trigger.expand(cell),
+					When:   when, Delay: delay, Retry: j.Retry, Environment: envName, EnvironmentURL: envURL, EnvironmentAction: envAction, EnvironmentOnStop: envOnStop, EnvironmentAutoStop: envAutoStop, Deployment: j.Deployment, Trigger: j.Trigger.expand(cell),
 				})
 			}
 		}

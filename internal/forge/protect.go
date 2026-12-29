@@ -181,6 +181,7 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 		return err
 	}
 	apply()
+	f.stopReviewEnvironmentsForRef(ctx, actor, r, ref, "branch deleted")
 	return nil
 }
 

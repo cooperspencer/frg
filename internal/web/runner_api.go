@@ -365,12 +365,29 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	if run.BaseSHA != "" {
 		env["FRG_PR_BASE_SHA"] = run.BaseSHA
 	}
-	if spec.Environment != "" {
-		env["FRG_ENVIRONMENT"] = spec.Environment
+	if j.Environment != "" || spec.Environment != "" {
+		envName := j.Environment
+		if envName == "" {
+			envName = spec.Environment
+		}
+		env["FRG_ENVIRONMENT"] = envName
 		if dep, err := s.F.Store.DeploymentByJob(ctx, j.ID); err == nil && dep.URL != "" {
 			env["FRG_ENVIRONMENT_URL"] = dep.URL
+		} else if j.EnvironmentURL != "" {
+			env["FRG_ENVIRONMENT_URL"] = j.EnvironmentURL
 		} else if spec.EnvironmentURL != "" {
 			env["FRG_ENVIRONMENT_URL"] = spec.EnvironmentURL
+		}
+		if envVars, err := s.F.AssignmentEnvironmentVars(ctx, repo, run, j, spec); err == nil && len(envVars) > 0 {
+			if spec.Env == nil {
+				spec.Env = map[string]string{}
+			}
+			for k, v := range envVars {
+				if _, reserved := env[k]; !reserved {
+					env[k] = v
+					spec.Env[k] = v
+				}
+			}
 		}
 	}
 	if run.ParentRunID > 0 {
