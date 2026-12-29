@@ -96,6 +96,7 @@ func TestDockerExecutorDebugExec(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "exec_args.txt")
 	envFile := filepath.Join(dir, "exec_host_env.txt")
+	cleanupFile := filepath.Join(dir, "cleanup.txt")
 	fakeDocker := filepath.Join(dir, "docker")
 	script := `#!/bin/sh
 set -e
@@ -105,6 +106,7 @@ case "$cmd" in
     exit 0
     ;;
   exec)
+    ` + skipEmptyWorkspace(cleanupFile) + `
     printf '%s\n' "$@" > "` + argsFile + `"
     env > "` + envFile + `"
     shift # exec
@@ -129,7 +131,7 @@ esac
 		bin:   fakeDocker,
 		name:  "frg-job-debug-test",
 		image: "alpine:3",
-		ws:    dir,
+		ws:    t.TempDir(), // not dir: Stop deletes it
 		env: map[string]string{
 			"DOCKER_HOST": "tcp://untrusted.invalid:2375",
 		},
@@ -188,4 +190,5 @@ esac
 	if _, err := d.DebugExec(context.Background(), ci.DebugSessionRequest{ID: "post"}); err == nil {
 		t.Fatal("expected error after Stop")
 	}
+	wantEmptyWorkspace(t, cleanupFile)
 }

@@ -14,6 +14,21 @@ import (
 	"github.com/cooperspencer/frg/internal/ci"
 )
 
+// skipEmptyWorkspace is a line for a fake docker CLI that runs what it is given:
+// Stop's cleanup script is written to file instead. It must never run here,
+// because /workspace is this very checkout when the tests are a job of frg's CI.
+func skipEmptyWorkspace(file string) string {
+	return `case "$*" in *"` + emptyWorkspace + `"*) printf '%s\n' "$*" > "` + file + `"; exit 0 ;; esac`
+}
+
+// wantEmptyWorkspace checks that Stop asked for the cleanup.
+func wantEmptyWorkspace(t *testing.T, file string) {
+	t.Helper()
+	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), emptyWorkspace) {
+		t.Errorf("Stop didn't empty the workspace: %q, %v", b, err)
+	}
+}
+
 // TestDockerExecutorIsolatesHostEnv verifies that untrusted job environment
 // variables (such as DOCKER_HOST, DOCKER_CONFIG, LD_PRELOAD, or secrets) are
 // never placed into the host docker CLI's process environment or argv, while
@@ -32,6 +47,7 @@ func TestDockerExecutorIsolatesHostEnv(t *testing.T) {
 	envFilePermFile := filepath.Join(dir, "envfile_perm.txt")
 	execEnvDump := filepath.Join(dir, "exec_host_env.txt")
 	execArgsDump := filepath.Join(dir, "exec_args.txt")
+	cleanupFile := filepath.Join(dir, "cleanup.txt")
 
 	fakeDocker := filepath.Join(dir, "docker")
 	script := `#!/bin/sh
@@ -56,6 +72,7 @@ case "$cmd" in
     exit 0
     ;;
   exec)
+    ` + skipEmptyWorkspace(cleanupFile) + `
     env > "` + execEnvDump + `"
     printf '%s\n' "$@" > "` + execArgsDump + `"
     # Shift past: exec [-i] <container> sh -e -c <script>
@@ -83,7 +100,7 @@ esac
 		bin:    fakeDocker,
 		name:   "forge-test-job",
 		image:  "alpine:3",
-		ws:     dir,
+		ws:     t.TempDir(), // not dir: Stop deletes it
 		memory: "2g",
 		cpus:   "1.5",
 		env: map[string]string{
@@ -98,7 +115,6 @@ esac
 	if err := d.Start(context.Background(), io.Discard); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	defer d.Stop()
 
 	// 1. Host docker run process must NOT see any job env vars or FRG_RUNNER_TOKEN.
 	hostEnvBytes, err := os.ReadFile(envDump)
@@ -196,6 +212,9 @@ esac
 	if strings.Contains(string(execArgs), "BEGIN KEY") {
 		t.Errorf("docker exec argv leaked multi-line secret")
 	}
+
+	d.Stop()
+	wantEmptyWorkspace(t, cleanupFile)
 }
 
 func TestDockerExecutorCapabilities(t *testing.T) {

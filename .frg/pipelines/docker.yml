@@ -81,13 +81,13 @@ jobs:
           AMD64="${FRG_REGISTRY}/${IMG}:${BASE_TAG}-amd64"
           ARM64="${FRG_REGISTRY}/${IMG}:${BASE_TAG}-arm64"
           TARGET="${FRG_REGISTRY}/${IMG}:${BASE_TAG}"
-          docker manifest create --amend "$TARGET" "$AMD64" "$ARM64"
-          docker manifest push --purge "$TARGET"
+          # Not "docker manifest create": it refuses images from runners whose Docker
+          # uses the containerd image store, which pushes an index with attestations.
+          docker buildx imagetools create -t "$TARGET" "$AMD64" "$ARM64"
           case "${FRG_TAG:-}" in
             v*-*) ;;
             v*)
               LATEST="${FRG_REGISTRY}/${IMG}:latest"
-              docker manifest create --amend "$LATEST" "$AMD64" "$ARM64"
-              docker manifest push --purge "$LATEST"
+              docker buildx imagetools create -t "$LATEST" "$AMD64" "$ARM64"
               ;;
           esac
