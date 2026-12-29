@@ -67,8 +67,11 @@ func (f *Forge) ResetMFA(ctx context.Context, actor, target *store.User) error {
 	if actor == nil || (actor.ID != target.ID && !actor.SiteAdmin()) {
 		return ErrForbidden
 	}
-	f.Log.Info().Str("user", target.Name).Str("by", actor.Name).Msg("second factor reset")
-	return f.Store.ResetMFA(ctx, target.ID)
+	if err := f.Store.ResetMFA(ctx, target.ID); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, actor, "mfa.reset", target.Name, "ok", "", "")
+	return nil
 }
 
 // ---------------------------------------------------------------- authenticator app (RFC 6238)
@@ -124,22 +127,47 @@ func digits(code string) string {
 	return strings.NewReplacer(" ", "", "-", "", "\u00a0", "").Replace(code)
 }
 
+func (f *Forge) takeMFATry(ctx context.Context, userID int64) error {
+	if f.Store != nil {
+		ok, err := f.Store.TakeMFAAttempt(ctx, userID, maxTries, mfaWindow)
+		if err == nil {
+			if !ok {
+				f.AuditEvent(ctx, nil, "mfa.lockout", fmt.Sprintf("user:%d", userID), "denied", "", "too many failed MFA attempts")
+				return ErrTooManyTries
+			}
+			return nil
+		}
+	}
+	return f.mfaTries.take(userID)
+}
+
+func (f *Forge) clearMFATry(ctx context.Context, userID int64) {
+	if f.Store != nil {
+		_ = f.Store.ClearMFAAttempts(ctx, userID)
+	}
+	f.mfaTries.clear(userID)
+}
+
 // EnableTOTP stores a new secret once a code proves that the app has it.
 func (f *Forge) EnableTOTP(ctx context.Context, u *store.User, secret, code string) error {
-	if err := f.mfaTries.take(u.ID); err != nil {
+	if err := f.takeMFATry(ctx, u.ID); err != nil {
 		return err
 	}
 	step, ok := matchTOTP(secret, digits(code), time.Now())
 	if !ok {
 		return ErrCode
 	}
-	f.mfaTries.clear(u.ID)
-	return f.Store.SetTOTP(ctx, u.ID, f.box.Seal(secret, totpAD(u.ID)), step)
+	f.clearMFATry(ctx, u.ID)
+	if err := f.Store.SetTOTP(ctx, u.ID, f.box.Seal(secret, totpAD(u.ID)), step); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, u, "mfa.totp_enabled", u.Name, "ok", "", "")
+	return nil
 }
 
 // CheckTOTP checks a code of a user's app and uses it up.
 func (f *Forge) CheckTOTP(ctx context.Context, userID int64, code string) (bool, error) {
-	if err := f.mfaTries.take(userID); err != nil {
+	if err := f.takeMFATry(ctx, userID); err != nil {
 		return false, err
 	}
 	sealed, err := f.Store.TOTP(ctx, userID)
@@ -155,7 +183,7 @@ func (f *Forge) CheckTOTP(ctx context.Context, userID int64, code string) (bool,
 		return false, nil
 	}
 	if ok, err = f.Store.UseTOTPStep(ctx, userID, step); ok {
-		f.mfaTries.clear(userID)
+		f.clearMFATry(ctx, userID)
 	}
 	return ok, err
 }
@@ -203,12 +231,13 @@ func (f *Forge) NewRecoveryCodes(ctx context.Context, userID int64) ([]string, e
 
 // UseRecoveryCode checks a code and uses it up.
 func (f *Forge) UseRecoveryCode(ctx context.Context, userID int64, code string) (bool, error) {
-	if err := f.mfaTries.take(userID); err != nil {
+	if err := f.takeMFATry(ctx, userID); err != nil {
 		return false, err
 	}
 	ok, err := f.Store.UseRecoveryCode(ctx, userID, strings.ToLower(digits(code)))
 	if ok {
-		f.mfaTries.clear(userID)
+		f.clearMFATry(ctx, userID)
+		f.AuditEvent(ctx, nil, "mfa.recovery_used", fmt.Sprintf("user:%d", userID), "ok", "", "")
 	}
 	return ok, err
 }

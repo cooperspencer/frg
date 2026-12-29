@@ -421,9 +421,13 @@ exec '` + strings.ReplaceAll(exe, "'", `'\''`) + `' hook pre-receive
 // lists on stdin to the server, then to the repository's own hook, if any.
 const PostReceiveScript = `#!/bin/sh
 # installed by frg: tells the server which refs a push changed
-cat > "$` + EnvUpdates + `" || exit 1
+upd="$` + EnvUpdates + `"
+cat > "$upd" || exit 1
 own="${GIT_DIR:-.}/hooks/post-receive"
-[ -x "$own" ] && exec "$own" < "$` + EnvUpdates + `"
+if [ -x "$own" ]; then
+	unset ` + EnvUpdates + `
+	exec "$own" < "$upd"
+fi
 exit 0
 `
 

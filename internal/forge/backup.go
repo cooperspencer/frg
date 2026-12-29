@@ -20,6 +20,7 @@ import (
 	"github.com/cooperspencer/frg/internal/filelock"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/secretbox"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
 )
@@ -102,7 +103,11 @@ func Backup(ctx context.Context, cfg *config.Config, log zerolog.Logger, w io.Wr
 		return nil, err
 	}
 	defer lock.Close()
-	b := &backup{Forge: &Forge{Cfg: cfg, Store: live, Log: log}, ctx: ctx, tmp: cfg.Path(".backup"), res: &BackupResult{}, noRefs: map[int64]error{}, repoCfg: map[repoKey]os.FileInfo{}}
+	objs, err := newObjectStore(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("object storage: %w", err)
+	}
+	b := &backup{Forge: &Forge{Cfg: cfg, Store: live, Objects: objs, Log: log}, ctx: ctx, tmp: cfg.Path(".backup"), res: &BackupResult{}, noRefs: map[int64]error{}, repoCfg: map[repoKey]os.FileInfo{}}
 	if err := os.RemoveAll(b.tmp); err != nil { // of one that was killed
 		return nil, err
 	}
@@ -393,15 +398,30 @@ func (b *backup) rel(path string, more ...string) string {
 	return filepath.ToSlash(p)
 }
 
-// writeFiles writes packages, LFS objects, artifacts and logs.
+// writeFiles writes packages, LFS objects, artifacts, caches and logs.
 func (b *backup) writeFiles() error {
 	files, err := b.storedFiles(b.ctx, b.snap)
 	if err != nil {
 		return err
 	}
 	for _, s := range files {
-		err := b.out.file(b.rel(s.path), s.path)
-		if errors.Is(err, os.ErrNotExist) {
+		var err error
+		if b.Objects != nil && s.key != "" {
+			rc, sz, oerr := b.Objects.Open(b.ctx, s.key)
+			if oerr != nil {
+				err = oerr
+			} else {
+				modTime := time.Now()
+				if info, serr := b.Objects.Stat(b.ctx, s.key); serr == nil && !info.ModTime.IsZero() {
+					modTime = info.ModTime
+				}
+				err = b.out.add(s.key, rc, sz, modTime)
+				_ = rc.Close()
+			}
+		} else {
+			err = b.out.file(b.rel(s.path), s.path)
+		}
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrNotFound) {
 			if s.gone(b.ctx, b.Store) {
 				b.res.Deleted = append(b.res.Deleted, s.what)
 			} else {
@@ -437,35 +457,47 @@ func (b *backup) writeFiles() error {
 
 // storedFile is a file that the database knows about.
 type storedFile struct {
-	what, path string
-	size       int64
-	sha256     string // "" if unknown
-	gone       func(context.Context, *store.Store) bool
+	what, path, key string
+	size            int64
+	sha256          string // "" if unknown
+	gone            func(context.Context, *store.Store) bool
 }
 
 func (f *Forge) storedFiles(ctx context.Context, st *store.Store) ([]storedFile, error) {
 	blobs, err1 := st.AllPackageBlobs(ctx)
 	objects, err2 := st.AllLFSObjects(ctx)
 	artifacts, err3 := st.AllArtifacts(ctx)
-	if err := errors.Join(err1, err2, err3); err != nil {
+	caches, err4 := st.AllCaches(ctx)
+	if err := errors.Join(err1, err2, err3, err4); err != nil {
 		return nil, err
 	}
 	var out []storedFile
 	for _, o := range blobs {
-		out = append(out, storedFile{"package data " + o.ID, f.BlobPath(o.ID), o.Size, strings.TrimPrefix(o.ID, "sha256:"),
+		out = append(out, storedFile{"package data " + o.ID, f.BlobPath(o.ID), f.BlobKey(o.ID), o.Size, strings.TrimPrefix(o.ID, "sha256:"),
 			func(ctx context.Context, st *store.Store) bool {
 				_, err := st.BlobSize(ctx, o.ID)
 				return errors.Is(err, store.ErrNotFound)
 			}})
 	}
 	for _, o := range objects {
-		out = append(out, storedFile{"LFS object " + o.ID, f.lfsPath(o.ID), o.Size, o.ID,
+		out = append(out, storedFile{"LFS object " + o.ID, f.lfsPath(o.ID), f.lfsKey(o.ID), o.Size, o.ID,
 			func(ctx context.Context, st *store.Store) bool { return !st.LFSObjectKnown(ctx, o.ID) }})
 	}
 	for _, a := range artifacts {
-		out = append(out, storedFile{fmt.Sprintf("artifact %s of job %d", a.Name, a.JobID), f.ArtifactPath(&a), a.Size, a.SHA256,
+		out = append(out, storedFile{fmt.Sprintf("artifact %s of job %d", a.Name, a.JobID), f.ArtifactPath(&a), f.ArtifactKey(&a), a.Size, a.SHA256,
 			func(ctx context.Context, st *store.Store) bool {
 				_, err := st.ArtifactByID(ctx, a.ID)
+				return errors.Is(err, store.ErrNotFound)
+			}})
+	}
+	for _, c := range caches {
+		if c.StorageKey == "" {
+			continue
+		}
+		cid := c.ID
+		out = append(out, storedFile{fmt.Sprintf("CI cache %s", c.CacheKey), f.Cfg.Path(filepath.FromSlash(c.StorageKey)), c.StorageKey, c.Size, c.SHA256,
+			func(ctx context.Context, st *store.Store) bool {
+				_, err := st.CacheByID(ctx, cid)
 				return errors.Is(err, store.ErrNotFound)
 			}})
 	}

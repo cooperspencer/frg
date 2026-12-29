@@ -97,12 +97,21 @@ func parseFilterAt(s string, depth int) (*Packet, string, error) {
 	}
 
 	var attr, op, rawVal string
-	for _, candidate := range []string{">=", "<=", "~=", "="} {
-		if i := strings.Index(item, candidate); i > 0 {
-			attr = item[:i]
-			op = candidate
-			rawVal = item[i+len(candidate):]
-			break
+	// RFC 4515: locate the first '=' and inspect only the immediately preceding
+	// character so values containing '>=', '<=', or '~=' (e.g. uid=foo>=bar)
+	// cannot hijack the filter operator or attribute name.
+	if eq := strings.IndexByte(item, '='); eq > 0 {
+		switch item[eq-1] {
+		case '>', '<', '~':
+			if eq > 1 {
+				attr = item[:eq-1]
+				op = item[eq-1 : eq+1]
+				rawVal = item[eq+1:]
+			}
+		default:
+			attr = item[:eq]
+			op = "="
+			rawVal = item[eq+1:]
 		}
 	}
 	if attr == "" || op == "" {

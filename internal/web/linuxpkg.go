@@ -94,11 +94,27 @@ func (s *Server) linuxOwner(w http.ResponseWriter, r *http.Request) (forge.PkgAc
 		writeErr(w, store.ErrNotFound)
 		return forge.PkgActor{}, nil, false
 	}
+	// Reject unauthorized write/upload requests BEFORE staging potentially large
+	// uploads to disk or parsing untrusted archive headers.
+	if !isRead && !s.F.CanStagePackageUpload(r.Context(), a, owner) {
+		writeErr(w, forge.ErrForbidden)
+		return forge.PkgActor{}, nil, false
+	}
 	return a, owner, true
 }
 
-func (s *Server) serveSigningKey(w http.ResponseWriter, r *http.Request, owner *store.User, kind string) {
-	k, err := s.F.SigningPublicKey(r.Context(), owner, kind)
+func (s *Server) serveSigningKey(w http.ResponseWriter, r *http.Request, a forge.PkgActor, owner *store.User, kind string) {
+	// Never trigger expensive RSA-3072 / OpenPGP key generation on unauthenticated
+	// or unauthorized GET requests; only owner/org-admin/site-admin may lazily create.
+	var (
+		k   *store.PkgSigningKey
+		err error
+	)
+	if a.User != nil && s.F.CanManageOwnerSecrets(r.Context(), a.User, owner) {
+		k, err = s.F.SigningPublicKey(r.Context(), owner, kind)
+	} else {
+		k, err = s.F.ExistingSigningPublicKey(r.Context(), owner, kind)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -151,7 +167,7 @@ func (s *Server) debianDispatch(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		s.serveSigningKey(w, r, owner, store.SigningKeyPGP)
+		s.serveSigningKey(w, r, a, owner, store.SigningKeyPGP)
 		return
 	}
 
@@ -314,7 +330,7 @@ func (s *Server) rpmDispatch(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		s.serveSigningKey(w, r, owner, store.SigningKeyPGP)
+		s.serveSigningKey(w, r, a, owner, store.SigningKeyPGP)
 		return
 	}
 
@@ -449,7 +465,7 @@ func (s *Server) alpineDispatch(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		s.serveSigningKey(w, r, owner, store.SigningKeyRSA)
+		s.serveSigningKey(w, r, a, owner, store.SigningKeyRSA)
 		return
 	}
 

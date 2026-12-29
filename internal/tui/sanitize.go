@@ -268,6 +268,9 @@ func (s *Sanitizer) step(out []byte, b byte) []byte {
 			s.st = sanStrEsc
 		case 0xc2:
 			s.st = sanStrC2
+		case '\n':
+			s.st = sanGround
+			out = append(out, '\n')
 		}
 
 	case sanStrEsc:

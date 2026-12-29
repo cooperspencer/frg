@@ -4,24 +4,39 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/cooperspencer/frg/internal/storage"
 )
 
 // readyFor is how long a result of Ready counts: anybody may ask.
 const readyFor = 5 * time.Second
 
 type readiness struct {
-	mu   sync.Mutex
-	at   time.Time
-	last error
+	mu       sync.Mutex
+	at       time.Time
+	last     error
+	draining atomic.Bool
 }
 
-// Ready reports whether the server can do its work: read the database, write
-// files and run git hooks. The error doesn't say more than what is broken; the
-// log does.
+// MarkDraining marks the server as shutting down so /readyz immediately
+// returns 503 to load balancers before listeners stop accepting traffic.
+func (f *Forge) MarkDraining() { f.readiness.draining.Store(true) }
+
+// CloseDebugSessions closes any active hijacked CI interactive debug sessions.
+func (f *Forge) CloseDebugSessions() { f.debug.Close() }
+
+// Ready reports whether the server can do its work: read and write the
+// database, access configured storage, and run git hooks. The error returns
+// only a generic category; full details are logged server-side only.
 func (f *Forge) Ready(ctx context.Context) error {
 	r := &f.readiness
+	if r.draining.Load() {
+		return errors.New("server is shutting down")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if time.Since(r.at) < readyFor {
@@ -32,11 +47,12 @@ func (f *Forge) Ready(ctx context.Context) error {
 	defer cancel()
 	was := r.last
 	r.last = nil
-	for _, c := range []struct {
+	checks := []struct {
 		what  string
 		check func() error
 	}{
 		{"the database can't be read", func() error { return f.Store.Ping(ctx) }},
+		{"the database can't be written to", func() error { return f.Store.PingWrite(ctx) }},
 		{"the data directory can't be written to", f.checkStorage},
 		{"git hooks don't work", func() error {
 			if !f.HooksReady() {
@@ -44,7 +60,17 @@ func (f *Forge) Ready(ctx context.Context) error {
 			}
 			return nil
 		}},
-	} {
+	}
+	if f.Objects != nil && strings.EqualFold(f.Cfg.Storage.Backend, "s3") {
+		checks = append(checks, struct {
+			what  string
+			check func() error
+		}{
+			"object storage is unavailable",
+			func() error { return f.checkObjectStore(ctx) },
+		})
+	}
+	for _, c := range checks {
 		if err := c.check(); err != nil {
 			r.last = errors.New(c.what)
 			if was == nil || was.Error() != c.what {
@@ -67,4 +93,12 @@ func (f *Forge) checkStorage() error {
 	}
 	_, err = t.Write(make([]byte, 4096)) // a full disk still takes empty files
 	return errors.Join(err, t.Close(), os.Remove(t.Name()))
+}
+
+func (f *Forge) checkObjectStore(ctx context.Context) error {
+	_, err := f.Objects.Stat(ctx, ".frg-readyz-probe")
+	if err == nil || errors.Is(err, storage.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }

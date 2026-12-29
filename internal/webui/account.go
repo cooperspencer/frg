@@ -108,7 +108,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 		at += "/" + section
 	}
 	what := section + ":" + r.PostFormValue("do")
-	if what == "keys:add" || what == "keys:access" || what == "tokens:create" { // new ways into the account
+	if what == "keys:add" || what == "keys:access" || what == "tokens:create" || what == "tokens:rotate" || section == "secrets" { // sensitive account controls
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -158,10 +158,26 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 		}
 	case "tokens:create":
 		return u.newToken(w, r)
+	case "tokens:rotate":
+		id, rerr := formID(r)
+		if rerr != nil {
+			return rerr
+		}
+		tok, rerr := u.F.RotateAccessToken(ctx, me, id)
+		if rerr != nil {
+			return rerr
+		}
+		d, derr := u.accountPage(r)
+		if derr != nil {
+			return derr
+		}
+		d.NewToken, d.NewWhat = tok, "rotated token (previous secret revoked immediately)"
+		noStore(w)
+		return u.render(w, 200, "account", d)
 	case "tokens:revoke":
 		var id int64
 		if id, err = formID(r); err == nil {
-			err = u.F.Store.DeleteAccessToken(ctx, me.ID, id)
+			err = u.F.RevokeAccessToken(ctx, me, me, id)
 		}
 	default:
 		err = store.ErrNotFound

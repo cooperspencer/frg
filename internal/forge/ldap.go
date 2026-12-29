@@ -99,18 +99,23 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 	fullName := strings.TrimSpace(entry.First(nameAttr))
 
 	isAdminGroup := false
+	adminKnown := false
 	if cfg.AdminGroupDN != "" {
-		isAdminGroup = f.ldapIsAdminMember(conn, cfg.BindDN, cfg.BindPassword, cfg.AdminGroupDN, entry, uidVal)
+		isAdminGroup, adminKnown = f.ldapIsAdminMember(conn, cfg.BindDN, cfg.BindPassword, cfg.AdminGroupDN, entry, uidVal)
 	}
 
 	subject := strings.TrimSpace(entry.DN)
 	ext, usr, err := f.Store.UserByExternalIdentity(ctx, "ldap", subject)
 	if err == nil {
+		if usr.Suspended {
+			f.AuditEvent(ctx, usr, "auth.ldap", usr.Name, "denied", "", "account suspended")
+			return nil, nil, store.ErrAccountSuspended
+		}
 		if email != "" && email != ext.Email {
 			_ = f.Store.UpdateExternalIdentityEmail(ctx, ext.ID, email)
 			ext.Email = email
 		}
-		if cfg.AdminGroupDN != "" {
+		if cfg.AdminGroupDN != "" && adminKnown {
 			f.syncExternalAdmin(ctx, usr, "ldap", isAdminGroup)
 		}
 		return usr, ext, nil
@@ -128,38 +133,78 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 	if err != nil {
 		return nil, nil, err
 	}
-	f.audit(nil).Str("user", usr.Name).Str("provider", "ldap").Bool("admin", usr.IsAdmin).Msg("user provisioned via external auth")
+	f.AuditEvent(ctx, nil, "user.provision", usr.Name, "ok", "", "provider=ldap")
 	return usr, ext, nil
 }
 
-func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGroupDN string, userEntry ldap.Entry, uid string) bool {
+func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGroupDN string, userEntry ldap.Entry, uid string) (isMember bool, ok bool) {
 	if groups := userEntry.Values("memberOf"); len(groups) > 0 {
 		for _, g := range groups {
 			if sameLDAPDN(g, adminGroupDN) {
-				return true
+				return true, true
 			}
 		}
-		return false
+		return false, true
 	}
-	// Fallback when the directory does not populate memberOf: search the group entry directly.
+	// Fallback when the directory does not populate memberOf: inspect ONLY the
+	// exact adminGroupDN object (baseObject scope = 0), never descendants.
 	if bindDN != "" {
 		if err := conn.Bind(bindDN, bindPassword); err != nil {
-			return false
+			f.Log.Warn().Err(err).Msg("ldap: service bind failed during admin group check; preserving existing admin role")
+			return false, false
 		}
 	}
 	flt := "(|(member=" + ldap.EscapeFilter(userEntry.DN) + ")(uniqueMember=" + ldap.EscapeFilter(userEntry.DN) + ")(memberUid=" + ldap.EscapeFilter(uid) + "))"
-	entries, err := conn.Search(adminGroupDN, flt, []string{"dn"}, 1, int(ldapTimeout/time.Second))
-	return err == nil && len(entries) > 0
+	entries, err := conn.SearchBase(adminGroupDN, flt, []string{"dn"}, 1, int(ldapTimeout/time.Second))
+	if err != nil {
+		f.Log.Warn().Err(err).Msg("ldap: admin group base search failed; preserving existing admin role")
+		return false, false
+	}
+	return len(entries) > 0, true
 }
 
 func sameLDAPDN(a, b string) bool {
 	return normalizeDN(a) == normalizeDN(b)
 }
 
+// normalizeDN normalizes an RFC 4514 Distinguished Name while respecting
+// backslash-escaped commas (\,) and trimming whitespace around RDN separators.
 func normalizeDN(dn string) string {
-	parts := strings.Split(dn, ",")
-	for i, p := range parts {
-		parts[i] = strings.ToLower(strings.TrimSpace(p))
+	var parts []string
+	var cur strings.Builder
+	escaped := false
+	for i := 0; i < len(dn); i++ {
+		c := dn[i]
+		if escaped {
+			cur.WriteByte('\\')
+			cur.WriteByte(c)
+			escaped = false
+			continue
+		}
+		if c == '\\' {
+			escaped = true
+			continue
+		}
+		if c == ',' {
+			parts = append(parts, normalizeRDN(cur.String()))
+			cur.Reset()
+			continue
+		}
+		cur.WriteByte(c)
+	}
+	if escaped {
+		cur.WriteByte('\\')
+	}
+	if cur.Len() > 0 {
+		parts = append(parts, normalizeRDN(cur.String()))
 	}
 	return strings.Join(parts, ",")
+}
+
+func normalizeRDN(rdn string) string {
+	rdn = strings.TrimSpace(rdn)
+	if k, v, ok := strings.Cut(rdn, "="); ok {
+		return strings.ToLower(strings.TrimSpace(k)) + "=" + strings.ToLower(strings.TrimSpace(v))
+	}
+	return strings.ToLower(rdn)
 }

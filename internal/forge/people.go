@@ -17,13 +17,14 @@ import (
 // it). Changes to who may do what are logged with who made them; those to a
 // single repository show up in its activity instead.
 
-// audit starts the log entry for a change made by actor.
+// audit starts the log entry for a change made by actor. It always emits via
+// the dedicated audit logger (tagged "audit": true) regardless of log.level.
 func (f *Forge) audit(actor *store.User) *zerolog.Event {
 	by := "system"
 	if actor != nil {
 		by = actor.Name
 	}
-	return f.Log.Info().Str("by", by)
+	return f.auditLog.Info().Str("by", by)
 }
 
 // UpdateProfile changes the full name and email address of a user (by
@@ -134,8 +135,11 @@ func (f *Forge) CanManageRunner(ctx context.Context, actor *store.User, rn *stor
 		if rn.OwnerID == 0 {
 			return false
 		}
-		role, err := f.Store.OrgRole(ctx, rn.OwnerID, actor.ID)
-		return err == nil && role == "owner"
+		org, err := f.Store.UserByID(ctx, rn.OwnerID)
+		if err != nil || !org.IsOrg {
+			return false
+		}
+		return f.CanManageOrg(ctx, actor, org)
 	case store.RunnerScopeRepo:
 		if rn.RepoID == 0 {
 			return false

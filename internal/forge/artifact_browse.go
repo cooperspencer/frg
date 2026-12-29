@@ -40,12 +40,17 @@ func openArchiveStream(rc io.ReadCloser, compression, name string) (*tar.Reader,
 	}
 	switch comp {
 	case "zstd":
-		zr, err := zstd.NewReader(rc)
+		zr, err := zstd.NewReader(rc,
+			zstd.WithDecoderMaxMemory(32<<20),
+			zstd.WithDecoderMaxWindow(8<<20),
+		)
 		if err != nil {
 			rc.Close()
 			return nil, nil, err
 		}
-		return tar.NewReader(zr), func() error {
+		// Bound total decompressed bytes so skipped or crafted entries cannot
+		// trigger a decompression bomb inside tar.Reader.Next().
+		return tar.NewReader(io.LimitReader(zr, maxBrowseBytes+1)), func() error {
 			zr.Close()
 			return rc.Close()
 		}, nil
@@ -55,7 +60,7 @@ func openArchiveStream(rc io.ReadCloser, compression, name string) (*tar.Reader,
 			rc.Close()
 			return nil, nil, err
 		}
-		return tar.NewReader(gz), func() error {
+		return tar.NewReader(io.LimitReader(gz, maxBrowseBytes+1)), func() error {
 			return errors.Join(gz.Close(), rc.Close())
 		}, nil
 	}
@@ -112,6 +117,10 @@ func (f *Forge) BrowseArtifact(ctx context.Context, actor *store.User, r *store.
 		if len(entries) >= maxBrowseEntries {
 			break
 		}
+		if hdr.Size < 0 || hdr.Size > maxBrowseBytes-scanned {
+			return nil, nil, errors.New("archive exceeds browse expansion limit")
+		}
+		scanned += hdr.Size
 		name, ok := cleanArchiveEntryPath(hdr.Name)
 		if !ok {
 			continue
@@ -125,10 +134,6 @@ func (f *Forge) BrowseArtifact(ctx context.Context, actor *store.User, r *store.
 				IsDir: true,
 			})
 		case tar.TypeReg:
-			if hdr.Size < 0 || hdr.Size > maxBrowseBytes-scanned {
-				return nil, nil, errors.New("archive exceeds browse expansion limit")
-			}
-			scanned += hdr.Size
 			entries = append(entries, ArtifactEntry{
 				Path:  name,
 				Size:  hdr.Size,
@@ -199,15 +204,15 @@ func (f *Forge) OpenArtifactEntry(ctx context.Context, actor *store.User, r *sto
 			_ = closeFn()
 			return nil, nil, 0, store.ErrNotFound
 		}
-		name, valid := cleanArchiveEntryPath(hdr.Name)
-		if !valid || hdr.Typeflag != tar.TypeReg {
-			continue
-		}
 		if hdr.Size < 0 || hdr.Size > maxBrowseBytes-scanned {
 			_ = closeFn()
 			return nil, nil, 0, errors.New("archive exceeds browse expansion limit")
 		}
 		scanned += hdr.Size
+		name, valid := cleanArchiveEntryPath(hdr.Name)
+		if !valid || hdr.Typeflag != tar.TypeReg {
+			continue
+		}
 		if name == cleanTarget {
 			if hdr.Size > maxEntryReadSize {
 				_ = closeFn()

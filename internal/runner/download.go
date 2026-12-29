@@ -81,12 +81,16 @@ func (u *unpacker) file(rel string, mode fs.FileMode, r io.Reader) error {
 }
 
 // localPath joins dir and a name from an artifact, or fails if the name
-// leads outside dir.
+// leads outside dir or targets .git metadata.
 func localPath(dir, name string) (string, error) {
 	if !filepath.IsLocal(filepath.FromSlash(name)) || strings.ContainsAny(name, "\\\x00") {
 		return "", fmt.Errorf("refusing to unpack %q: not a relative path inside the workspace", name)
 	}
-	return stdpath.Join(dir, stdpath.Clean(name)), nil
+	joined := stdpath.Join(dir, stdpath.Clean(name))
+	if joined == ".git" || strings.HasPrefix(joined, ".git/") || strings.Contains(joined, "/.git/") || strings.HasSuffix(joined, "/.git") {
+		return "", fmt.Errorf("refusing to unpack %q: .git metadata cannot be modified by artifacts", name)
+	}
+	return joined, nil
 }
 
 // unpack extracts a .tar.gz archive with directories and regular files only,

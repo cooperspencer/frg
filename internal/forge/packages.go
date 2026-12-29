@@ -137,6 +137,49 @@ func (f *Forge) LinkedRepo(ctx context.Context, owner *store.User, name string) 
 	return r
 }
 
+// CanStagePackageUpload performs an inexpensive pre-staging authorization
+// check before the server streams large package uploads to disk or parses
+// untrusted archive headers. It verifies that a has write capability in owner's
+// namespace (or a non-fork CI job for a repo owned by owner). Per-package
+// authorization is still enforced again on commit once the package name is known.
+func (f *Forge) CanStagePackageUpload(ctx context.Context, a PkgActor, owner *store.User) bool {
+	if a.JobRepo != nil {
+		return !a.JobFork && a.JobRepo.OwnerID == owner.ID
+	}
+	u := a.User
+	if u == nil || u.Suspended {
+		return false
+	}
+	if u.Grant != nil && !u.Grant.Allows(store.ScopePackages, store.AccessWrite) {
+		return false
+	}
+	if u.SiteAdmin() && (u.Grant == nil || len(u.Grant.Repos) == 0 || u.Grant.CoversOwner(owner.Name)) {
+		return true
+	}
+	if u.ID == owner.ID && (u.Grant == nil || u.Grant.CoversOwner(owner.Name)) {
+		return true
+	}
+	if owner.IsOrg {
+		if role, err := f.Store.OrgRole(ctx, owner.ID, u.ID); err == nil && (role == "owner" || role == "member") {
+			if u.Grant == nil || u.Grant.CoversOwner(owner.Name) {
+				return true
+			}
+		}
+	}
+	// Collaborators with write access to any repository owned by owner may upload
+	// linked packages for that repository.
+	repos, err := f.Store.VisibleRepos(ctx, u)
+	if err != nil {
+		return false
+	}
+	for _, r := range repos {
+		if r.OwnerID == owner.ID && f.AccessLevel(ctx, u, r) >= store.AccessWrite {
+			return true
+		}
+	}
+	return false
+}
+
 // PackageAccess is a's permission on package owner/name.
 func (f *Forge) PackageAccess(ctx context.Context, a PkgActor, owner *store.User, name string) store.Access {
 	repo := f.LinkedRepo(ctx, owner, name)
@@ -149,6 +192,9 @@ func (f *Forge) PackageAccess(ctx context.Context, a PkgActor, owner *store.User
 			lvl = f.packageAccess(ctx, a, owner, repo)
 			if !g.Allows(store.ScopePackages, store.AccessWrite) {
 				lvl = min(lvl, store.AccessRead)
+			} else if !g.Allows(store.ScopeAdmin, store.AccessAdmin) && !a.User.SiteAdmin() {
+				// packages:write alone must never grant AccessAdmin (e.g. DeletePackage) on unlinked packages.
+				lvl = min(lvl, store.AccessWrite)
 			}
 		}
 		return max(lvl, f.packageAccess(ctx, PkgActor{}, owner, repo))

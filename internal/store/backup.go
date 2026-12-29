@@ -24,6 +24,7 @@ func OpenCurrent(path string) (*Store, error) {
 		if v != len(migrations) {
 			return fmt.Errorf("%s has schema version %d, and this version of frg uses %d: run the frg that the server runs", path, v, len(migrations))
 		}
+		s.schemaVer = v
 		return nil
 	})
 }
@@ -66,6 +67,12 @@ func (s *Store) Check(ctx context.Context) error {
 func (s *Store) Ping(ctx context.Context) error {
 	var n int
 	return s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)
+}
+
+// PingWrite verifies that the writer connection pool is responsive.
+func (s *Store) PingWrite(ctx context.Context) error {
+	var n int
+	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)
 }
 
 func (s *Store) strings(ctx context.Context, q string) ([]string, error) {

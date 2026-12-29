@@ -172,6 +172,20 @@ func (f *Forge) oidcDiscover(ctx context.Context, p config.OIDCProvider) (oidcDi
 	if doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKSURI == "" {
 		return oidcDiscovery{}, errors.New("oidc discovery missing required endpoints")
 	}
+	requireHTTPS := strings.HasPrefix(strings.ToLower(p.Issuer), "https://")
+	for _, ep := range []struct{ name, raw string }{
+		{"authorization_endpoint", doc.AuthorizationEndpoint},
+		{"token_endpoint", doc.TokenEndpoint},
+		{"jwks_uri", doc.JWKSURI},
+	} {
+		eu, err := url.Parse(ep.raw)
+		if err != nil || eu.Host == "" || (eu.Scheme != "https" && eu.Scheme != "http") {
+			return oidcDiscovery{}, fmt.Errorf("oidc discovery invalid %s", ep.name)
+		}
+		if requireHTTPS && eu.Scheme != "https" {
+			return oidcDiscovery{}, fmt.Errorf("oidc discovery %s must use https", ep.name)
+		}
+	}
 
 	f.oidc.mu.Lock()
 	if f.oidc.discovery == nil {
@@ -254,28 +268,36 @@ func randomURLToken(n int) (string, error) {
 // StartOIDC creates a single-use state/nonce/PKCE record and returns the
 // provider's authorization URL to redirect the browser to.
 func (f *Forge) StartOIDC(ctx context.Context, providerName, nextURL string, linkUser *store.User) (string, error) {
+	u, _, err := f.StartOIDCWithState(ctx, providerName, nextURL, linkUser)
+	return u, err
+}
+
+// StartOIDCWithState creates a single-use state/nonce/PKCE record and returns
+// both the authorization URL and the raw state token so the caller can bind it
+// to a short-lived HttpOnly browser cookie (preventing OIDC Login CSRF).
+func (f *Forge) StartOIDCWithState(ctx context.Context, providerName, nextURL string, linkUser *store.User) (string, string, error) {
 	p, ok := f.OIDCProviderByName(providerName)
 	if !ok {
-		return "", ErrNotFound
+		return "", "", ErrNotFound
 	}
-	if linkUser != nil && linkUser.IsOrg {
-		return "", ErrForbidden
+	if linkUser != nil && (linkUser.IsOrg || linkUser.Suspended) {
+		return "", "", ErrForbidden
 	}
 	doc, err := f.oidcDiscover(ctx, p)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	state, err := randomURLToken(32)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	nonce, err := randomURLToken(32)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	verifier, err := randomURLToken(32)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	sum := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(sum[:])
@@ -295,12 +317,12 @@ func (f *Forge) StartOIDC(ctx context.Context, providerName, nextURL string, lin
 		LinkUserID:   linkID,
 		ExpiresAt:    time.Now().Add(oidcStateTTL),
 	}); err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	u, err := url.Parse(doc.AuthorizationEndpoint)
 	if err != nil {
-		return "", fmt.Errorf("invalid authorization_endpoint: %w", err)
+		return "", "", fmt.Errorf("invalid authorization_endpoint: %w", err)
 	}
 	q := u.Query()
 	q.Set("response_type", "code")
@@ -312,7 +334,7 @@ func (f *Forge) StartOIDC(ctx context.Context, providerName, nextURL string, lin
 	q.Set("code_challenge", challenge)
 	q.Set("code_challenge_method", "S256")
 	u.RawQuery = q.Encode()
-	return u.String(), nil
+	return u.String(), state, nil
 }
 
 // CompleteOIDC validates the callback state, exchanges the authorization code
@@ -355,21 +377,31 @@ func (f *Forge) CompleteOIDC(ctx context.Context, providerName, state, code stri
 		return nil, fmt.Errorf("%w: %v", ErrOIDCAuth, err)
 	}
 
+	// Never trust an email address explicitly marked unverified by the IdP.
+	verifiedEmail := claims.Email
+	if claims.HasEmailVerified && !claims.EmailVerified {
+		verifiedEmail = ""
+	}
+
 	providerKey := "oidc:" + p.Name
 	if st.LinkUserID != 0 {
-		ext, err := f.Store.LinkExternalIdentity(ctx, currentUser.ID, providerKey, claims.Subject, claims.Email)
+		ext, err := f.Store.LinkExternalIdentity(ctx, currentUser.ID, providerKey, claims.Subject, verifiedEmail)
 		if err != nil {
 			return nil, err
 		}
-		f.audit(currentUser).Str("user", currentUser.Name).Str("provider", providerKey).Msg("external identity linked")
+		f.AuditEvent(ctx, currentUser, "auth.oidc.link", currentUser.Name, "ok", "", "provider="+providerKey)
 		return &OIDCResult{User: currentUser, Identity: ext, NextURL: st.NextURL, Linked: true}, nil
 	}
 
 	ext, usr, err := f.Store.UserByExternalIdentity(ctx, providerKey, claims.Subject)
 	if err == nil {
-		if claims.Email != "" && claims.Email != ext.Email {
-			_ = f.Store.UpdateExternalIdentityEmail(ctx, ext.ID, claims.Email)
-			ext.Email = claims.Email
+		if usr.Suspended {
+			f.AuditEvent(ctx, usr, "auth.oidc", usr.Name, "denied", "", "account suspended")
+			return nil, store.ErrAccountSuspended
+		}
+		if verifiedEmail != "" && verifiedEmail != ext.Email {
+			_ = f.Store.UpdateExternalIdentityEmail(ctx, ext.ID, verifiedEmail)
+			ext.Email = verifiedEmail
 		}
 		if p.AdminGroup != "" {
 			f.syncExternalAdmin(ctx, usr, providerKey, slices.Contains(claims.Groups, p.AdminGroup))
@@ -383,14 +415,14 @@ func (f *Forge) CompleteOIDC(ctx context.Context, providerName, state, code stri
 		return nil, ErrRegistrationDisabled
 	}
 
-	emailLocal, _, _ := strings.Cut(claims.Email, "@")
+	emailLocal, _, _ := strings.Cut(verifiedEmail, "@")
 	baseName := sanitizeUsername(claims.PreferredUsername, emailLocal, claims.Name)
 	isAdmin := p.AdminGroup != "" && slices.Contains(claims.Groups, p.AdminGroup)
-	ext, usr, err = f.Store.CreateExternalUser(ctx, baseName, claims.Name, claims.Email, isAdmin, providerKey, claims.Sub())
+	ext, usr, err = f.Store.CreateExternalUser(ctx, baseName, claims.Name, verifiedEmail, isAdmin, providerKey, claims.Sub())
 	if err != nil {
 		return nil, err
 	}
-	f.audit(nil).Str("user", usr.Name).Str("provider", providerKey).Bool("admin", usr.IsAdmin).Msg("user provisioned via external auth")
+	f.AuditEvent(ctx, nil, "user.provision", usr.Name, "ok", "", "provider="+providerKey)
 	return &OIDCResult{User: usr, Identity: ext, NextURL: st.NextURL}, nil
 }
 
@@ -451,6 +483,8 @@ type oidcClaims struct {
 	HasNbf            bool
 	Nonce             string
 	Email             string
+	EmailVerified     bool
+	HasEmailVerified  bool
 	Name              string
 	PreferredUsername string
 	Groups            []string
@@ -520,8 +554,13 @@ func (f *Forge) verifyIDToken(ctx context.Context, p config.OIDCProvider, doc oi
 	if !slices.Contains(claims.Audience, p.ClientID) {
 		return oidcClaims{}, errors.New("aud claim does not include client_id")
 	}
-	if len(claims.Audience) > 1 && claims.AuthorizedParty != "" && claims.AuthorizedParty != p.ClientID {
+	// OIDC Core 1.0 §3.1.3.7: azp MUST match client_id whenever present, and
+	// MUST be present when aud contains multiple audiences.
+	if claims.AuthorizedParty != "" && claims.AuthorizedParty != p.ClientID {
 		return oidcClaims{}, errors.New("azp claim does not match client_id")
+	}
+	if len(claims.Audience) > 1 && claims.AuthorizedParty == "" {
+		return oidcClaims{}, errors.New("azp claim required for multi-audience ID token")
 	}
 	if !claims.HasExp || now >= claims.ExpiresAt+oidcClockSkew {
 		return oidcClaims{}, errors.New("ID token is expired")
@@ -698,6 +737,17 @@ func parseOIDCClaims(payload []byte, groupsClaim string) (oidcClaims, error) {
 	c.AuthorizedParty = str("azp")
 	c.Nonce = str("nonce")
 	c.Email = strings.TrimSpace(str("email"))
+	if evRaw, ok := raw["email_verified"]; ok {
+		var b bool
+		if err := json.Unmarshal(evRaw, &b); err == nil {
+			c.EmailVerified = b
+			c.HasEmailVerified = true
+		} else {
+			// Non-boolean email_verified (e.g. "false") treated conservatively as unverified.
+			c.EmailVerified = false
+			c.HasEmailVerified = true
+		}
+	}
 	c.Name = strings.TrimSpace(str("name"))
 	c.PreferredUsername = strings.TrimSpace(str("preferred_username"))
 	c.ExpiresAt, c.HasExp = num("exp")

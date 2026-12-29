@@ -918,6 +918,26 @@ func (k *kubernetesExecutor) Exec(ctx context.Context, script string, out io.Wri
 	return k.client.execContainer(ctx, k.podName, k8sJobContainerName, []string{"sh", "-e", "-c", script}, nil, out, out)
 }
 
+// limitedSyncBuf bounds in-memory tar buffering from untrusted job containers
+// so a malicious container cannot OOM-kill the runner host during Fix().
+type limitedSyncBuf struct {
+	buf      bytes.Buffer
+	max      int64
+	exceeded bool
+	cancel   context.CancelFunc
+}
+
+func (b *limitedSyncBuf) Write(p []byte) (int, error) {
+	if int64(b.buf.Len())+int64(len(p)) > b.max {
+		b.exceeded = true
+		if b.cancel != nil {
+			b.cancel()
+		}
+		return 0, errors.New("workspace sync exceeds size limit")
+	}
+	return b.buf.Write(p)
+}
+
 // Fix syncs files created inside the Pod's /workspace back to the runner's
 // local workspace directory so artifact, report, and cache collection work
 // transparently without requiring any pipeline changes.
@@ -925,9 +945,12 @@ func (k *kubernetesExecutor) Fix(ctx context.Context) {
 	if !k.created || k.ws == "" {
 		return
 	}
-	var tarBuf bytes.Buffer
-	code, err := k.client.execContainer(ctx, k.podName, k8sJobContainerName, []string{"tar", "-cf", "-", "-C", "/workspace", "."}, nil, &tarBuf, io.Discard)
-	if err != nil || code != 0 || tarBuf.Len() == 0 {
+	const maxSyncBytes = 512 << 20
+	syncCtx, syncCancel := context.WithCancel(ctx)
+	defer syncCancel()
+	tarBuf := &limitedSyncBuf{max: maxSyncBytes + (16 << 20), cancel: syncCancel}
+	code, err := k.client.execContainer(syncCtx, k.podName, k8sJobContainerName, []string{"tar", "-cf", "-", "-C", "/workspace", "."}, nil, tarBuf, io.Discard)
+	if err != nil || code != 0 || tarBuf.exceeded || tarBuf.buf.Len() == 0 {
 		return
 	}
 	root, err := os.OpenRoot(k.ws)
@@ -935,9 +958,8 @@ func (k *kubernetesExecutor) Fix(ctx context.Context) {
 		return
 	}
 	defer root.Close()
-	tr := tar.NewReader(&tarBuf)
+	tr := tar.NewReader(&tarBuf.buf)
 	var total int64
-	const maxSyncBytes = 512 << 20
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

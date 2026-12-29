@@ -95,6 +95,7 @@ func (w *statusWriter) Flush() {
 
 func (s *Server) logging(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		t := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: 200}
 		h.ServeHTTP(sw, r)
@@ -115,6 +116,26 @@ type principal struct {
 	user       *store.User
 	jobID      int64 // non-zero for job-scoped clone tokens
 	jobAttempt int
+}
+
+func isFRGTokenPrefix(tok string) bool {
+	for _, p := range []string{"fgp_", "fgw_", "fgr_", "fgrreg_", "fgt_", "fg_"} {
+		if strings.HasPrefix(tok, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// ldapBasicGrant limits HTTP Basic LDAP fallback to standard read/write
+// development scopes (never full account control, SSH key minting, or admin).
+var ldapBasicGrant = &store.Grant{
+	Scopes: map[string]store.Access{
+		store.ScopeCode:     store.AccessWrite,
+		store.ScopeIssues:   store.AccessWrite,
+		store.ScopeCI:       store.AccessWrite,
+		store.ScopePackages: store.AccessWrite,
+	},
 }
 
 // authenticate accepts `Authorization: Bearer <token>` or HTTP Basic with the
@@ -138,13 +159,28 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		return principal{}, errors.New("invalid job token")
 	}
 	u, err := s.F.Store.UserByToken(r.Context(), tok)
-	if errors.Is(err, store.ErrTokenExpired) {
+	if errors.Is(err, store.ErrTokenExpired) || errors.Is(err, store.ErrAccountSuspended) {
 		return principal{}, err
 	} else if err != nil {
-		if isBasic && user != "" && s.F.Cfg.Auth.LDAP.Enabled && !strings.HasPrefix(tok, "fgt_") && !strings.HasPrefix(tok, "fg_") {
-			if lu, _, lerr := s.F.AuthenticateLDAP(r.Context(), user, tok); lerr == nil {
+		if isBasic && user != "" && s.F.Cfg.Auth.LDAP.Enabled && !isFRGTokenPrefix(tok) {
+			ip := forge.ClientIP(r.RemoteAddr)
+			if !s.F.AllowAuthRequest("ldap-ip", ip) || !s.F.AllowAuthRequest("ldap-user", user) {
+				s.F.AuditEvent(r.Context(), nil, "auth.ldap_basic", user, "denied", ip, "rate limited")
+				return principal{}, forge.ErrRateLimited
+			}
+			lu, _, lerr := s.F.AuthenticateLDAP(r.Context(), user, tok)
+			if lerr == nil {
+				// Never allow LDAP password Basic Auth to bypass FRG MFA.
+				if m, merr := s.F.MFA(r.Context(), lu.ID); merr != nil || m.On() {
+					s.F.AuditEvent(r.Context(), lu, "auth.ldap_basic", lu.Name, "denied", ip, "mfa required; use access token")
+					return principal{}, errors.New("two-step sign-in is enabled; use a personal access token")
+				}
+				// Restrict Basic Auth LDAP principals so passwords cannot mint SSH keys
+				// or perform administrative actions.
+				lu.Grant = ldapBasicGrant
 				return principal{user: lu}, nil
 			}
+			s.F.AuditEvent(r.Context(), nil, "auth.ldap_basic", user, "failed", ip, "invalid credentials")
 		}
 		return principal{}, errors.New("invalid token")
 	}
@@ -162,7 +198,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
 	switch {
-	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled):
+	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled), errors.Is(err, store.ErrAccountSuspended):
 		code = http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
 		code = http.StatusNotFound
@@ -170,12 +206,16 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusConflict
 	case errors.Is(err, errUnauthorized):
 		code = http.StatusUnauthorized
-	case errors.Is(err, forge.ErrDebugLimit):
+	case errors.Is(err, forge.ErrDebugLimit), errors.Is(err, forge.ErrRateLimited):
 		code = http.StatusTooManyRequests
 	case errors.Is(err, forge.ErrDebugTimeout):
 		code = http.StatusGatewayTimeout
 	}
-	writeJSON(w, code, map[string]string{"error": err.Error()})
+	msg := err.Error()
+	if strings.Contains(msg, "s3 ") && strings.Contains(msg, "<?xml") {
+		msg = "storage backend error"
+	}
+	writeJSON(w, code, map[string]string{"error": msg})
 }
 
 // hijackedConn preserves any bytes already buffered by net/http's bufio.Reader

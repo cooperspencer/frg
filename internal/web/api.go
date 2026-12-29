@@ -79,6 +79,14 @@ func (s *Server) toRepo(r *store.Repo, u *store.User) repoDTO {
 	d := repoDTO{FullName: r.FullName(), Owner: r.Owner, Name: r.Name, Description: r.Description, Private: r.Private,
 		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, KeepLogDays: r.KeepLogDays, KeepArtifactDays: r.KeepArtifactDays, Mirror: r.Mirror, OwnerOrg: r.OwnerIsOrg,
 		HTTPURL: s.F.Cfg.HTTPCloneURL(r.FullName()), Created: r.CreatedAt, Updated: r.UpdatedAt}
+	// Do not disclose a private parent repository's name on a public fork to callers without read access.
+	if r.ForkOf != 0 && d.ForkOf != "" {
+		if parent, err := s.F.Store.RepoByID(context.Background(), r.ForkOf); err == nil && parent.Private {
+			if s.F.AccessLevel(context.Background(), u, parent) < store.AccessRead {
+				d.ForkOf = ""
+			}
+		}
+	}
 	if s.F.HasWiki(r) {
 		d.HasWiki, d.WikiHTTPURL = true, s.F.Cfg.HTTPCloneURL(r.FullName()+".wiki")
 	}
@@ -359,6 +367,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST /api/v1/notifications/read", "issues:write", s.readNotifications)
 	h("POST /api/v1/users", "site-admin", s.manageSite)
 	h("DELETE /api/v1/users/{name}", "site-admin", s.manageSite)
+	h("POST /api/v1/users/{name}/suspend", "site-admin", s.suspendUserAPI(true))
+	h("POST /api/v1/users/{name}/unsuspend", "site-admin", s.suspendUserAPI(false))
+	h("POST /api/v1/users/{name}/revoke-sessions", "site-admin", s.revokeUserSessionsAPI)
+	h("POST /api/v1/users/{name}/revoke-tokens", "site-admin", s.revokeUserTokensAPI)
+	h("GET /api/v1/admin/audit-logs", "site-admin", s.listAuditLogsAPI)
 	h("DELETE /api/v1/runners/{runner}", "site-admin", s.manageSite)
 	h("GET /api/v1/orgs/{org}/members", "admin", s.members)
 	h("PUT /api/v1/orgs/{org}/members/{user}", "admin", s.members)
@@ -690,7 +703,7 @@ func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, u *store.User)
 		Role string `json:"role,omitempty"`
 	}
 	out := []orgDTO{}
-	if r.URL.Query().Get("all") == "true" && u.SiteAdmin() {
+	if r.URL.Query().Get("all") == "true" && u.SiteAdmin() && (u.Grant == nil || len(u.Grant.Repos) == 0) {
 		users, err := s.F.Store.ListUsers(r.Context())
 		if err != nil {
 			return err
@@ -707,6 +720,9 @@ func (s *Server) listOrgs(w http.ResponseWriter, r *http.Request, u *store.User)
 			return err
 		}
 		for _, m := range ms {
+			if u.Grant != nil && len(u.Grant.Repos) > 0 && !u.Grant.CoversOwner(m.Org.Name) {
+				continue
+			}
 			out = append(out, orgDTO{toUser(m.Org, false), m.Role})
 		}
 	}
@@ -2173,6 +2189,7 @@ func (s *Server) getLatestArtifact(w http.ResponseWriter, r *http.Request, u *st
 		return err
 	}
 	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", a.Name))
 	if a.SHA256 != "" {
 		w.Header().Set("X-FRG-SHA256", a.SHA256)
@@ -2267,6 +2284,7 @@ func (s *Server) getArtifact(w http.ResponseWriter, r *http.Request, u *store.Us
 		return err
 	}
 	defer rc.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", a.Name))
 	if a.SHA256 != "" {
 		w.Header().Set("X-FRG-SHA256", a.SHA256)
@@ -2411,7 +2429,7 @@ func (s *Server) deleteOwnerSecret(w http.ResponseWriter, r *http.Request, u *st
 }
 
 func (s *Server) listRunners(w http.ResponseWriter, r *http.Request, u *store.User) error {
-	if u == nil || !u.SiteAdmin() {
+	if u == nil || !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
 		return forge.ErrForbidden
 	}
 	rs, err := s.F.Store.Runners(r.Context())
@@ -2474,7 +2492,7 @@ func (s *Server) runnerJSON(rn *store.Runner) map[string]any {
 // editRunner changes the labels an admin gives a runner (extra_labels) and
 // which jobs it gets.
 func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
-	if u == nil || !u.SiteAdmin() {
+	if u == nil || !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
 		return forge.ErrForbidden
 	}
 	var req struct {
@@ -2534,9 +2552,15 @@ func (s *Server) checkRunnerManageScope(u *store.User, rn *store.Runner) error {
 }
 
 func (s *Server) drainRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
 	rn, err := s.F.Store.RunnerByName(r.Context(), r.PathValue("name"))
 	if err != nil {
-		return err
+		return store.ErrNotFound
+	}
+	if !s.F.CanManageRunner(r.Context(), u, rn) {
+		return forge.ErrForbidden
 	}
 	if err := s.checkRunnerManageScope(u, rn); err != nil {
 		return err
@@ -2565,9 +2589,15 @@ func (s *Server) drainRunner(w http.ResponseWriter, r *http.Request, u *store.Us
 }
 
 func (s *Server) rotateRunnerToken(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
 	rn, err := s.F.Store.RunnerByName(r.Context(), r.PathValue("name"))
 	if err != nil {
-		return err
+		return store.ErrNotFound
+	}
+	if !s.F.CanManageRunner(r.Context(), u, rn) {
+		return forge.ErrForbidden
 	}
 	if err := s.checkRunnerManageScope(u, rn); err != nil {
 		return err
@@ -2582,7 +2612,7 @@ func (s *Server) rotateRunnerToken(w http.ResponseWriter, r *http.Request, u *st
 }
 
 func (s *Server) createRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
-	if u == nil || !u.SiteAdmin() {
+	if u == nil || !u.SiteAdmin() || (u.Grant != nil && len(u.Grant.Repos) > 0) {
 		return forge.ErrForbidden
 	}
 	var req struct {
@@ -2772,6 +2802,11 @@ func (s *Server) putFile(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err := decode(r, &req); err != nil {
 		return err
 	}
+	if req.PullRequest {
+		if err := u.Grant.Require(store.ScopeIssues, store.AccessWrite); err != nil {
+			return err
+		}
+	}
 	var data []byte
 	switch strings.ToLower(strings.TrimSpace(req.Encoding)) {
 	case "", "utf-8", "utf8", "text":
@@ -2832,6 +2867,11 @@ func (s *Server) deleteFileAPI(w http.ResponseWriter, r *http.Request, u *store.
 	}
 	if req.Expect == "" {
 		req.Expect = r.URL.Query().Get("expect")
+	}
+	if req.PullRequest {
+		if err := u.Grant.Require(store.ScopeIssues, store.AccessWrite); err != nil {
+			return err
+		}
 	}
 	res, err := s.F.DeleteFile(r.Context(), u, rp, forge.FileDelete{
 		Branch:      req.Branch,

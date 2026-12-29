@@ -31,10 +31,17 @@ type Tab struct {
 	belowH int // lines available for Below (set by SetSize)
 }
 
-// guardKeys makes t's own actions (the keys it lists) check allowed() when
-// they are pressed, not just when the page was opened: permissions can change
-// during a long session.
+// guardKeys makes t's own actions and reloads check allowed() when invoked,
+// not just when the page was opened: permissions can change during a long session.
 func guardKeys(t *Tab, allowed func() bool) *Tab {
+	if load := t.Load; load != nil {
+		t.Load = func() []Row {
+			if !allowed() {
+				return nil
+			}
+			return load()
+		}
+	}
 	handle := t.Handle
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		for _, key := range t.Keys {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
 )
@@ -132,6 +133,33 @@ type RestoreOptions struct {
 }
 
 // Restore fills cfg's data directory, which must be empty, from a backup, and
+// allowedRestoreEntry enforces a strict allowlist of paths permitted in a
+// backup archive, preventing injection of pushes/*.json, hooks/*, or secret
+// keys when BackupInfo.Keys is false.
+func allowedRestoreEntry(name string, allowKeys bool) bool {
+	if name == "frg.db" {
+		return true
+	}
+	if allowKeys && (name == "secret.key" || name == "ssh_host_ed25519" || name == "ssh_host_ed25519.pub") {
+		return true
+	}
+	for _, prefix := range []string{"repos/", "packages/", "lfs/", "artifacts/", "caches/", "logs/", "avatars/"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func isObjectStoreEntry(name string) bool {
+	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // checks that nothing is missing.
 func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.Reader, opt RestoreOptions) (*BackupResult, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
@@ -146,6 +174,13 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 			return nil, fmt.Errorf("%s isn't empty (it has %s): a restore doesn't overwrite anything", cfg.DataDir, e.Name())
 		}
 	}
+	var s3Objs storage.ObjectStore
+	if strings.EqualFold(cfg.Storage.Backend, "s3") {
+		s3Objs, err = newObjectStore(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("object storage: %w", err)
+		}
+	}
 	root, err := os.OpenRoot(cfg.DataDir) // no name can lead out of it
 	if err != nil {
 		return nil, err
@@ -154,6 +189,7 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 
 	res := &BackupResult{}
 	dirs := map[string]bool{}
+	sawDB := false
 	res.Files, res.Bytes, err = readBackup(ctx, r, func(i BackupInfo) error {
 		res.Info = i
 		if i.Schema > store.SchemaVersion() {
@@ -170,9 +206,19 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 		}
 		return nil
 	}, func(h *tar.Header, r io.Reader) error {
+		if !allowedRestoreEntry(h.Name, res.Info.Keys) {
+			return fmt.Errorf("disallowed entry %q in backup archive", h.Name)
+		}
+		if h.Name == "frg.db" {
+			sawDB = true
+		}
+		if s3Objs != nil && isObjectStoreEntry(h.Name) {
+			_, err := s3Objs.Put(ctx, h.Name, r, h.Size)
+			return err
+		}
 		name := filepath.FromSlash(h.Name)
 		if dir := filepath.Dir(name); !dirs[dir] {
-			if err := root.MkdirAll(dir, 0o755); err != nil {
+			if err := root.MkdirAll(dir, 0o750); err != nil {
 				return err
 			}
 			dirs[dir] = len(dirs) < 1000 // enough to not ask again for each file
@@ -187,13 +233,16 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 		}
 		if repo, ok := strings.CutSuffix(h.Name, ".git/HEAD"); ok && strings.HasPrefix(repo, "repos/") {
 			for _, d := range []string{"refs/heads", "refs/tags", "objects/info", "objects/pack"} { // git needs them
-				if err := root.MkdirAll(filepath.FromSlash(repo+".git/"+d), 0o755); err != nil {
+				if err := root.MkdirAll(filepath.FromSlash(repo+".git/"+d), 0o750); err != nil {
 					return err
 				}
 			}
 		}
 		return root.Chtimes(name, h.ModTime, h.ModTime)
 	})
+	if err == nil && !sawDB {
+		err = errors.New("the backup does not contain frg.db")
+	}
 	if err != nil {
 		if fileExists(cfg.Path(restoring)) {
 			err = fmt.Errorf("%w\nWhat could be read is in %s. Empty it to try again; to use what is there, delete %s", err, cfg.DataDir, cfg.Path(restoring))
@@ -251,7 +300,12 @@ func openData(cfg *config.Config, log zerolog.Logger, open func(string) (*store.
 	if err != nil {
 		return nil, err
 	}
-	f := &Forge{Cfg: cfg, Store: st, Log: log}
+	objs, err := newObjectStore(cfg)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("object storage: %w", err)
+	}
+	f := &Forge{Cfg: cfg, Store: st, Objects: objs, Log: log}
 	b, err := os.ReadFile(cfg.Path("secret.key"))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		st.Close()
@@ -321,7 +375,7 @@ func (f *Forge) verify(ctx context.Context, contents, secrets bool) (*VerifyResu
 	}
 	for _, s := range files {
 		res.Files++
-		checks = append(checks, check{s.what, func() error { return verifyFile(s, contents) }, func() bool { return s.gone(ctx, f.Store) }})
+		checks = append(checks, check{s.what, func() error { return verifyFile(ctx, f.Objects, s, contents) }, func() bool { return s.gone(ctx, f.Store) }})
 	}
 	// run returns those with a problem
 	run := func(checks []check) (bad []check, problems []string) {
@@ -398,27 +452,45 @@ func (f *Forge) verifyRepo(ctx context.Context, id int64, wiki, contents bool) e
 	return gitx.Open(path).CheckObjects(ctx, contents)
 }
 
-func verifyFile(s storedFile, contents bool) error {
-	file, err := os.Open(s.path)
-	if errors.Is(err, os.ErrNotExist) {
+func verifyFile(ctx context.Context, objs storage.ObjectStore, s storedFile, contents bool) error {
+	var (
+		rc   io.ReadCloser
+		size int64
+		err  error
+	)
+	if objs != nil && s.key != "" {
+		rc, size, err = objs.Open(ctx, s.key)
+	} else {
+		var f *os.File
+		f, err = os.Open(s.path)
+		if err == nil {
+			fi, serr := f.Stat()
+			if serr != nil {
+				f.Close()
+				return serr
+			}
+			rc, size = f, fi.Size()
+		}
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, storage.ErrNotFound) {
 		return errors.New("the file is missing")
 	} else if err != nil {
 		return err
 	}
-	defer file.Close()
-	fi, err := file.Stat()
-	if err != nil {
-		return err
-	}
-	if fi.Size() != s.size {
-		return fmt.Errorf("the file has %d bytes instead of %d", fi.Size(), s.size)
+	defer rc.Close()
+	if size >= 0 && size != s.size {
+		return fmt.Errorf("the file has %d bytes instead of %d", size, s.size)
 	}
 	if !contents || s.sha256 == "" {
 		return nil
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
+	n, err := io.Copy(h, rc)
+	if err != nil {
 		return err
+	}
+	if n != s.size {
+		return fmt.Errorf("the file has %d bytes instead of %d", n, s.size)
 	}
 	if hex.EncodeToString(h.Sum(nil)) != s.sha256 {
 		return errors.New("the content is damaged")

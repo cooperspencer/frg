@@ -84,6 +84,7 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, in store.WebSignIn, 
 		u.F.Store.DeleteWebSession(ctx, s.ID, sessionID(r))
 	}
 	u.setCookie(w, tok, int(store.WebSessionMax/time.Second))
+	u.F.AuditEvent(ctx, nil, "auth.web_signin", "", "ok", forge.ClientIP(r.RemoteAddr), "method="+in.Method)
 	u.F.Log.Info().Str("remote", r.RemoteAddr).Int64("user", in.UserID).Str("with", in.Method).Msg("web ui: signed in")
 	return see(w, r, next)
 }
@@ -92,6 +93,9 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, in store.WebSignIn, 
 func (u *UI) passkeyOptions(w http.ResponseWriter, r *http.Request) error {
 	if !u.F.PasskeysWork() {
 		return store.ErrNotFound
+	}
+	if !u.F.AllowAuthRequest("passkey-options", forge.ClientIP(r.RemoteAddr)) {
+		return forge.ErrRateLimited
 	}
 	c, err := u.F.PasskeyChallenge()
 	return challenge(w, c, err)
@@ -229,6 +233,11 @@ type securityPage struct {
 	Codes  []string // recovery codes, shown once
 }
 
+type appSetupTicket struct {
+	UserID int64  `json:"u"`
+	Secret string `json:"s"`
+}
+
 type appSetup struct {
 	QR     template.URL
 	Secret string
@@ -266,22 +275,25 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		}
 		return u.setupApp(w, r, secret, "")
 	case "app-confirm":
-		var secret string
-		use, err := u.F.OpenTicket("app", r.PostFormValue("ticket"), &secret)
-		if err != nil {
-			return err
+		var st appSetupTicket
+		use, err := u.F.OpenTicket("app", r.PostFormValue("ticket"), &st)
+		if err != nil || st.UserID != me.ID || st.Secret == "" {
+			return forge.ErrTicket
 		}
-		if err := u.F.EnableTOTP(ctx, me, secret, line(r, "code")); errors.Is(err, forge.ErrTooManyTries) || errors.Is(err, forge.ErrCode) {
-			return u.setupApp(w, r, secret, sentence(err.Error()))
+		if err := u.F.EnableTOTP(ctx, me, st.Secret, line(r, "code")); errors.Is(err, forge.ErrTooManyTries) || errors.Is(err, forge.ErrCode) {
+			return u.setupApp(w, r, st.Secret, sentence(err.Error()))
 		} else if err != nil {
 			return err
 		}
-		use()
+		if !use() {
+			return forge.ErrTicket
+		}
 		return u.factorAdded(w, r, before)
 	case "app-remove":
 		if err := u.F.Store.DeleteTOTP(ctx, me.ID); err != nil {
 			return err
 		}
+		u.F.AuditEvent(ctx, me, "mfa.totp_removed", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
 	case "passkey-options":
 		c, err := u.F.NewPasskey(ctx, me)
 		return challenge(w, c, err)
@@ -289,6 +301,7 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.AddPasskey(ctx, me, line(r, "name"), r.PostFormValue("ticket"), r.PostFormValue("credential")); err != nil {
 			return err
 		}
+		u.F.AuditEvent(ctx, me, "mfa.passkey_added", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
 		return u.factorAdded(w, r, before)
 	case "passkey-remove":
 		id, err := formID(r)
@@ -298,10 +311,12 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.Store.DeletePasskey(ctx, me.ID, id); err != nil {
 			return err
 		}
+		u.F.AuditEvent(ctx, me, "mfa.passkey_removed", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
 	case "codes":
 		if !before.On() {
 			return errors.New("set up a passkey or an authenticator app first")
 		}
+		u.F.AuditEvent(ctx, me, "mfa.recovery_codes_rotated", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
 		return u.showCodes(w, r)
 	default:
 		return store.ErrNotFound
@@ -348,7 +363,7 @@ func (u *UI) setupApp(w http.ResponseWriter, r *http.Request, secret, msg string
 	if err != nil {
 		return err
 	}
-	t, err := u.F.Ticket("app", secret, setupTTL)
+	t, err := u.F.Ticket("app", appSetupTicket{UserID: d.Me.ID, Secret: secret}, setupTTL)
 	if err != nil {
 		return err
 	}

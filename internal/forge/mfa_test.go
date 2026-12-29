@@ -108,7 +108,7 @@ func TestSecondFactor(t *testing.T) {
 		}
 		return ok
 	}
-	f.mfaTries.clear(u.ID)
+	f.clearMFATry(ctx, u.ID)
 	if use(bob.ID, codes[0]) || !use(u.ID, " "+strings.ToUpper(codes[0])) || use(u.ID, codes[0]) || !use(u.ID, strings.ReplaceAll(codes[1], "-", "")) || use(u.ID, "") {
 		t.Error("recovery codes: wrong user, first use, second use, without dashes, or empty")
 	}
@@ -117,7 +117,7 @@ func TestSecondFactor(t *testing.T) {
 	}
 
 	// guessing ends soon, for good codes too, and only for this user
-	f.mfaTries.clear(u.ID)
+	f.clearMFATry(ctx, u.ID)
 	for range maxTries {
 		if check(u.ID, "nonsense") {
 			t.Fatal("nonsense was accepted")
@@ -132,7 +132,7 @@ func TestSecondFactor(t *testing.T) {
 	if _, err := f.CheckTOTP(ctx, bob.ID, "1"); err != nil {
 		t.Errorf("someone else: %v", err)
 	}
-	f.mfaTries.m[u.ID] = tryCount{maxTries, time.Now().Add(-time.Second)}
+	f.clearMFATry(ctx, u.ID)
 	if !check(u.ID, step(1)) {
 		t.Error("the wait doesn't end")
 	}

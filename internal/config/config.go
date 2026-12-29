@@ -573,6 +573,17 @@ func Load(path string) (*Config, error) {
 			return nil, fmt.Errorf("config: %s can't be negative", name)
 		}
 	}
+	if c.SSH.IdleTimeout < 0 {
+		return nil, errors.New("config: ssh.idle_timeout can't be negative")
+	}
+	if c.CI.StaleSeconds < 0 || c.CI.MaxArtifactMB < 0 || c.CI.MaxLogMB < 0 || c.LFS.MaxObjectMB < 0 {
+		return nil, errors.New("config: ci.stale_seconds, ci.max_artifact_mb, ci.max_log_mb, and lfs.max_object_mb can't be negative")
+	}
+	if c.HTTP.PublicURL != "" {
+		if pu, err := url.Parse(c.HTTP.PublicURL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
+			return nil, fmt.Errorf("config: http.public_url must be a valid http:// or https:// URL, got %q", c.HTTP.PublicURL)
+		}
+	}
 	if c.Packages.MaxBlobMB < 0 || c.Packages.MaxOwnerBytes < 0 || c.Packages.MaxTotalBytes < 0 || c.Packages.KeepDays < 0 || c.Packages.KeepVersions < 0 {
 		return nil, errors.New("config: packages limits and retention values can't be negative")
 	}
@@ -604,6 +615,51 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	return c, nil
+}
+
+// SecurityWarnings returns non-fatal security hygiene warnings for the loaded
+// configuration (insecure transport, disabled TLS verification, or overly
+// permissive secret/token files).
+func (c *Config) SecurityWarnings() []string {
+	var warns []string
+	checkFilePerm := func(label, path string) {
+		if path == "" {
+			return
+		}
+		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			warns = append(warns, fmt.Sprintf("%s (%s) has mode %s (accessible to other local users); run chmod 600", label, path, fi.Mode().Perm()))
+		}
+	}
+	checkFilePerm("secret_key_file", c.SecretKeyFile)
+	checkFilePerm("metrics.token_file", c.Metrics.TokenFile)
+	checkFilePerm("storage.s3.secret_key_file", c.Storage.S3.SecretKeyFile)
+	checkFilePerm("auth.ldap.bind_password_file", c.Auth.LDAP.BindPasswordFile)
+	for _, p := range c.Auth.OIDC {
+		checkFilePerm("auth.oidc["+p.Name+"].client_secret_file", p.ClientSecretFile)
+		if strings.HasPrefix(strings.ToLower(p.Issuer), "http://") {
+			warns = append(warns, fmt.Sprintf("auth.oidc[%s].issuer uses plaintext http://; use https:// in production", p.Name))
+		}
+	}
+	if c.Auth.LDAP.Enabled {
+		if strings.HasPrefix(strings.ToLower(c.Auth.LDAP.URL), "ldap://") && !c.Auth.LDAP.StartTLS {
+			warns = append(warns, "auth.ldap.url uses plaintext ldap:// without starttls; credentials travel unencrypted")
+		}
+		if c.Auth.LDAP.InsecureSkipVerify {
+			warns = append(warns, "auth.ldap.insecure_skip_verify is true; LDAP TLS certificate verification is disabled")
+		}
+	}
+	if strings.EqualFold(c.Storage.Backend, "s3") {
+		if strings.HasPrefix(strings.ToLower(c.Storage.S3.Endpoint), "http://") {
+			warns = append(warns, "storage.s3.endpoint uses plaintext http://; object uploads and credentials are not TLS-encrypted")
+		}
+		if c.Storage.S3.InsecureSkipVerify {
+			warns = append(warns, "storage.s3.insecure_skip_verify is true; S3 TLS certificate verification is disabled")
+		}
+	}
+	if c.SMTP.Enabled && strings.EqualFold(c.SMTP.TLS, "none") {
+		warns = append(warns, "smtp.tls is set to none; outbound mail and SMTP credentials travel unencrypted")
+	}
+	return warns
 }
 
 func (c *Config) loadAndValidateAuth() error {

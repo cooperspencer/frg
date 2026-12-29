@@ -112,7 +112,14 @@ func (c *backupCmd) Run(ctx context.Context, cfgPath string) (err error) {
 			return fmt.Errorf("%s exists already", c.File)
 		}
 		tmp = c.File + ".partial"
-		if out, err = os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600); err != nil {
+		// Remove any stale regular partial file, refusing to follow symlinks.
+		if fi, lerr := os.Lstat(tmp); lerr == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to follow symlink at %s", tmp)
+			}
+			_ = os.Remove(tmp)
+		}
+		if out, err = os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err != nil {
 			return err
 		}
 		defer func() {
@@ -121,9 +128,6 @@ func (c *backupCmd) Run(ctx context.Context, cfgPath string) (err error) {
 				os.Remove(tmp)
 			}
 		}()
-		if err := out.Chmod(0o600); err != nil { // it can be from before
-			return err
-		}
 	}
 	start := time.Now()
 	res, err := forge.Backup(ctx, cfg, log, out, forge.BackupOptions{Version: version, Keys: c.WithKeys, RateLimit: c.RateLimit << 20})
@@ -132,6 +136,12 @@ func (c *backupCmd) Run(ctx context.Context, cfgPath string) (err error) {
 	}
 	if err != nil {
 		return err
+	}
+	if len(res.Problems) > 0 {
+		for _, p := range res.Problems {
+			say("problem: %s", p)
+		}
+		return fmt.Errorf("backup finished with %d problem(s); partial archive discarded", len(res.Problems))
 	}
 	if tmp != "" {
 		if err := errors.Join(out.Sync(), out.Close()); err != nil {

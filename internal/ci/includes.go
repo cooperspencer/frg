@@ -136,6 +136,14 @@ func (p *Pipeline) bind(args map[string]any, external bool) error {
 		}
 		env[key] = val
 	}
+	for _, t := range p.Templates {
+		if t == nil {
+			continue
+		}
+		if external && len(t.Secrets) > 0 {
+			return fmt.Errorf("external template may not request secrets")
+		}
+	}
 	for _, j := range p.Jobs {
 		if j == nil {
 			return fmt.Errorf("empty template job")

@@ -507,14 +507,18 @@ func (r *Runner) pullSharedCache(ctx context.Context, p *ci.JobPayload, paths []
 	}
 	h := sha256.New()
 	tr := io.TeeReader(resp.Body, h)
-	if err := loadEntryReader(reqCtx, tr, comp, ws, paths, maxCompressed, defaultMaxCacheUnpacked, defaultMaxCacheEntries); err != nil {
-		return false, "", err
-	}
-	if wantSHA != "" {
+	verify := func() error {
+		if wantSHA == "" {
+			return nil
+		}
 		_, _ = io.Copy(io.Discard, io.LimitReader(tr, 64<<10))
 		if got := hex.EncodeToString(h.Sum(nil)); got != wantSHA {
-			return false, "", fmt.Errorf("shared cache checksum mismatch")
+			return fmt.Errorf("shared cache checksum mismatch")
 		}
+		return nil
+	}
+	if err := loadEntryReaderVerified(reqCtx, tr, comp, ws, paths, maxCompressed, defaultMaxCacheUnpacked, defaultMaxCacheEntries, verify); err != nil {
+		return false, "", err
 	}
 	return true, matchedKey, nil
 }
@@ -587,6 +591,10 @@ func loadEntry(ctx context.Context, file, ws string, paths []string, maxCompress
 }
 
 func loadEntryReader(ctx context.Context, r io.Reader, compression, ws string, paths []string, maxCompressed, maxUnpacked int64, maxEntries int) error {
+	return loadEntryReaderVerified(ctx, r, compression, ws, paths, maxCompressed, maxUnpacked, maxEntries, nil)
+}
+
+func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws string, paths []string, maxCompressed, maxUnpacked int64, maxEntries int, verify func() error) error {
 	stageDir, err := os.MkdirTemp(ws, ".frg-cache-")
 	if err != nil {
 		return err
@@ -705,6 +713,13 @@ func loadEntryReader(ctx context.Context, r io.Reader, compression, ws string, p
 	}
 	if lr.N == 0 {
 		return errors.New("cache archive exceeds compressed size limit")
+	}
+	// Verify integrity BEFORE renaming staged files into the workspace so a
+	// checksum mismatch never leaves unverified files behind in ws.
+	if verify != nil {
+		if err := verify(); err != nil {
+			return err
+		}
 	}
 
 	wsRoot, err := os.OpenRoot(ws)

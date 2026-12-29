@@ -238,6 +238,15 @@ func (c *Conn) Bind(dn, password string) error {
 
 // Search performs a subtree search (scope = 2) with the given RFC 4515 filter.
 func (c *Conn) Search(baseDN, filter string, attrs []string, sizeLimit, timeLimit int) ([]Entry, error) {
+	return c.searchWithScope(baseDN, 2, filter, attrs, sizeLimit, timeLimit)
+}
+
+// SearchBase performs a base-object search (scope = 0) targeting only baseDN itself.
+func (c *Conn) SearchBase(baseDN, filter string, attrs []string, sizeLimit, timeLimit int) ([]Entry, error) {
+	return c.searchWithScope(baseDN, 0, filter, attrs, sizeLimit, timeLimit)
+}
+
+func (c *Conn) searchWithScope(baseDN string, scope int64, filter string, attrs []string, sizeLimit, timeLimit int) ([]Entry, error) {
 	flt, err := ParseFilter(filter)
 	if err != nil {
 		return nil, err
@@ -248,8 +257,8 @@ func (c *Conn) Search(baseDN, filter string, attrs []string, sizeLimit, timeLimi
 	}
 	req := pktApp(opSearchRequest, true,
 		pktString(baseDN),
-		pktEnum(2), // wholeSubtree
-		pktEnum(0), // neverDerefAliases
+		pktEnum(scope), // 0=baseObject, 2=wholeSubtree
+		pktEnum(0),     // neverDerefAliases
 		pktInt(int64(sizeLimit)),
 		pktInt(int64(timeLimit)),
 		pktBool(false), // typesOnly

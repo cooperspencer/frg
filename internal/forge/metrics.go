@@ -21,14 +21,12 @@ func (f *Forge) IsMetricsToken(token string) bool {
 }
 
 // AuthorizePprof enforces access control for /debug/pprof/* endpoints.
-// Profiling must be explicitly enabled (pprof.enabled) and callers must present
-// either metrics.token or a site-admin access token with the site-admin scope.
+// Profiling exposes process heap/goroutine/cmdline data and can induce CPU/
+// memory load, so it MUST be enabled explicitly (pprof.enabled) and requires a
+// site-admin access token with the site-admin scope (not metrics.token).
 func (f *Forge) AuthorizePprof(token string, actor *store.User) error {
 	if !f.Cfg.Pprof.Enabled {
 		return ErrPprofOff
-	}
-	if f.IsMetricsToken(token) {
-		return nil
 	}
 	if err := requireAdmin(actor); err != nil {
 		return err

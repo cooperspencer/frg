@@ -208,10 +208,19 @@ func (r *Repo) UpdateRef(ctx context.Context, ref, newSHA, oldSHA string) error 
 }
 
 func (r *Repo) DeleteRef(ctx context.Context, ref string) error {
-	if err := safe(ref); err != nil {
+	return r.DeleteRefOld(ctx, ref, "")
+}
+
+// DeleteRefOld atomically deletes ref only if it still points to oldSHA (when non-empty).
+func (r *Repo) DeleteRefOld(ctx context.Context, ref, oldSHA string) error {
+	if err := safe(ref, oldSHA); err != nil {
 		return err
 	}
-	_, err := r.run(ctx, nil, "update-ref", "-d", ref)
+	args := []string{"update-ref", "-d", ref}
+	if oldSHA != "" {
+		args = append(args, oldSHA)
+	}
+	_, err := r.run(ctx, nil, args...)
 	return err
 }
 

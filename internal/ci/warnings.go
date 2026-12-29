@@ -144,50 +144,71 @@ func clip(s string) string {
 	return s
 }
 
+type visitKey struct {
+	n *yaml.Node
+	t reflect.Type
+}
+
 // unknownKeys walks n along the type it was decoded into. (KnownFields of
 // yaml.Decoder stops at types with an UnmarshalYAML method.)
 func (v *validationErrors) unknownKeys(n *yaml.Node, t reflect.Type, where string) {
+	v.unknownKeysWalk(n, t, where, map[visitKey]bool{}, 0)
+}
+
+func (v *validationErrors) unknownKeysWalk(n *yaml.Node, t reflect.Type, where string, seen map[visitKey]bool, depth int) {
+	if n == nil || depth > 64 {
+		return
+	}
 	n = target(n)
+	if n == nil {
+		return
+	}
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	vk := visitKey{n: n, t: t}
+	if seen[vk] {
+		return
+	}
+	seen[vk] = true
+	defer delete(seen, vk)
 	switch {
 	case t == reflect.TypeFor[ArtifactConfig]():
 		if n.Kind == yaml.MappingNode {
-			v.unknownKeys(n, reflect.TypeFor[ArtifactSpec](), where)
+			v.unknownKeysWalk(n, reflect.TypeFor[ArtifactSpec](), where, seen, depth+1)
 		} else if n.Kind == yaml.SequenceNode {
 			for _, c := range n.Content {
 				if target(c).Kind == yaml.MappingNode {
-					v.unknownKeys(c, reflect.TypeFor[ArtifactSpec](), where)
+					v.unknownKeysWalk(c, reflect.TypeFor[ArtifactSpec](), where, seen, depth+1)
 				}
 			}
 		}
 	case t == reflect.TypeFor[CacheList]():
 		if n.Kind == yaml.MappingNode {
-			v.unknownKeys(n, reflect.TypeFor[Cache](), where)
+			v.unknownKeysWalk(n, reflect.TypeFor[Cache](), where, seen, depth+1)
 		} else if n.Kind == yaml.SequenceNode {
 			for _, c := range n.Content {
-				v.unknownKeys(c, reflect.TypeFor[Cache](), where)
+				v.unknownKeysWalk(c, reflect.TypeFor[Cache](), where, seen, depth+1)
 			}
 		}
 	case t == reflect.TypeFor[StringList]() && strings.HasSuffix(where, ".needs") && n.Kind == yaml.SequenceNode:
 		for _, c := range n.Content {
 			if target(c).Kind == yaml.MappingNode {
-				v.unknownKeys(c, reflect.TypeFor[NeedItem](), where)
+				v.unknownKeysWalk(c, reflect.TypeFor[NeedItem](), where, seen, depth+1)
 			}
 		}
 	case t.Kind() == reflect.Slice && n.Kind == yaml.SequenceNode:
 		for _, c := range n.Content {
-			v.unknownKeys(c, t.Elem(), where)
+			v.unknownKeysWalk(c, t.Elem(), where, seen, depth+1)
 		}
 	case t.Kind() == reflect.Map && n.Kind == yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
 			k, val := n.Content[i], n.Content[i+1]
 			if k.Tag == "!!merge" {
-				v.merged(val, t, where)
+				v.mergedWalk(val, t, where, seen, depth+1)
 				continue
 			}
-			v.unknownKeys(val, t.Elem(), where+"."+clip(target(k).Value))
+			v.unknownKeysWalk(val, t.Elem(), where+"."+clip(target(k).Value), seen, depth+1)
 		}
 	case t.Kind() == reflect.Struct && n.Kind == yaml.MappingNode:
 		fields := map[string]reflect.Type{}
@@ -201,9 +222,9 @@ func (v *validationErrors) unknownKeys(n *yaml.Node, t reflect.Type, where strin
 			key := target(k)
 			switch ft, ok := fields[key.Value]; {
 			case k.Tag == "!!merge":
-				v.merged(val, t, where)
+				v.mergedWalk(val, t, where, seen, depth+1)
 			case ok:
-				v.unknownKeys(val, ft, strings.TrimPrefix(where+"."+key.Value, "."))
+				v.unknownKeysWalk(val, ft, strings.TrimPrefix(where+"."+key.Value, "."), seen, depth+1)
 			case where == "" && strings.HasPrefix(key.Value, "x-"):
 				// a place for anchors
 			case where == "":
@@ -215,15 +236,18 @@ func (v *validationErrors) unknownKeys(n *yaml.Node, t reflect.Type, where strin
 	}
 }
 
-// merged handles the value of "<<": a mapping, or a list of them.
-func (v *validationErrors) merged(n *yaml.Node, t reflect.Type, where string) {
-	if n = target(n); n.Kind == yaml.SequenceNode {
+// mergedWalk handles the value of "<<": a mapping, or a list of them.
+func (v *validationErrors) mergedWalk(n *yaml.Node, t reflect.Type, where string, seen map[visitKey]bool, depth int) {
+	if depth > 64 {
+		return
+	}
+	if n = target(n); n != nil && n.Kind == yaml.SequenceNode {
 		for _, c := range n.Content {
-			v.unknownKeys(c, t, where)
+			v.unknownKeysWalk(c, t, where, seen, depth+1)
 		}
 		return
 	}
-	v.unknownKeys(n, t, where)
+	v.unknownKeysWalk(n, t, where, seen, depth+1)
 }
 
 // matrixRefs reports ${{ matrix.x }} without such a matrix key: the text would
@@ -252,13 +276,18 @@ func target(n *yaml.Node) *yaml.Node {
 // child returns the value of key in a mapping, or nil. A key of the mapping
 // itself wins over one it merges, and an earlier merge over a later one.
 func child(n *yaml.Node, key string) *yaml.Node {
-	if n == nil {
+	return childWalk(n, key, map[*yaml.Node]bool{}, 0)
+}
+
+func childWalk(n *yaml.Node, key string, seen map[*yaml.Node]bool, depth int) *yaml.Node {
+	if n == nil || depth > 64 {
 		return nil
 	}
 	n = target(n)
-	if n.Kind != yaml.MappingNode {
+	if n == nil || n.Kind != yaml.MappingNode || seen[n] {
 		return nil
 	}
+	seen[n] = true
 	var merge *yaml.Node
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		if n.Content[i].Tag == "!!merge" {
@@ -269,13 +298,13 @@ func child(n *yaml.Node, key string) *yaml.Node {
 	}
 	if merge != nil && merge.Kind == yaml.SequenceNode {
 		for _, c := range merge.Content {
-			if v := child(c, key); v != nil {
+			if v := childWalk(c, key, seen, depth+1); v != nil {
 				return v
 			}
 		}
 		return nil
 	}
-	return child(merge, key)
+	return childWalk(merge, key, seen, depth+1)
 }
 
 // scalars lists the scalar values below n, each node once even if anchors

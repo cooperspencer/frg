@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/filelock"
 	_ "modernc.org/sqlite"
 )
 
@@ -30,9 +32,9 @@ var ErrNotFound = errors.New("not found")
 // the changes of a transaction in progress: inside one, use the transaction.
 // To write something that depends on a read, do both in a transaction of db.
 type Store struct {
-	db          *writer
-	read        *sql.DB // can't write
-	legacyUsers bool    // true only when tests open a schema before migration 39
+	db        *writer
+	read      *sql.DB // can't write
+	schemaVer int     // schema version currently open (for backward-compatible migration tests)
 
 	// OnNotify is an optional hook called after RecordChangeEvent commits a new
 	// event (used by optional outbound email notifications). Nil when unused.
@@ -58,13 +60,20 @@ func (s *Store) clearAvatarCache() {
 // pragmas are for every connection to the database.
 const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 
+// sqliteURI builds a safe SQLite file: URI, escaping characters that would
+// otherwise truncate or inject URI query parameters (?, #, %).
+func sqliteURI(path, query string) string {
+	esc := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(path)
+	return "file:" + esc + "?" + query
+}
+
 // Open opens a database, and creates or upgrades it if necessary.
 func Open(path string) (*Store, error) { return open(path, (*Store).migrate) }
 
 func open(path string, prepare func(*Store, string) error) (*Store, error) {
 	// Transactions take the write lock at once. Otherwise one that reads first
 	// fails if another process, such as frg admin, writes in between.
-	db, err := sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)&_txlock=immediate")
+	db, err := sql.Open(driverName, sqliteURI(path, pragmas+"&_pragma=journal_mode(WAL)&_pragma=secure_delete(1)&_txlock=immediate"))
 	if err != nil {
 		return nil, err
 	}
@@ -74,7 +83,14 @@ func open(path string, prepare func(*Store, string) error) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if s.read, err = sql.Open(driverName, "file:"+path+"?"+pragmas+"&_pragma=query_only(1)"); err != nil {
+	// Strip world-readable bits from newly created database files when DataDir
+	// relies on a permissive umask (preserving owner/group mode like 0640).
+	if path != "" && path != ":memory:" {
+		if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().Perm()&0o007 != 0 {
+			_ = os.Chmod(path, fi.Mode().Perm()&0o660)
+		}
+	}
+	if s.read, err = sql.Open(driverName, sqliteURI(path, pragmas+"&_pragma=query_only(1)")); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -91,7 +107,21 @@ const maxReaders = 4
 // driverName is changed by tests.
 var driverName = "sqlite"
 
-func (s *Store) Close() error { return errors.Join(s.read.Close(), s.db.Close()) }
+func (s *Store) Close() error {
+	var rerr error
+	if s.read != nil {
+		rerr = s.read.Close()
+	}
+	if s.db != nil {
+		// Best-effort WAL checkpoint on clean shutdown so the main DB file is
+		// self-contained and WAL files do not linger on disk.
+		s.db.mu.Lock()
+		_, _ = s.db.DB.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		s.db.mu.Unlock()
+		return errors.Join(rerr, s.db.Close())
+	}
+	return rerr
+}
 
 func (s *Store) migrate(path string) (err error) {
 	defer func() {
@@ -110,8 +140,47 @@ func (s *Store) migrate(path string) (err error) {
 		return fmt.Errorf("%s has schema version %d, but this version of frg only knows %d: it was used by a newer frg. Start that one again, or restore a copy from before the upgrade", path, cur, len(migrations))
 	}
 	if cur == len(migrations) {
-		s.legacyUsers = len(migrations) < 39
+		s.schemaVer = len(migrations)
 		return nil
+	}
+	// Serialize concurrent startups / admin processes so two processes never
+	// race on schema_migrations or the pre-upgrade backup file. Remove the
+	// lock file before closing; filelock.Lock verifies os.SameFile against races.
+	if path != "" && path != ":memory:" {
+		if dir := filepath.Dir(path); dir != "" {
+			if _, statErr := os.Stat(dir); statErr == nil {
+				lockPath := path + ".migrate.lock"
+				deadline := time.Now().Add(30 * time.Second)
+				for {
+					if lf, oerr := os.OpenFile(lockPath, os.O_CREATE|os.O_WRONLY, 0o600); oerr == nil {
+						_ = lf.Close()
+					}
+					lk, lerr := filelock.Lock(lockPath)
+					if lerr == nil {
+						defer func() {
+							_ = os.Remove(lockPath)
+							_ = lk.Close()
+						}()
+						break
+					}
+					if !errors.Is(lerr, filelock.ErrLocked) && !errors.Is(lerr, os.ErrNotExist) || time.Now().After(deadline) {
+						return fmt.Errorf("acquiring migration lock: %w", lerr)
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				// Re-read schema version under the lock.
+				if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&cur); err != nil {
+					return err
+				}
+				if cur > len(migrations) {
+					return fmt.Errorf("%s has schema version %d, but this version of frg only knows %d: it was used by a newer frg. Start that one again, or restore a copy from before the upgrade", path, cur, len(migrations))
+				}
+				if cur == len(migrations) {
+					s.schemaVer = len(migrations)
+					return nil
+				}
+			}
+		}
 	}
 	if cur > 0 {
 		saved, cerr := s.saveCopy(path, cur)
@@ -133,6 +202,16 @@ func (s *Store) migrate(path string) (err error) {
 		if err != nil {
 			return err
 		}
+		// Re-check inside transaction in case another process migrated while we waited.
+		var txCur int
+		if err := tx.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&txCur); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if txCur >= i+1 {
+			tx.Rollback()
+			continue
+		}
 		if _, err := tx.Exec(migrations[i]); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("migration %d: %w", i+1, err)
@@ -147,6 +226,16 @@ func (s *Store) migrate(path string) (err error) {
 				return err
 			}
 		}
+		// Validate foreign keys BEFORE committing so a broken migration rolls
+		// back cleanly instead of recording schema_migrations permanently.
+		// On a brand-new empty database (cur == 0), validate once on the final
+		// migration to avoid repeating empty-table scans on every step.
+		if cur > 0 || i == len(migrations)-1 {
+			if err := validateFKsTx(tx); err != nil {
+				tx.Rollback()
+				return err
+			}
+		}
 		if err := tx.Commit(); err != nil {
 			return err
 		}
@@ -154,20 +243,12 @@ func (s *Store) migrate(path string) (err error) {
 	if _, err := s.db.Exec(`PRAGMA foreign_keys = ON`); err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`PRAGMA foreign_key_check`)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	if rows.Next() {
-		return fmt.Errorf("foreign key check failed after migration")
-	}
-	s.legacyUsers = len(migrations) < 39
-	return rows.Err()
+	s.schemaVer = len(migrations)
+	return nil
 }
 
 // saveCopy writes a consistent copy of the database next to it, readable by
-// the same users, and returns its path.
+// the same owner/group (never world-readable), and returns its path.
 func (s *Store) saveCopy(path string, version int) (string, error) {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -184,7 +265,7 @@ func (s *Store) saveCopy(path string, version int) (string, error) {
 	}
 	defer os.Remove(tmp) // gone already if all went well
 	defer f.Close()
-	if err := f.Chmod(fi.Mode().Perm()); err != nil {
+	if err := f.Chmod(fi.Mode().Perm() & 0o660); err != nil {
 		return "", err
 	}
 	// VACUUM INTO accepts an existing file if it is empty
@@ -238,6 +319,8 @@ type User struct {
 	EmailNotifications bool
 	IsAdmin            bool
 	IsOrg              bool
+	Suspended          bool
+	SuspendedAt        time.Time
 	CreatedAt          time.Time
 	// Grant limits what this user may do when they authenticated with an
 	// access token; nil (SSH, the TUI) means the user's own permissions.
@@ -245,22 +328,29 @@ type User struct {
 }
 
 const (
-	userCols       = `id, name, full_name, email, email_notifications, is_admin, is_org, created_at`
-	userColsLegacy = `id, name, full_name, email, 0, is_admin, is_org, created_at`
+	userCols             = `id, name, full_name, email, email_notifications, is_admin, is_org, suspended, suspended_at, created_at`
+	userColsPreSuspended = `id, name, full_name, email, email_notifications, is_admin, is_org, 0, 0, created_at`
+	userColsLegacy       = `id, name, full_name, email, 0, is_admin, is_org, 0, 0, created_at`
 )
 
 func (s *Store) userSelectCols() string {
-	if s.legacyUsers {
+	if s.schemaVer > 0 && s.schemaVer < 39 {
 		return userColsLegacy
+	}
+	if s.schemaVer > 0 && s.schemaVer < 49 {
+		return userColsPreSuspended
 	}
 	return userCols
 }
 
 func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
 	var u User
-	var ts int64
-	if err := sc.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &ts); err != nil {
+	var ts, suspAt int64
+	if err := sc.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &u.Suspended, &suspAt, &ts); err != nil {
 		return nil, notFound(err)
+	}
+	if suspAt > 0 {
+		u.SuspendedAt = time.Unix(suspAt, 0)
 	}
 	u.CreatedAt = time.Unix(ts, 0)
 	return &u, nil
@@ -741,12 +831,12 @@ func (s *Store) UserByFingerprint(ctx context.Context, fp string) (*User, error)
 func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, *SSHKey, error) {
 	var u User
 	var k SSHKey
-	var emailNotif, adm, org int
-	var uts, kts int64
-	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.created_at,
+	var emailNotif, adm, org, susp int
+	var uts, kts, suspAt int64
+	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.suspended, u.suspended_at, u.created_at,
 		k.id, k.user_id, k.title, k.fingerprint, k.public_key, k.access, k.created_at
 		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp).
-		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &emailNotif, &adm, &org, &uts,
+		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &emailNotif, &adm, &org, &susp, &suspAt, &uts,
 			&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &kts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
@@ -754,7 +844,13 @@ func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, 
 	if err != nil {
 		return nil, nil, err
 	}
-	u.EmailNotifications, u.IsAdmin, u.IsOrg, u.CreatedAt = emailNotif != 0, adm != 0, org != 0, time.Unix(uts, 0)
+	if susp != 0 {
+		return nil, nil, ErrAccountSuspended
+	}
+	u.EmailNotifications, u.IsAdmin, u.IsOrg, u.Suspended, u.CreatedAt = emailNotif != 0, adm != 0, org != 0, false, time.Unix(uts, 0)
+	if suspAt > 0 {
+		u.SuspendedAt = time.Unix(suspAt, 0)
+	}
 	k.CreatedAt = time.Unix(kts, 0)
 	return &u, &k, nil
 }

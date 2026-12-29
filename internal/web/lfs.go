@@ -75,7 +75,7 @@ func (s *Server) lfsAuth(w http.ResponseWriter, r *http.Request, full string) (*
 			return deny(errUnauthorized)
 		}
 		u, err := s.F.Store.UserByID(ctx, uid)
-		if err != nil {
+		if err != nil || u.Suspended {
 			return deny(errUnauthorized)
 		}
 		repo, acc, err := s.F.ResolveRepo(ctx, u, full, store.AccessRead)

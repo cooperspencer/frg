@@ -2,6 +2,7 @@ package webui
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"net/http"
 	"net/url"
@@ -102,8 +103,32 @@ type loginPage struct {
 	LDAP   bool
 }
 
+func (u *UI) oidcStateCookieName() string {
+	if u.secure() {
+		return "__Host-frg_oidc_state"
+	}
+	return "frg_oidc_state"
+}
+
+func (u *UI) setOIDCStateCookie(w http.ResponseWriter, state string, maxAge int) {
+	val := ""
+	if state != "" {
+		val = store.HashToken(state)
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     u.oidcStateCookieName(),
+		Value:    val,
+		Path:     "/",
+		MaxAge:   maxAge,
+		HttpOnly: true,
+		Secure:   u.secure(),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Referrer-Policy", "no-referrer") // the code is in the URL
+	noStore(w)
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	next := localPath(r.URL.Query().Get("next"))
 	if code == "" && viewer(r) != nil {
@@ -113,7 +138,9 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 	d := u.loginPage(r, next)
 	if code != "" {
 		as, err := u.F.Store.WebLoginUser(r.Context(), code)
-		if errors.Is(err, store.ErrNotFound) {
+		if errors.Is(err, store.ErrAccountSuspended) {
+			d.Err = "This account is suspended. Contact an administrator."
+		} else if errors.Is(err, store.ErrNotFound) {
 			d.Err = "This link has expired or was already used. Get a new one."
 		} else if err != nil {
 			return err
@@ -150,12 +177,25 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 	if r.PostFormValue("step") != "" {
 		return u.loginStep(w, r, next)
 	}
+	ip := forge.ClientIP(r.RemoteAddr)
+	if !u.F.AllowAuthRequest("login-ip", ip) {
+		u.F.AuditEvent(ctx, nil, "auth.login", "", "denied", ip, "rate limited")
+		return u.render(w, http.StatusTooManyRequests, "login", func() loginPage {
+			d := u.loginPage(r, next)
+			d.Err = "Too many sign-in attempts. Wait a moment and try again."
+			return d
+		}())
+	}
 	if r.PostFormValue("do") == "ldap" {
 		return u.loginLDAP(w, r, next)
 	}
 	if answer := r.PostFormValue("credential"); answer != "" {
 		who, id, err := u.F.CheckPasskey(ctx, r.PostFormValue("ticket"), answer)
+		if errors.Is(err, store.ErrAccountSuspended) {
+			return u.loginFailed(w, r, next, "This account is suspended. Contact an administrator.")
+		}
 		if msg := userMsg(err); msg != "" {
+			u.F.AuditEvent(ctx, nil, "auth.passkey", "", "failed", ip, msg)
 			return u.loginFailed(w, r, next, msg)
 		} else if err != nil {
 			return err
@@ -167,7 +207,10 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 		code = code[i+len("code="):]
 	}
 	who, key, err := u.F.Store.RedeemWebLogin(ctx, code)
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrAccountSuspended) {
+		return u.loginFailed(w, r, next, "This account is suspended. Contact an administrator.")
+	} else if errors.Is(err, store.ErrNotFound) {
+		u.F.AuditEvent(ctx, nil, "auth.web_login", "", "failed", ip, "invalid or expired code")
 		return u.loginFailed(w, r, next, "This link has expired or was already used. Get a new one.")
 	} else if err != nil {
 		return err
@@ -194,8 +237,20 @@ func (u *UI) loginLDAP(w http.ResponseWriter, r *http.Request, next string) erro
 		return store.ErrNotFound
 	}
 	ctx := r.Context()
-	who, ext, err := u.F.AuthenticateLDAP(ctx, r.PostFormValue("username"), r.PostFormValue("password"))
+	ip := forge.ClientIP(r.RemoteAddr)
+	user := strings.TrimSpace(r.PostFormValue("username"))
+	if !u.F.AllowAuthRequest("ldap-ip", ip) || !u.F.AllowAuthRequest("ldap-user", user) {
+		u.F.AuditEvent(ctx, nil, "auth.ldap", user, "denied", ip, "rate limited")
+		d := u.loginPage(r, next)
+		d.Err = "Too many sign-in attempts. Wait a moment and try again."
+		return u.render(w, http.StatusTooManyRequests, "login", d)
+	}
+	who, ext, err := u.F.AuthenticateLDAP(ctx, user, r.PostFormValue("password"))
+	if errors.Is(err, store.ErrAccountSuspended) {
+		return u.loginFailed(w, r, next, "This account is suspended. Contact an administrator.")
+	}
 	if errors.Is(err, forge.ErrInvalidCredentials) {
+		u.F.AuditEvent(ctx, nil, "auth.ldap", user, "failed", ip, "invalid credentials")
 		return u.loginFailed(w, r, next, "Invalid username or password.")
 	}
 	if errors.Is(err, forge.ErrRegistrationDisabled) {
@@ -226,21 +281,18 @@ func (u *UI) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	noStore(w)
 	provider := r.PathValue("provider")
 	next := localPath(r.URL.Query().Get("next"))
-	var linkUser *store.User
+	// Account linking is a state-changing action and must be initiated via POST /-/auth/oidc/{provider}/link.
 	if r.URL.Query().Get("link") == "1" {
-		if viewer(r) == nil {
-			http.Redirect(w, r, loginURL(r), http.StatusSeeOther)
-			return nil
-		}
-		if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-			return errCrossSite
-		}
-		linkUser = viewer(r)
-		if r.URL.Query().Get("next") == "" {
-			next = "/-/account"
-		}
+		return errCrossSite
 	}
-	authURL, err := u.F.StartOIDC(r.Context(), provider, next, linkUser)
+	ip := forge.ClientIP(r.RemoteAddr)
+	if !u.F.AllowAuthRequest("oidc-start", ip) {
+		u.F.AuditEvent(r.Context(), nil, "auth.oidc.start", provider, "denied", ip, "rate limited")
+		d := u.loginPage(r, next)
+		d.Err = "Too many sign-in attempts. Wait a moment and try again."
+		return u.render(w, http.StatusTooManyRequests, "login", d)
+	}
+	authURL, state, err := u.F.StartOIDCWithState(r.Context(), provider, next, nil)
 	if errors.Is(err, forge.ErrNotFound) {
 		return store.ErrNotFound
 	}
@@ -248,7 +300,35 @@ func (u *UI) oidcStart(w http.ResponseWriter, r *http.Request) error {
 		u.F.Log.Error().Err(err).Str("provider", provider).Msg("web ui: oidc start failed")
 		return u.loginFailed(w, r, next, "Could not start sign-in with that provider. Try again later.")
 	}
+	u.setOIDCStateCookie(w, state, 600)
 	http.Redirect(w, r, authURL, http.StatusFound)
+	return nil
+}
+
+func (u *UI) oidcLink(w http.ResponseWriter, r *http.Request) error {
+	noStore(w)
+	if err := u.fresh(r); err != nil {
+		return err
+	}
+	provider := r.PathValue("provider")
+	next := localPath(r.PostFormValue("next"))
+	if r.PostFormValue("next") == "" {
+		next = "/-/account"
+	}
+	ip := forge.ClientIP(r.RemoteAddr)
+	if !u.F.AllowAuthRequest("oidc-start", ip) {
+		return forge.ErrRateLimited
+	}
+	authURL, state, err := u.F.StartOIDCWithState(r.Context(), provider, next, viewer(r))
+	if errors.Is(err, forge.ErrNotFound) {
+		return store.ErrNotFound
+	}
+	if err != nil {
+		u.F.Log.Error().Err(err).Str("provider", provider).Msg("web ui: oidc link start failed")
+		return err
+	}
+	u.setOIDCStateCookie(w, state, 600)
+	http.Redirect(w, r, authURL, http.StatusSeeOther)
 	return nil
 }
 
@@ -259,13 +339,24 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	if _, ok := u.F.OIDCProviderByName(provider); !ok {
 		return store.ErrNotFound
 	}
+	state := r.URL.Query().Get("state")
+	// Verify browser-bound state cookie in constant time to stop OIDC Login CSRF.
+	stateCookie, cerr := r.Cookie(u.oidcStateCookieName())
+	u.setOIDCStateCookie(w, "", -1)
+	if cerr != nil || state == "" || subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(store.HashToken(state))) != 1 {
+		u.F.AuditEvent(r.Context(), viewer(r), "auth.oidc.callback", provider, "denied", forge.ClientIP(r.RemoteAddr), "missing or mismatched state cookie")
+		return u.loginFailed(w, r, "/", "Sign-in could not be verified or has expired. Please try again.")
+	}
 	if idpErr := r.URL.Query().Get("error"); idpErr != "" {
 		u.F.Log.Warn().Str("provider", provider).Str("error", idpErr).Msg("web ui: oidc provider returned error")
 		return u.loginFailed(w, r, "/", "Sign-in was cancelled or refused by the identity provider.")
 	}
-	res, err := u.F.CompleteOIDC(r.Context(), provider, r.URL.Query().Get("state"), r.URL.Query().Get("code"), viewer(r))
+	res, err := u.F.CompleteOIDC(r.Context(), provider, state, r.URL.Query().Get("code"), viewer(r))
 	if errors.Is(err, forge.ErrNotFound) {
 		return store.ErrNotFound
+	}
+	if errors.Is(err, store.ErrAccountSuspended) {
+		return u.loginFailed(w, r, "/", "This account is suspended. Contact an administrator.")
 	}
 	if errors.Is(err, forge.ErrRegistrationDisabled) {
 		return u.loginFailed(w, r, "/", "Automatic account creation is disabled. Ask an administrator or link your account from settings.")
@@ -290,6 +381,22 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	if res.Linked {
 		return saved(w, r, next)
 	}
+	// Enforce FRG's second factor if the user has MFA enabled (do not allow OIDC
+	// to silently bypass FRG MFA or mint a "fresh" MFA-verified session).
+	m, err := u.F.MFA(r.Context(), res.User.ID)
+	if err != nil {
+		return err
+	}
+	if m.On() {
+		d, err := u.stepPage(r, res.User, next)
+		if err != nil {
+			return err
+		}
+		if d.Step, err = u.F.Ticket("step", loginStep{User: res.User.ID, External: res.Identity.ID, Method: "oidc:" + provider}, stepTTL); err != nil {
+			return err
+		}
+		return u.render(w, 200, "step", d)
+	}
 	return u.signIn(w, r, store.WebSignIn{
 		UserID:     res.User.ID,
 		ExternalID: res.Identity.ID,
@@ -298,12 +405,21 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *UI) logout(w http.ResponseWriter, r *http.Request) error {
-	if err := u.F.Store.DeleteWebSession(r.Context(), viewer(r).ID, sessionID(r)); err != nil {
+	me := viewer(r)
+	if err := u.F.Store.DeleteWebSession(r.Context(), me.ID, sessionID(r)); err != nil {
 		return err
 	}
+	u.F.AuditEvent(r.Context(), me, "session.logout", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
 	u.setCookie(w, "", -1)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 	return nil
+}
+
+func (u *UI) endOtherSessions(w http.ResponseWriter, r *http.Request) error {
+	if err := u.F.RevokeOtherSessions(r.Context(), viewer(r), sessionID(r)); err != nil {
+		return err
+	}
+	return saved(w, r, "/-/sessions")
 }
 
 func (u *UI) sessions(w http.ResponseWriter, r *http.Request) error {

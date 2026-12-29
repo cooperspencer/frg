@@ -176,7 +176,7 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 		return err
 	}
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: gitx.ZeroSHA},
-		func(ctx context.Context) error { return g.DeleteRef(ctx, ref) })
+		func(ctx context.Context) error { return g.DeleteRefOld(ctx, ref, old) })
 	if err != nil {
 		return err
 	}

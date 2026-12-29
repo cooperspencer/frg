@@ -165,8 +165,12 @@ func (c *CLI) Run(args []string) (code int) {
 	cmd := ctx.Command()
 	if c.Out != nil {
 		switch {
-		case strings.HasPrefix(cmd, "repo cat"), strings.HasPrefix(cmd, "ci artifact"), strings.HasPrefix(cmd, "ci debug"):
+		case strings.HasPrefix(cmd, "repo cat"),
+			cmd == "ci artifact" || strings.HasPrefix(cmd, "ci artifact "),
+			strings.HasPrefix(cmd, "ci debug"):
 			// Binary downloads and interactive debug shells must stream raw bytes unchanged.
+			// Note: ci artifact-files, ci artifact-keep, and ci artifact-delete emit
+			// text output and MUST stay wrapped with NewTextSanitizer.
 		case strings.HasPrefix(cmd, "ci logs"):
 			c.Out = tui.NewSGRSanitizer(origOut)
 		default:

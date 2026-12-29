@@ -121,7 +121,9 @@ func ParseAPK(filePath string) (*APKMeta, error) {
 		}
 		gz.Multistream(false)
 
-		tr := tar.NewReader(gz)
+		const maxAPKControlDecompressed = 16 << 20 // 16 MiB cap per control/sig stream
+		lim := &io.LimitedReader{R: gz, N: maxAPKControlDecompressed + 1}
+		tr := tar.NewReader(lim)
 		foundControl := false
 		foundSig := false
 		for {
@@ -130,6 +132,9 @@ func ParseAPK(filePath string) (*APKMeta, error) {
 				break
 			}
 			if err != nil {
+				if lim.N == 0 {
+					return nil, fmt.Errorf(".apk control stream %d exceeds decompressed size limit", member)
+				}
 				return nil, fmt.Errorf("read .apk tar member %d: %w", member, err)
 			}
 			clean := path.Clean(strings.TrimPrefix(hdr.Name, "./"))
@@ -148,9 +153,12 @@ func ParseAPK(filePath string) (*APKMeta, error) {
 				foundControl = true
 			}
 		}
-		// Drain remaining uncompressed padding and gzip trailer (CRC32+ISIZE).
-		if _, err := io.Copy(io.Discard, gz); err != nil {
+		// Drain remaining uncompressed padding and verify gzip trailer within cap.
+		if _, err := io.Copy(io.Discard, lim); err != nil {
 			return nil, fmt.Errorf("finish .apk gzip member %d: %w", member, err)
+		}
+		if lim.N == 0 {
+			return nil, fmt.Errorf(".apk control stream %d exceeds decompressed size limit", member)
 		}
 		if err := gz.Close(); err != nil {
 			return nil, fmt.Errorf("verify .apk gzip member %d: %w", member, err)

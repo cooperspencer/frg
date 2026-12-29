@@ -190,6 +190,7 @@ func (u *UI) routes() {
 			u.fail(w, r, err)
 		}
 	})
+	me("POST", "/-/auth/oidc/{provider}/link", u.oidcLink)
 	u.sys.HandleFunc("GET /-/auth/oidc/{provider}/callback", func(w http.ResponseWriter, r *http.Request) {
 		if err := u.oidcCallback(w, r); err != nil {
 			u.fail(w, r, err)
@@ -201,6 +202,7 @@ func (u *UI) routes() {
 	me("POST", "/-/account/security", u.saveSecurity)
 	me("POST", "/-/logout", u.logout)
 	me("GET", "/-/sessions", u.sessions)
+	me("POST", "/-/sessions/revoke-others", u.endOtherSessions)
 	me("POST", "/-/sessions/{id}/end", u.endSession)
 	me("GET", "/-/new", u.newRepo)
 	me("POST", "/-/new", u.newRepo)
@@ -331,7 +333,11 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Content-Security-Policy", csp)
 	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "same-origin")
+	if u.secure() {
+		h.Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+	}
 	if name, ok := strings.CutPrefix(r.URL.Path, "/-/assets/"); ok {
 		u.asset(w, r, name)
 		return
@@ -479,6 +485,8 @@ func (u *UI) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errCrossSite):
 		data.Title, data.Code, data.Msg = "Refused", http.StatusForbidden, "This request came from another site."
+	case errors.Is(err, forge.ErrRateLimited):
+		data.Title, data.Code, data.Msg = "Too many requests", http.StatusTooManyRequests, "Too many requests. Please wait a moment and try again."
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound), errors.Is(err, forge.ErrNotFound),
 		errors.Is(err, forge.ErrForbidden), errors.Is(err, gitx.ErrBadArg):
 	case r.Context().Err() != nil:

@@ -68,7 +68,7 @@ func NewS3(cfg S3Config) (*S3Store, error) {
 		return nil, fmt.Errorf("s3 storage invalid endpoint %q", ep)
 	}
 	bucket := strings.TrimSpace(cfg.Bucket)
-	if bucket == "" || strings.ContainsAny(bucket, "/\\ \t\r\n") {
+	if bucket == "" || strings.ContainsAny(bucket, "/\\ \t\r\n@?#:") {
 		return nil, fmt.Errorf("s3 storage invalid bucket %q", bucket)
 	}
 	region := strings.TrimSpace(cfg.Region)
@@ -96,10 +96,18 @@ func NewS3(cfg S3Config) (*S3Store, error) {
 	client := cfg.HTTPClient
 	if client == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.ResponseHeaderTimeout = 30 * time.Second
 		if cfg.InsecureSkipVerify {
 			tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
 		}
-		client = &http.Client{Transport: tr}
+		client = &http.Client{
+			Transport: tr,
+			// Never follow HTTP redirects on S3 requests: prevents SSRF,
+			// SigV4 signature mismatch, and Authorization header leakage.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	return &S3Store{
 		endpoint:  u,
@@ -627,11 +635,18 @@ func readFullChunk(ctx context.Context, r io.Reader, buf []byte) (int, error) {
 
 func s3Error(op, key string, resp *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	msg := strings.TrimSpace(string(body))
-	if msg == "" {
-		return fmt.Errorf("s3 %s %q: %s", op, key, resp.Status)
+	var xmlErr struct {
+		Code    string `xml:"Code"`
+		Message string `xml:"Message"`
 	}
-	return fmt.Errorf("s3 %s %q: %s: %s", op, key, resp.Status, msg)
+	if xml.Unmarshal(body, &xmlErr) == nil && (xmlErr.Code != "" || xmlErr.Message != "") {
+		msg := strings.TrimSpace(xmlErr.Code + " " + xmlErr.Message)
+		if len(msg) > 200 {
+			msg = msg[:200]
+		}
+		return fmt.Errorf("s3 %s: %s: %s", op, resp.Status, msg)
+	}
+	return fmt.Errorf("s3 %s: %s", op, resp.Status)
 }
 
 func sha256Hex(b []byte) string {

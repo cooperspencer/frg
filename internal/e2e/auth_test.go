@@ -393,12 +393,15 @@ func TestWebOIDCLogin(t *testing.T) {
 	idp.alg, idp.kid, idp.overrideIss, idp.overrideAud, idp.overrideNonce, idp.expOffset = "RS256", "rsa-1", "", "", "", 5*time.Minute
 	idp.mu.Unlock()
 
-	// Replay state check: manually capture authorize redirect, consume once, replay fails
+	// Replay state check + OIDC Login CSRF check:
+	// 1. A victim browser without the initiating state cookie MUST be rejected (Login CSRF blocked).
+	// 2. The initiating browser with the state cookie succeeds once; replay fails.
 	noRedir := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	r1, err := noRedir.Get(e.srv.URL + "/-/auth/oidc/sso")
 	if err != nil {
 		t.Fatal(err)
 	}
+	stateCookies := r1.Cookies()
 	r1.Body.Close()
 	r2, err := noRedir.Get(r1.Header.Get("Location"))
 	if err != nil {
@@ -410,7 +413,20 @@ func TestWebOIDCLogin(t *testing.T) {
 	idp.sub = "oidc-sub-replay"
 	idp.prefUser = "replay"
 	idp.mu.Unlock()
-	r3, err := noRedir.Get(cbURL)
+	// Cross-browser Login CSRF attempt (no state cookie) MUST return 403 and NOT consume state.
+	rCSRF, err := noRedir.Get(cbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rCSRF.Body.Close()
+	if rCSRF.StatusCode != http.StatusForbidden {
+		t.Errorf("OIDC login CSRF without state cookie = %d, want 403", rCSRF.StatusCode)
+	}
+	req3, _ := http.NewRequest("GET", cbURL, nil)
+	for _, ck := range stateCookies {
+		req3.AddCookie(ck)
+	}
+	r3, err := noRedir.Do(req3)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -418,7 +434,11 @@ func TestWebOIDCLogin(t *testing.T) {
 	if r3.StatusCode != http.StatusSeeOther {
 		t.Fatalf("first callback = %d, want 303", r3.StatusCode)
 	}
-	r4, err := noRedir.Get(cbURL)
+	req4, _ := http.NewRequest("GET", cbURL, nil)
+	for _, ck := range stateCookies {
+		req4.AddCookie(ck)
+	}
+	r4, err := noRedir.Do(req4)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -427,20 +447,23 @@ func TestWebOIDCLogin(t *testing.T) {
 		t.Errorf("replayed callback = %d, want 403", r4.StatusCode)
 	}
 
-	// Account linking: admin links a new OIDC identity, bob cannot hijack it, unlinking ends its session
+	// Account linking: admin links via POST /link (GET ?link=1 is refused), bob cannot hijack it, unlinking ends its session
 	idp.mu.Lock()
 	idp.sub = "oidc-sub-admin-link"
 	idp.email = "admin@corp.example"
 	idp.prefUser = "admin-sso"
 	idp.mu.Unlock()
 	adminBrowser := e.signIn(t, e.admin)
-	if code, body, at := adminBrowser.get("/-/auth/oidc/sso?link=1"); code != 200 || at != "/-/account?saved" || !strings.Contains(body, "oidc-sub-admin-link") {
+	if code, _, _ := adminBrowser.get("/-/auth/oidc/sso?link=1"); code != http.StatusForbidden {
+		t.Errorf("GET ?link=1 = %d, want 403", code)
+	}
+	if code, body, at := adminBrowser.post("/-/auth/oidc/sso/link"); code != 200 || at != "/-/account?saved" || !strings.Contains(body, "oidc-sub-admin-link") {
 		t.Fatalf("account link: status=%d at=%s", code, at)
 	}
 	// Another user (bob) cannot link the same OIDC subject
 	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)
 	bobBrowser := e.signIn(t, bob)
-	if code, _, _ := bobBrowser.get("/-/auth/oidc/sso?link=1"); code != http.StatusConflict {
+	if code, _, _ := bobBrowser.post("/-/auth/oidc/sso/link"); code != http.StatusConflict {
 		t.Errorf("duplicate link by bob: status=%d, want 409", code)
 	}
 	// Signing in via OIDC lands in admin's account

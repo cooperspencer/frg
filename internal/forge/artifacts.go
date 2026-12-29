@@ -172,10 +172,19 @@ func (f *Forge) SaveArtifactWithOptions(ctx context.Context, job *store.Job, opt
 		if perr != nil {
 			return nil, perr
 		}
+		capDays := keepDays(f.Cfg.CI.KeepArtifactDays, repo.KeepArtifactDays)
 		if never {
-			kept = true
+			// Do not let fork or untrusted pull requests bypass artifact retention
+			// policies via `expire_in: never`.
+			if run.IsFork || run.PRNumber != 0 {
+				if capDays > 0 {
+					expiresAt = time.Now().Add(time.Duration(capDays) * 24 * time.Hour)
+				}
+			} else {
+				kept = true
+			}
 		} else if d > 0 {
-			if capDays := keepDays(f.Cfg.CI.KeepArtifactDays, repo.KeepArtifactDays); capDays > 0 {
+			if capDays > 0 {
 				capDur := time.Duration(capDays) * 24 * time.Hour
 				if d > capDur {
 					d = capDur
@@ -605,17 +614,15 @@ func (f *Forge) authorizeCrossArtifactRepo(ctx context.Context, curRepo *store.R
 	if !targetRepo.Private {
 		return nil
 	}
-	// Fork PRs must never read artifacts from private repositories.
-	if spec.Fork {
-		return fmt.Errorf("fork pull requests cannot download artifacts from private project %s", targetRepo.FullName())
+	// Pull requests (fork or same-repo) must never read artifacts from other
+	// private repositories.
+	if spec.Fork || curRun.PRNumber != 0 {
+		return fmt.Errorf("pull requests cannot download artifacts from private project %s", targetRepo.FullName())
 	}
-	// Private repositories owned by the same user/organization are mutually accessible.
-	if targetRepo.OwnerID == curRepo.OwnerID {
-		return nil
-	}
-	// Otherwise check if the run's actor user has read access to the target repo.
+	// Always verify that the run's triggering actor has explicit read access to
+	// targetRepo; never grant blanket access across an organization's private repos.
 	if curRun.ActorID > 0 {
-		if u, err := f.Store.UserByID(ctx, curRun.ActorID); err == nil {
+		if u, err := f.Store.UserByID(ctx, curRun.ActorID); err == nil && !u.Suspended {
 			if f.AccessLevel(ctx, u, targetRepo) >= store.AccessRead {
 				return nil
 			}
@@ -636,7 +643,14 @@ func (f *Forge) canAccessProtectedArtifact(curRepo *store.Repo, curRun *store.Ru
 	if !targetRepo.Private {
 		return true
 	}
-	return curRun.Protected && curRepo.OwnerID == targetRepo.OwnerID
+	if curRun.PRNumber != 0 || !curRun.Protected || curRun.ActorID == 0 {
+		return false
+	}
+	u, err := f.Store.UserByID(context.Background(), curRun.ActorID)
+	if err != nil || u.Suspended {
+		return false
+	}
+	return f.AccessLevel(context.Background(), u, targetRepo) >= store.AccessRead
 }
 
 // downloadFrom reports whether download d of a job with spec takes artifacts

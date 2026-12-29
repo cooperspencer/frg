@@ -320,8 +320,13 @@ func TestGPGAndSSHCommitVerification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.MergePR(ctx, e.admin, r, prGood, "merge"); err != nil {
-		t.Fatalf("expected verified PR merge to succeed, got: %v", err)
+	// Unsigned server-created merge/squash commits are refused on RequireSigned branches;
+	// fast-forward preserves the contributor's verified signed commit.
+	if _, err := f.MergePR(ctx, e.admin, r, prGood, "merge"); err == nil || !strings.Contains(err.Error(), "only fast-forward merges") {
+		t.Fatalf("expected unsigned merge commit refusal on RequireSigned branch, got: %v", err)
+	}
+	if _, err := f.MergePR(ctx, e.admin, r, prGood, "ff"); err != nil {
+		t.Fatalf("expected verified fast-forward PR merge to succeed, got: %v", err)
 	}
 }
 

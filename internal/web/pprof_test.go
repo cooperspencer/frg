@@ -102,7 +102,14 @@ func TestPprofAuthAndEndpoints(t *testing.T) {
 		t.Errorf("admin without site-admin scope = %d, want 403", rec.Code)
 	}
 
-	// Authorized access with site-admin token and metrics token
+	// metrics.token must NOT grant access to /debug/pprof/* (privilege separation)
+	for _, p := range []string{"/debug/pprof/", "/debug/pprof/cmdline", "/debug/pprof/heap"} {
+		if rec := do(p, cfg.Metrics.Token); rec.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s with metrics.token = %d, want 401", p, rec.Code)
+		}
+	}
+
+	// Authorized access with site-admin token only
 	for _, tc := range []struct {
 		path string
 		tok  string
@@ -113,8 +120,6 @@ func TestPprofAuthAndEndpoints(t *testing.T) {
 		{"/debug/pprof/goroutine?debug=1", adminFullTok},
 		{"/debug/pprof/block?debug=1", adminFullTok},
 		{"/debug/pprof/mutex?debug=1", adminFullTok},
-		{"/debug/pprof/cmdline", cfg.Metrics.Token},
-		{"/debug/pprof/heap", cfg.Metrics.Token},
 	} {
 		rec := do(tc.path, tc.tok)
 		if rec.Code != http.StatusOK {

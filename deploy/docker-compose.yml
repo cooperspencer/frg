@@ -48,6 +48,14 @@ services:
       # FRG_SECRET_KEY_FILE: /run/secrets/frg_secret_key
     volumes:
       - frg-data:/data
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 30s
     networks: [frg]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:23232/readyz"]
@@ -77,13 +85,13 @@ services:
       # Set to /var/run/docker.sock to let jobs build images with the host's
       # Docker (label docker-socket). Requires FRG_CI_RUNNER_REPOS above.
       FRG_RUNNER_DOCKER_SOCKET: ${FRG_RUNNER_DOCKER_SOCKET:-}
-      # Optional Linux capabilities to drop/add on job containers (empty =
-      # Docker defaults, so apt/apk/dnf work; set CAP_DROP=ALL to lock down).
-      FRG_RUNNER_CAP_DROP: ${FRG_RUNNER_CAP_DROP:-}
+      # Linux capabilities to drop/add on job containers (ALL by default for
+      # defense-in-depth; override if jobs require specific capabilities).
+      FRG_RUNNER_CAP_DROP: ${FRG_RUNNER_CAP_DROP:-ALL}
       FRG_RUNNER_CAP_ADD: ${FRG_RUNNER_CAP_ADD:-}
-      # Optional limits for each job (empty = as much as the machine has).
-      FRG_RUNNER_MEMORY: ${FRG_RUNNER_MEMORY:-}
-      FRG_RUNNER_CPUS: ${FRG_RUNNER_CPUS:-}
+      # Optional limits for each job (default 2g / 2 CPUs; adjust per host).
+      FRG_RUNNER_MEMORY: ${FRG_RUNNER_MEMORY:-2g}
+      FRG_RUNNER_CPUS: ${FRG_RUNNER_CPUS:-2}
       # always: ask the registry for a newer image before each job; missing:
       # only for images that aren't here.
       FRG_RUNNER_PULL: ${FRG_RUNNER_PULL:-always}
@@ -95,6 +103,9 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/frg-runner:/var/lib/frg-runner
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 11m
     networks: [frg]
 
 networks:
