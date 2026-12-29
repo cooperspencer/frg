@@ -181,6 +181,7 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 		return err
 	}
 	apply()
+	f.stopReviewEnvironmentsForRef(ctx, actor, r, ref, "branch deleted")
 	return nil
 }
 
@@ -300,6 +301,40 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 		}
 		if unsigned > 0 {
 			out = append(out, fmt.Sprintf("%d commit(s) lack a verified signature", unsigned))
+		}
+	}
+	out = append(out, reportPolicyBlockers(rule, st.Reports)...)
+	return out
+}
+
+func reportPolicyBlockers(rule protect.Rule, reports []*JobReport) []string {
+	if rule.MaxCriticalVulns == nil && rule.MaxHighVulns == nil && !rule.BlockOnSecrets &&
+		!rule.BlockOnTestFailures && rule.MaxCoverageDrop == nil && rule.MinCoverage == nil {
+		return nil
+	}
+	sum := SummarizeReports(reports)
+	var out []string
+	if rule.BlockOnTestFailures && sum.Failed > 0 {
+		out = append(out, fmt.Sprintf("report policy: %d failing test(s) must be resolved before merging", sum.Failed))
+	}
+	if rule.MaxCriticalVulns != nil && sum.VulnCritical > *rule.MaxCriticalVulns {
+		out = append(out, fmt.Sprintf("report policy: %d critical security finding(s) exceed maximum allowed (%d)", sum.VulnCritical, *rule.MaxCriticalVulns))
+	}
+	if rule.MaxHighVulns != nil && sum.VulnHigh > *rule.MaxHighVulns {
+		out = append(out, fmt.Sprintf("report policy: %d high security finding(s) exceed maximum allowed (%d)", sum.VulnHigh, *rule.MaxHighVulns))
+	}
+	if rule.BlockOnSecrets && sum.Secrets > 0 {
+		out = append(out, fmt.Sprintf("report policy: %d potential secret(s) detected in diff/scan", sum.Secrets))
+	}
+	if rule.MinCoverage != nil && sum.Lines > 0 {
+		cov, _ := sum.Coverage()
+		if cov+1e-9 < *rule.MinCoverage {
+			out = append(out, fmt.Sprintf("report policy: coverage %.1f%% is below required minimum %.1f%%", cov, *rule.MinCoverage))
+		}
+	}
+	if rule.MaxCoverageDrop != nil && sum.Lines > 0 && sum.BaseLines > 0 {
+		if delta, ok := sum.CoverageChange(); ok && delta < -(*rule.MaxCoverageDrop)-1e-9 {
+			out = append(out, fmt.Sprintf("report policy: coverage dropped by %.1f pp (max allowed %.1f pp)", -delta, *rule.MaxCoverageDrop))
 		}
 	}
 	return out

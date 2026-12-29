@@ -14,11 +14,22 @@ type envCmds struct {
 	List        envListCmd        `cmd:"" help:"List deployment environments of a repository."`
 	Set         envSetCmd         `cmd:"" help:"Create or update a deployment environment (repo admin)."`
 	Rm          envRmCmd          `cmd:"" help:"Delete a deployment environment and its secrets (repo admin)."`
+	Stop        envStopCmd        `cmd:"" help:"Stop an active environment and trigger its on_stop cleanup job."`
+	Lock        envLockCmd        `cmd:"" help:"Lock an environment to freeze new deployments (repo admin)."`
+	Unlock      envUnlockCmd      `cmd:"" help:"Unlock an environment to resume deployments (repo admin)."`
+	Var         envVarCmds        `cmd:"" help:"Manage environment-scoped plaintext variables."`
 	Secret      envSecretCmds     `cmd:"" help:"Manage environment-scoped CI secrets (repo admin)."`
 	Deployments envDeploymentsCmd `cmd:"" help:"List deployment history."`
+	Audit       envAuditCmd       `cmd:"" help:"List structured deployment audit log."`
 	Approve     envApproveCmd     `cmd:"" help:"Approve a deployment job waiting for review."`
 	Reject      envRejectCmd      `cmd:"" help:"Reject a deployment job waiting for review."`
 	Rollback    envRollbackCmd    `cmd:"" help:"Roll back an environment to a previous successful deployment."`
+}
+
+type envVarCmds struct {
+	List envVarListCmd `cmd:"" help:"List variables scoped to an environment."`
+	Set  envVarSetCmd  `cmd:"" help:"Set an environment variable (repo admin)."`
+	Rm   envVarRmCmd   `cmd:"" help:"Delete an environment variable (repo admin)."`
 }
 
 type envSecretCmds struct {
@@ -45,7 +56,7 @@ func (x *envListCmd) Run(c *CLI) error {
 		return nil
 	}
 	w := c.table()
-	fmt.Fprintln(w, "NAME\tREFS\tAPPROVERS\tWAIT\tRULES\tURL")
+	fmt.Fprintln(w, "NAME\tSTATE\tREFS\tAPPROVERS\tWAIT\tRULES\tURL")
 	for _, e := range envs {
 		refs := strings.Join(e.Refs, ",")
 		if refs == "" {
@@ -54,10 +65,19 @@ func (x *envListCmd) Run(c *CLI) error {
 		approvers := strings.Join(e.Approvers, ",")
 		if approvers == "" {
 			approvers = "-"
+		} else if e.RequiredApprovals > 1 {
+			approvers += fmt.Sprintf(" (need %d)", e.RequiredApprovals)
 		}
 		wait := "-"
 		if e.WaitSeconds > 0 {
 			wait = fmt.Sprintf("%ds", e.WaitSeconds)
+		}
+		state := e.State
+		if e.Ephemeral {
+			state += " (review)"
+		}
+		if e.Locked {
+			state += " (locked)"
 		}
 		var rules []string
 		if e.ProtectedOnly {
@@ -70,20 +90,22 @@ func (x *envListCmd) Run(c *CLI) error {
 		if len(rules) > 0 {
 			ruleStr = strings.Join(rules, ",")
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, refs, approvers, wait, ruleStr, e.URL)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", e.Name, state, refs, approvers, wait, ruleStr, e.URL)
 	}
 	return w.Flush()
 }
 
 type envSetCmd struct {
-	Repo             string   `arg:"" help:"owner/name"`
-	Name             string   `arg:"" help:"Environment name (e.g. production, staging)."`
-	Ref              []string `name:"ref" help:"Allowed branch or tag pattern (repeatable, e.g. refs/heads/main, refs/tags/v*)."`
-	Approver         []string `name:"approver" help:"Required approver username (repeatable)."`
-	Wait             string   `name:"wait" default:"0" help:"Wait timer before deployment (seconds or duration like 30s, 5m)."`
-	URL              string   `name:"url" help:"Default deployment URL (http:// or https://)."`
-	AllowSelfApprove bool     `name:"allow-self-approve" help:"Allow the pusher or triggerer to approve their own deployment."`
-	Protected        bool     `name:"protected" help:"Require the ref to also be a protected branch or tag."`
+	Repo              string   `arg:"" help:"owner/name"`
+	Name              string   `arg:"" help:"Environment name (e.g. production, staging)."`
+	Ref               []string `name:"ref" help:"Allowed branch or tag pattern (repeatable, e.g. refs/heads/main, refs/tags/v*)."`
+	Approver          []string `name:"approver" help:"Required approver username (repeatable)."`
+	RequiredApprovals int      `name:"required-approvals" default:"1" help:"Number of distinct approvers required."`
+	Wait              string   `name:"wait" default:"0" help:"Wait timer before deployment (seconds or duration like 30s, 5m)."`
+	URL               string   `name:"url" help:"Default deployment URL (http:// or https://)."`
+	AllowSelfApprove  bool     `name:"allow-self-approve" help:"Allow the pusher or triggerer to approve their own deployment."`
+	Protected         bool     `name:"protected" help:"Require the ref to also be a protected branch or tag."`
+	Locked            bool     `name:"locked" help:"Lock deployments to this environment."`
 }
 
 func (x *envSetCmd) Run(c *CLI) error {
@@ -96,19 +118,151 @@ func (x *envSetCmd) Run(c *CLI) error {
 		return err
 	}
 	e, err := c.F.SetEnvironment(c.Ctx, c.User, r, store.Environment{
-		Name:             x.Name,
-		URL:              x.URL,
-		Refs:             x.Ref,
-		Approvers:        x.Approver,
-		WaitSeconds:      wait,
-		AllowSelfApprove: x.AllowSelfApprove,
-		ProtectedOnly:    x.Protected,
+		Name:              x.Name,
+		URL:               x.URL,
+		Refs:              x.Ref,
+		Approvers:         x.Approver,
+		RequiredApprovals: x.RequiredApprovals,
+		WaitSeconds:       wait,
+		AllowSelfApprove:  x.AllowSelfApprove,
+		ProtectedOnly:     x.Protected,
+		Locked:            x.Locked,
 	})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "environment %s saved\n", e.Name)
 	return nil
+}
+
+type envStopCmd struct {
+	Repo   string `arg:"" help:"owner/name"`
+	Name   string `arg:"" help:"Environment name."`
+	Reason string `help:"Optional stop reason."`
+}
+
+func (x *envStopCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	e, err := c.F.StopEnvironment(c.Ctx, c.User, r, x.Name, x.Reason)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "environment %s is %s\n", e.Name, e.State)
+	return nil
+}
+
+type envLockCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Name string `arg:"" help:"Environment name."`
+}
+
+func (x *envLockCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	if _, err := c.F.SetEnvironmentLocked(c.Ctx, c.User, r, x.Name, true); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "environment %s locked\n", x.Name)
+	return nil
+}
+
+type envUnlockCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Name string `arg:"" help:"Environment name."`
+}
+
+func (x *envUnlockCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	if _, err := c.F.SetEnvironmentLocked(c.Ctx, c.User, r, x.Name, false); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "environment %s unlocked\n", x.Name)
+	return nil
+}
+
+type envVarListCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Env  string `arg:"" help:"Environment name."`
+}
+
+func (x *envVarListCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	vs, err := c.F.EnvironmentVariables(c.Ctx, c.User, r, x.Env)
+	if err != nil {
+		return err
+	}
+	w := c.table()
+	for _, v := range vs {
+		fmt.Fprintf(w, "%s\t%s\n", v.Name, v.Value)
+	}
+	return w.Flush()
+}
+
+type envVarSetCmd struct {
+	Repo  string   `arg:"" help:"owner/name"`
+	Env   string   `arg:"" help:"Environment name."`
+	Name  string   `arg:"" help:"Variable name."`
+	Value []string `arg:"" help:"Variable value."`
+}
+
+func (x *envVarSetCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	if err := c.F.SetEnvironmentVariable(c.Ctx, c.User, r, x.Env, x.Name, strings.Join(x.Value, " ")); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "variable %s saved on environment %s\n", strings.ToUpper(x.Name), x.Env)
+	return nil
+}
+
+type envVarRmCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Env  string `arg:"" help:"Environment name."`
+	Name string `arg:"" help:"Variable name."`
+}
+
+func (x *envVarRmCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	return c.F.DeleteEnvironmentVariable(c.Ctx, c.User, r, x.Env, x.Name)
+}
+
+type envAuditCmd struct {
+	N    int    `short:"n" name:"limit" default:"30" help:"Number of audit records."`
+	Repo string `arg:"" help:"owner/name"`
+	Env  string `arg:"" optional:"" help:"Filter to one environment."`
+}
+
+func (x *envAuditCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	entries, err := c.F.DeploymentAudit(c.Ctx, c.User, r, x.Env, x.N)
+	if err != nil {
+		return err
+	}
+	w := c.table()
+	fmt.Fprintln(w, "WHEN\tENV\tACTION\tACTOR\tDETAIL")
+	for _, a := range entries {
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", ts(a.CreatedAt), a.Environment, a.Action, a.Actor, a.Detail)
+	}
+	return w.Flush()
 }
 
 type envRmCmd struct {

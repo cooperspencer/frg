@@ -284,6 +284,7 @@ func (u *UI) routes() {
 	me("POST", R+"/pulls/{n}/{action}", u.issueAction)
 	me("POST", R+"/runs", u.trigger)
 	h(R+"/runs/lint", u.lint)
+	h(R+"/runs/trends", u.reportTrends)
 	h(R+"/runs/{n}/jobs/{id}/spec", u.spec)
 	h(R+"/activity", u.repoActivity)
 	for _, p := range []string{R + "/settings", R + "/settings/{section}"} {
@@ -301,6 +302,7 @@ func (u *UI) routes() {
 	me("POST", R+"/wiki/{page...}", u.saveWiki)
 	me("POST", R+"/runs/{n}/{action}", u.runAction)
 	me("POST", R+"/deployments/rollback", u.rollbackDeployment)
+	me("POST", R+"/deployments/stop", u.stopDeploymentEnv)
 	for _, m := range []*http.ServeMux{u.mux, u.sys} {
 		m.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { u.fail(w, r, store.ErrNotFound) })
 	}

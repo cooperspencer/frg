@@ -177,6 +177,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		case "files":
 			data.Diff = renderDiff(data.Status.Files)
 			placeComments(data.Diff, data.Comments)
+			placeAnnotations(data.Diff, forge.AnnotationsFromReports(data.Status.Reports))
 		}
 	}
 	return u.render(w, 200, "issue", data)
@@ -202,6 +203,28 @@ next:
 				}
 			}
 			f.Outdated = append(f.Outdated, c)
+			continue next
+		}
+	}
+}
+
+func placeAnnotations(files []diffFile, anns []forge.PRAnnotation) {
+next:
+	for _, a := range anns {
+		if a.File == "" || a.Line <= 0 {
+			continue
+		}
+		for i := range files {
+			f := &files[i]
+			if f.NewPath != a.File {
+				continue
+			}
+			for j := range f.Rows {
+				if f.Rows[j].New == a.Line {
+					f.Rows[j].Annotations = append(f.Rows[j].Annotations, a)
+					continue next
+				}
+			}
 			continue next
 		}
 	}
@@ -280,28 +303,34 @@ func (u *UI) run(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	reps, _ := u.F.RunReports(ctx, p.Me, p.Repo.Repo, run)
+	var repSummary *forge.PipelineReportSummary
+	if len(reps) > 0 {
+		sum := forge.SummarizeReports(reps)
+		repSummary = &sum
+	}
 	parentRun := u.F.ParentRunLink(ctx, p.Me, run)
 	childRuns := u.F.ChildRunLinks(ctx, p.Me, jobs)
 	p.Title = fmt.Sprintf("%s #%d · %s", run.Pipeline, run.Number, p.Title)
 	data := struct {
 		page
-		Run         *store.Run
-		ParentRun   *forge.RunLink
-		ChildRuns   map[int64][]*forge.RunLink
-		JobChildren []*forge.RunLink
-		Jobs        []*store.Job
-		Job         *store.Job
-		JobReport   *forge.JobReport
-		Deployment  *store.Deployment
-		WaitingNote string
-		Log         template.HTML
-		LogNote     string
-		Cut         bool
-		Artifacts   []store.Artifact
-		ArtNote     string
-		DebugCmd    string
-		Live        bool
-	}{page: p, Run: run, ParentRun: parentRun, ChildRuns: childRuns, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), Artifacts: arts, Live: !store.IsTerminal(run.Status)}
+		Run           *store.Run
+		ParentRun     *forge.RunLink
+		ChildRuns     map[int64][]*forge.RunLink
+		JobChildren   []*forge.RunLink
+		Jobs          []*store.Job
+		Job           *store.Job
+		ReportSummary *forge.PipelineReportSummary
+		JobReport     *forge.JobReport
+		Deployment    *store.Deployment
+		WaitingNote   string
+		Log           template.HTML
+		LogNote       string
+		Cut           bool
+		Artifacts     []store.Artifact
+		ArtNote       string
+		DebugCmd      string
+		Live          bool
+	}{page: p, Run: run, ParentRun: parentRun, ChildRuns: childRuns, Jobs: jobs, Job: pickJob(jobs, r.URL.Query().Get("job")), ReportSummary: repSummary, Artifacts: arts, Live: !store.IsTerminal(run.Status)}
 	if data.Job != nil {
 		data.JobChildren = childRuns[data.Job.ID]
 		if u.F.CanDebugJob(ctx, p.Me, p.Repo.Repo, run, data.Job) {
@@ -388,12 +417,43 @@ func (u *UI) deployments(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	audit, _ := u.F.DeploymentAudit(ctx, viewer(r), p.Repo.Repo, envName, 50)
+	var curEnv *store.Environment
+	for i := range envs {
+		if envs[i].Name == envName {
+			curEnv = &envs[i]
+			break
+		}
+	}
 	return u.render(w, 200, "deployments", struct {
 		page
 		Envs        []store.Environment
 		SelectedEnv string
+		CurrentEnv  *store.Environment
 		Deployments []store.Deployment
-	}{p, envs, envName, ds})
+		Audit       []store.DeploymentAuditEntry
+	}{p, envs, envName, curEnv, ds, audit})
+}
+
+func (u *UI) reportTrends(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	p, _, err := u.repo(r, "runs", "Report trends")
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	ref := strings.TrimSpace(q.Get("ref"))
+	pipeline := strings.TrimSpace(q.Get("pipeline"))
+	trends, err := u.F.ReportTrends(ctx, viewer(r), p.Repo.Repo, ref, pipeline, 60)
+	if err != nil {
+		return err
+	}
+	return u.render(w, 200, "trends", struct {
+		page
+		Ref      string
+		Pipeline string
+		Trends   []store.ReportTrend
+	}{p, ref, pipeline, trends})
 }
 
 // ---------------------------------------------------------------- releases

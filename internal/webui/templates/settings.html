@@ -75,15 +75,26 @@
 
 {{else if eq .Section "environments"}}
 <p class="meta">Deployment environments serialize active deployments one at a time, restrict which branches or tags may deploy, enforce required approvers, and scope secrets so they are only sent after approval.</p>
-{{range $n, $e := .Environments}}<details class="card fold"><summary><span class="rn">{{.Name}}</span><span class="meta grow">{{if .Refs}}{{join .Refs ", "}}{{else}}any branch or tag{{end}}{{if .Approvers}} · approvers: {{join .Approvers ", "}}{{end}}{{if .WaitSeconds}} · wait {{.WaitSeconds}}s{{end}}{{if .ProtectedOnly}} · protected only{{end}}</span><a class="btn" href="{{path $.Repo.Path}}/deployments?env={{.Name}}">History</a></summary><div class="pad">
+{{range $n, $e := .Environments}}<details class="card fold"><summary><span class="rn">{{.Name}}</span><span class="meta grow">{{.State}}{{if .Ephemeral}} · review{{end}}{{if .Locked}} · locked{{end}} · {{if .Refs}}{{join .Refs ", "}}{{else}}any branch or tag{{end}}{{if .Approvers}} · approvers: {{join .Approvers ", "}} (need {{.RequiredApprovals}}){{end}}{{if .WaitSeconds}} · wait {{.WaitSeconds}}s{{end}}{{if .ProtectedOnly}} · protected only{{end}}</span><a class="btn" href="{{path $.Repo.Path}}/deployments?env={{.Name}}">History</a></summary><div class="pad">
   <form method="post" action="{{$to}}" class="form"><input type="hidden" name="do" value="set"><input type="hidden" name="name" value="{{.Name}}">
     <label>Deployment URL<input name="url" value="{{.URL}}" placeholder="https://app.example.com" autocomplete="off" spellcheck="false"></label>
     <label>Allowed branches and tags (comma or newline separated)<input name="refs" value="{{join .Refs ", "}}" placeholder="refs/heads/main, refs/tags/v*" autocomplete="off" spellcheck="false"></label>
-    <label>Required approvers (usernames with write access)<input name="approvers" value="{{join .Approvers ", "}}" placeholder="alice, bob" autocomplete="off" spellcheck="false"></label>
+    <div class="pair">
+      <label class="grow">Required approvers (usernames with write access)<input name="approvers" value="{{join .Approvers ", "}}" placeholder="alice, bob" autocomplete="off" spellcheck="false"></label>
+      <label>Approvals needed<input type="number" name="required_approvals" min="1" max="32" value="{{.RequiredApprovals}}"></label>
+    </div>
     <label>Wait timer (seconds or duration like 30s, 5m)<input name="wait" value="{{if .WaitSeconds}}{{.WaitSeconds}}s{{end}}" placeholder="0" autocomplete="off"></label>
     <label class="check"><input type="checkbox" name="protected_only" value="1"{{if .ProtectedOnly}} checked{{end}}> Require branch or tag protection rules</label>
     <label class="check"><input type="checkbox" name="allow_self_approve" value="1"{{if .AllowSelfApprove}} checked{{end}}> Allow self-approval (the pusher or triggerer may approve their own deployment)</label>
+    <label class="check"><input type="checkbox" name="locked" value="1"{{if .Locked}} checked{{end}}> Lock deployments (freeze this environment)</label>
     <div class="acts"><button class="btn primary">Save environment</button></div></form>
+  <h3>Environment variables</h3>
+  <p class="meta">Plaintext configuration variables scoped to {{.Name}}. Changing a variable expires pending approvals.</p>
+  {{if .Variables}}<ul class="list">{{range $vn, $v := .Variables}}<li class="row"><span class="grow"><code class="rn">{{.Name}}</code> = <code>{{.Value}}</code></span>
+    {{template "confirm" dict "Key" (printf "evar%d-%d" $n $vn) "To" $to "Do" "var-remove" "ID" .Name "File" $e.Name "Label" "Remove" "Ask" (printf "Remove variable %s from environment %s?" .Name $e.Name)}}</li>{{end}}</ul>
+  {{else}}<p class="empty">No variables scoped to {{.Name}}.</p>{{end}}
+  <form method="post" action="{{$to}}" class="form card pad"><input type="hidden" name="do" value="var-set"><input type="hidden" name="env" value="{{.Name}}">
+    <div class="pair"><label class="grow">Variable name<input name="name" required maxlength="100" placeholder="KUBE_NAMESPACE" autocomplete="off" spellcheck="false"></label><label class="grow">Value<input name="value" required autocomplete="off" spellcheck="false"></label><button class="btn">Save variable</button></div></form>
   <h3>Environment secrets</h3>
   <p class="meta">Scoped to {{.Name}} only. Encrypted at rest and never delivered before approval. Changing a secret expires pending approvals.</p>
   {{if .Secrets}}<ul class="list">{{range $sn, $s := .Secrets}}<li class="row"><span class="grow"><span class="rn">{{.Name}}</span><span class="meta">set {{template "time" .UpdatedAt}}</span></span>
@@ -100,10 +111,14 @@
   <label>Name<input name="name" required maxlength="64" placeholder="production" autocomplete="off" spellcheck="false"></label>
   <label>Deployment URL<input name="url" placeholder="https://app.example.com" autocomplete="off" spellcheck="false"></label>
   <label>Allowed branches and tags (comma or newline separated)<input name="refs" placeholder="refs/heads/main, refs/tags/v*" autocomplete="off" spellcheck="false"></label>
-  <label>Required approvers (usernames with write access)<input name="approvers" placeholder="alice, bob" autocomplete="off" spellcheck="false"></label>
+  <div class="pair">
+    <label class="grow">Required approvers (usernames with write access)<input name="approvers" placeholder="alice, bob" autocomplete="off" spellcheck="false"></label>
+    <label>Approvals needed<input type="number" name="required_approvals" min="1" max="32" value="1"></label>
+  </div>
   <label>Wait timer (seconds or duration like 30s, 5m)<input name="wait" placeholder="0" autocomplete="off"></label>
   <label class="check"><input type="checkbox" name="protected_only" value="1"> Require branch or tag protection rules</label>
   <label class="check"><input type="checkbox" name="allow_self_approve" value="1"> Allow self-approval (disabled by default)</label>
+  <label class="check"><input type="checkbox" name="locked" value="1"> Lock deployments (freeze this environment)</label>
   <div class="acts"><button class="btn primary">Create environment</button></div></form>
 
 {{else}}

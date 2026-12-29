@@ -1120,4 +1120,96 @@ CREATE INDEX runner_reg_tokens_expires ON runner_reg_tokens(expires_at);
 CREATE INDEX runner_reg_tokens_owner ON runner_reg_tokens(owner_id) WHERE owner_id IS NOT NULL;
 CREATE INDEX runner_reg_tokens_repo ON runner_reg_tokens(repo_id) WHERE repo_id IS NOT NULL;
 `,
+
+	// 47: Integrated CI reporting — bounded historical report trends and
+	// configurable report-based branch protection merge policies.
+	`
+CREATE TABLE report_trends (
+	run_id          INTEGER PRIMARY KEY REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+	repo_id         INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	ref             TEXT NOT NULL,
+	pipeline        TEXT NOT NULL,
+	run_number      INTEGER NOT NULL,
+	sha             TEXT NOT NULL DEFAULT '',
+	tests           INTEGER NOT NULL DEFAULT 0,
+	failed          INTEGER NOT NULL DEFAULT 0,
+	skipped         INTEGER NOT NULL DEFAULT 0,
+	covered         INTEGER NOT NULL DEFAULT 0,
+	lines           INTEGER NOT NULL DEFAULT 0,
+	vuln_critical   INTEGER NOT NULL DEFAULT 0,
+	vuln_high       INTEGER NOT NULL DEFAULT 0,
+	vuln_medium     INTEGER NOT NULL DEFAULT 0,
+	vuln_low        INTEGER NOT NULL DEFAULT 0,
+	secrets         INTEGER NOT NULL DEFAULT 0,
+	sbom_components INTEGER NOT NULL DEFAULT 0,
+	created_at      INTEGER NOT NULL
+);
+CREATE INDEX report_trends_repo_ref ON report_trends(repo_id, ref, created_at DESC);
+CREATE INDEX report_trends_repo_created ON report_trends(repo_id, created_at DESC);
+
+ALTER TABLE branch_protections ADD COLUMN max_critical_vulns INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN max_high_vulns INTEGER NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN block_on_secrets INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE branch_protections ADD COLUMN block_on_test_failures INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE branch_protections ADD COLUMN max_coverage_drop REAL NOT NULL DEFAULT -1;
+ALTER TABLE branch_protections ADD COLUMN min_coverage REAL NOT NULL DEFAULT -1;
+`,
+
+	// 48: Deployment environments — environment-scoped variables, temporary
+	// review environments with auto-stop/expiration, multi-approver gates,
+	// manual deployment lock, stop/rollback action metadata, and structured
+	// auditable deployment records.
+	`
+CREATE TABLE environment_variables (
+	environment_id INTEGER NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+	name           TEXT NOT NULL,
+	value          TEXT NOT NULL,
+	created_at     INTEGER NOT NULL,
+	updated_at     INTEGER NOT NULL,
+	PRIMARY KEY (environment_id, name)
+);
+
+ALTER TABLE environments ADD COLUMN state TEXT NOT NULL DEFAULT 'available';
+ALTER TABLE environments ADD COLUMN ephemeral INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN pr_number INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN source_ref TEXT NOT NULL DEFAULT '';
+ALTER TABLE environments ADD COLUMN on_stop_job TEXT NOT NULL DEFAULT '';
+ALTER TABLE environments ADD COLUMN on_stop_run_id INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN auto_stop_seconds INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN stopped_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE environments ADD COLUMN stopped_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE environments ADD COLUMN required_approvals INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE environments ADD COLUMN locked INTEGER NOT NULL DEFAULT 0;
+
+CREATE INDEX environments_expires ON environments(expires_at) WHERE expires_at > 0 AND state='available';
+CREATE INDEX environments_repo_pr ON environments(repo_id, pr_number) WHERE pr_number > 0;
+CREATE INDEX environments_repo_ref ON environments(repo_id, source_ref) WHERE source_ref <> '';
+
+CREATE TABLE deployment_approvals (
+	job_id      INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	user_name   TEXT NOT NULL,
+	approved_at INTEGER NOT NULL,
+	PRIMARY KEY (job_id, user_id)
+);
+
+CREATE TABLE deployment_audit (
+	id               INTEGER PRIMARY KEY,
+	repo_id          INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	environment_id   INTEGER REFERENCES environments(id) ON DELETE SET NULL,
+	environment_name TEXT NOT NULL,
+	deployment_id    INTEGER NOT NULL DEFAULT 0,
+	action           TEXT NOT NULL,
+	actor            TEXT NOT NULL DEFAULT '',
+	actor_id         INTEGER,
+	detail           TEXT NOT NULL DEFAULT '',
+	created_at       INTEGER NOT NULL
+);
+CREATE INDEX deployment_audit_repo_env ON deployment_audit(repo_id, environment_name, id DESC);
+CREATE INDEX deployment_audit_repo_id ON deployment_audit(repo_id, id DESC);
+
+ALTER TABLE deployments ADD COLUMN action TEXT NOT NULL DEFAULT 'deploy';
+ALTER TABLE deployments ADD COLUMN stop_reason TEXT NOT NULL DEFAULT '';
+`,
 }

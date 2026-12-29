@@ -118,6 +118,7 @@
   {{else if not .Rows}}<p class="empty">No changes to the content.</p>
   {{else}}<div class="scroll"><table class="code diff">
     {{range .Rows}}<tr class="{{.Kind}}"{{if .New}} data-line="{{.New}}"{{end}}><td class="ln"{{if .Old}} data-n="{{.Old}}"{{end}}></td><td class="ln"{{if .New}} data-n="{{.New}}"{{end}}></td><td class="sg"></td><td class="src">{{.Code}}</td></tr>
+    {{range .Annotations}}<tr class="cmrow"><td colspan="4"><div class="pad"><span class="sev sev-{{.Severity}}">{{.Severity}}</span>{{if .New}} <span class="pill bad">new</span>{{end}} <b>{{.Title}}</b> — {{.Message}} <span class="meta">[{{.Job}}{{with .Tool}} · {{.}}{{end}}]</span></div></td></tr>{{end}}
     {{range .Comments}}<tr class="cmrow"><td colspan="4">{{template "comment" .}}</td></tr>{{end}}{{end}}
   </table></div>{{end}}
 </details>
@@ -232,6 +233,14 @@
   <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
   <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
   <label class="check"><input type="checkbox" name="merge_result" value="1"{{if $r.MergeResult}} checked{{end}}> Run pull request pipelines against the merge result with this branch</label>
+  <label class="check"><input type="checkbox" name="block_test_failures" value="1"{{if $r.BlockOnTestFailures}} checked{{end}}> Block merge when test reports contain failures</label>
+  <label class="check"><input type="checkbox" name="block_secrets" value="1"{{if $r.BlockOnSecrets}} checked{{end}}> Block merge when secret scanners report potential secrets</label>
+  <div class="pair">
+    <label>Max critical vulns<input type="number" name="max_critical_vulns" min="0" max="10000" value="{{with $r.MaxCriticalVulns}}{{.}}{{end}}" placeholder="off"></label>
+    <label>Max high vulns<input type="number" name="max_high_vulns" min="0" max="10000" value="{{with $r.MaxHighVulns}}{{.}}{{end}}" placeholder="off"></label>
+    <label>Min coverage (%)<input type="number" step="0.1" name="min_coverage" min="0" max="100" value="{{with $r.MinCoverage}}{{.}}{{end}}" placeholder="off"></label>
+    <label>Max coverage drop (pp)<input type="number" step="0.1" name="max_coverage_drop" min="0" max="100" value="{{with $r.MaxCoverageDrop}}{{.}}{{end}}" placeholder="off"></label>
+  </div>
   <label class="check"><input type="checkbox" name="force" value="1"{{if $r.AllowForce}} checked{{end}}> Allow force pushes</label>
   <label class="check"><input type="checkbox" name="delete" value="1"{{if $r.AllowDelete}} checked{{end}}> Allow deleting the branch</label>
   <label class="check"><input type="checkbox" name="bypass" value="1"{{if $r.AdminBypass}} checked{{end}}> These rules don't apply to repository admins</label>

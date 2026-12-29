@@ -9,15 +9,26 @@ import (
 )
 
 type environmentDTO struct {
-	Name             string    `json:"name"`
-	URL              string    `json:"url,omitempty"`
-	Refs             []string  `json:"refs"`
-	Approvers        []string  `json:"approvers"`
-	WaitSeconds      int       `json:"wait_seconds"`
-	AllowSelfApprove bool      `json:"allow_self_approve"`
-	ProtectedOnly    bool      `json:"protected_only"`
-	Created          time.Time `json:"created_at"`
-	Updated          time.Time `json:"updated_at"`
+	Name              string     `json:"name"`
+	URL               string     `json:"url,omitempty"`
+	Refs              []string   `json:"refs"`
+	Approvers         []string   `json:"approvers"`
+	RequiredApprovals int        `json:"required_approvals"`
+	WaitSeconds       int        `json:"wait_seconds"`
+	AllowSelfApprove  bool       `json:"allow_self_approve"`
+	ProtectedOnly     bool       `json:"protected_only"`
+	Locked            bool       `json:"locked"`
+	State             string     `json:"state"`
+	Ephemeral         bool       `json:"ephemeral,omitempty"`
+	PRNumber          int64      `json:"pr_number,omitempty"`
+	SourceRef         string     `json:"source_ref,omitempty"`
+	OnStopJob         string     `json:"on_stop_job,omitempty"`
+	AutoStopSeconds   int        `json:"auto_stop_seconds,omitempty"`
+	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
+	StoppedAt         *time.Time `json:"stopped_at,omitempty"`
+	StoppedBy         string     `json:"stopped_by,omitempty"`
+	Created           time.Time  `json:"created_at"`
+	Updated           time.Time  `json:"updated_at"`
 }
 
 func toEnvironment(e store.Environment) environmentDTO {
@@ -30,15 +41,26 @@ func toEnvironment(e store.Environment) environmentDTO {
 		approvers = []string{}
 	}
 	return environmentDTO{
-		Name:             e.Name,
-		URL:              e.URL,
-		Refs:             refs,
-		Approvers:        approvers,
-		WaitSeconds:      e.WaitSeconds,
-		AllowSelfApprove: e.AllowSelfApprove,
-		ProtectedOnly:    e.ProtectedOnly,
-		Created:          e.CreatedAt,
-		Updated:          e.UpdatedAt,
+		Name:              e.Name,
+		URL:               e.URL,
+		Refs:              refs,
+		Approvers:         approvers,
+		RequiredApprovals: e.RequiredApprovals,
+		WaitSeconds:       e.WaitSeconds,
+		AllowSelfApprove:  e.AllowSelfApprove,
+		ProtectedOnly:     e.ProtectedOnly,
+		Locked:            e.Locked,
+		State:             e.State,
+		Ephemeral:         e.Ephemeral,
+		PRNumber:          e.PRNumber,
+		SourceRef:         e.SourceRef,
+		OnStopJob:         e.OnStopJob,
+		AutoStopSeconds:   e.AutoStopSeconds,
+		ExpiresAt:         optTime(e.ExpiresAt),
+		StoppedAt:         optTime(e.StoppedAt),
+		StoppedBy:         e.StoppedBy,
+		Created:           e.CreatedAt,
+		Updated:           e.UpdatedAt,
 	}
 }
 
@@ -51,6 +73,8 @@ type deploymentDTO struct {
 	SHA           string     `json:"sha"`
 	Ref           string     `json:"ref"`
 	URL           string     `json:"url,omitempty"`
+	Action        string     `json:"action,omitempty"`
+	StopReason    string     `json:"stop_reason,omitempty"`
 	Actor         string     `json:"actor,omitempty"`
 	Approver      string     `json:"approver,omitempty"`
 	RejectedBy    string     `json:"rejected_by,omitempty"`
@@ -73,6 +97,8 @@ func toDeployment(d store.Deployment) deploymentDTO {
 		SHA:           d.SHA,
 		Ref:           d.Ref,
 		URL:           d.URL,
+		Action:        d.Action,
+		StopReason:    d.StopReason,
 		Actor:         d.Actor,
 		Approver:      d.Approver,
 		RejectedBy:    d.RejectedBy,
@@ -122,24 +148,28 @@ func (s *Server) putEnvironment(w http.ResponseWriter, r *http.Request, u *store
 		return err
 	}
 	var req struct {
-		URL              string   `json:"url"`
-		Refs             []string `json:"refs"`
-		Approvers        []string `json:"approvers"`
-		WaitSeconds      int      `json:"wait_seconds"`
-		AllowSelfApprove bool     `json:"allow_self_approve"`
-		ProtectedOnly    bool     `json:"protected_only"`
+		URL               string   `json:"url"`
+		Refs              []string `json:"refs"`
+		Approvers         []string `json:"approvers"`
+		RequiredApprovals int      `json:"required_approvals"`
+		WaitSeconds       int      `json:"wait_seconds"`
+		AllowSelfApprove  bool     `json:"allow_self_approve"`
+		ProtectedOnly     bool     `json:"protected_only"`
+		Locked            bool     `json:"locked"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
 	e, err := s.F.SetEnvironment(r.Context(), u, rp, store.Environment{
-		Name:             r.PathValue("env"),
-		URL:              req.URL,
-		Refs:             req.Refs,
-		Approvers:        req.Approvers,
-		WaitSeconds:      req.WaitSeconds,
-		AllowSelfApprove: req.AllowSelfApprove,
-		ProtectedOnly:    req.ProtectedOnly,
+		Name:              r.PathValue("env"),
+		URL:               req.URL,
+		Refs:              req.Refs,
+		Approvers:         req.Approvers,
+		RequiredApprovals: req.RequiredApprovals,
+		WaitSeconds:       req.WaitSeconds,
+		AllowSelfApprove:  req.AllowSelfApprove,
+		ProtectedOnly:     req.ProtectedOnly,
+		Locked:            req.Locked,
 	})
 	if err != nil {
 		return err
@@ -213,9 +243,13 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request, u *stor
 		return err
 	}
 	q := r.URL.Query()
+	envName := r.PathValue("env")
+	if envName == "" {
+		envName = q.Get("env")
+	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	before, _ := strconv.ParseInt(q.Get("before"), 10, 64)
-	ds, err := s.F.Deployments(r.Context(), u, rp, r.PathValue("env"), limit, before)
+	ds, err := s.F.Deployments(r.Context(), u, rp, envName, limit, before)
 	if err != nil {
 		return err
 	}
@@ -224,6 +258,114 @@ func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request, u *stor
 		out = append(out, toDeployment(d))
 	}
 	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) listEnvironmentVariables(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	vars, err := s.F.EnvironmentVariables(r.Context(), u, rp, r.PathValue("env"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, vars)
+	return nil
+}
+
+func (s *Server) putEnvironmentVariable(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Value string `json:"value"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if err := s.F.SetEnvironmentVariable(r.Context(), u, rp, r.PathValue("env"), r.PathValue("name"), req.Value); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) deleteEnvironmentVariable(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	if err := s.F.DeleteEnvironmentVariable(r.Context(), u, rp, r.PathValue("env"), r.PathValue("name")); err != nil {
+		return err
+	}
+	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) stopEnvironment(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+	}
+	e, err := s.F.StopEnvironment(r.Context(), u, rp, r.PathValue("env"), req.Reason)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, toEnvironment(e))
+	return nil
+}
+
+func (s *Server) lockEnvironment(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	locked := true
+	if r.Body != nil && r.ContentLength != 0 {
+		var req struct {
+			Locked *bool `json:"locked"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if req.Locked != nil {
+			locked = *req.Locked
+		}
+	}
+	e, err := s.F.SetEnvironmentLocked(r.Context(), u, rp, r.PathValue("env"), locked)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, toEnvironment(e))
+	return nil
+}
+
+func (s *Server) listDeploymentAudit(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	envName := r.PathValue("env")
+	if envName == "" {
+		envName = q.Get("env")
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	entries, err := s.F.DeploymentAudit(r.Context(), u, rp, envName, limit)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, entries)
 	return nil
 }
 

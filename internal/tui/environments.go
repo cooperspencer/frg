@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,28 +31,42 @@ func envForm(ctx *Ctx, r *store.Repo, existing *store.Environment) Page {
 	if e.WaitSeconds > 0 {
 		waitVal = fmt.Sprintf("%ds", e.WaitSeconds)
 	}
+	reqApp := "1"
+	if e.RequiredApprovals > 0 {
+		reqApp = fmt.Sprint(e.RequiredApprovals)
+	}
 	fields := []*Field{
-		{Label: "Name", Value: e.Name, Placeholder: "production", Hint: "1-64 characters: letters, digits, -, _, ."},
+		{Label: "Name", Value: e.Name, Placeholder: "production", Hint: "1-100 characters (e.g. production or review/pr-1)"},
 		{Label: "URL", Value: e.URL, Placeholder: "https://app.example.com"},
 		{Label: "Allowed refs", Value: strings.Join(e.Refs, ", "), Placeholder: "refs/heads/main, refs/tags/v*", Hint: "comma separated; empty allows any branch or tag"},
 		{Label: "Required approvers", Value: strings.Join(e.Approvers, ", "), Placeholder: "alice, bob", Hint: "usernames with write access; empty = no manual approval"},
+		{Label: "Approvals needed", Value: reqApp, Placeholder: "1", Hint: "number of distinct approvers required"},
 		{Label: "Wait timer", Value: waitVal, Placeholder: "0", Hint: "seconds or duration like 30s, 5m"},
 		{Label: "Protected refs only", Checkbox: true, Value: fmt.Sprint(e.ProtectedOnly), Placeholder: "Require branch or tag protection rules"},
 		{Label: "Allow self-approval", Checkbox: true, Value: fmt.Sprint(e.AllowSelfApprove), Placeholder: "Allow the pusher or triggerer to approve their own deployment"},
+		{Label: "Lock deployments", Checkbox: true, Value: fmt.Sprint(e.Locked), Placeholder: "Freeze new deployments to this environment"},
 	}
 	return NewForm(ctx, title, fields, func(v map[string]string) (tea.Cmd, error) {
 		wait, err := forge.ParseEnvironmentWait(v["Wait timer"])
 		if err != nil {
 			return nil, err
 		}
+		nApp := 1
+		if s := strings.TrimSpace(v["Approvals needed"]); s != "" {
+			if nApp, err = strconv.Atoi(s); err != nil {
+				return nil, fmt.Errorf("approvals needed must be a number")
+			}
+		}
 		saved, err := ctx.F.SetEnvironment(ctx.Ctx, ctx.User, r, store.Environment{
-			Name:             v["Name"],
-			URL:              v["URL"],
-			Refs:             splitCSV(v["Allowed refs"]),
-			Approvers:        splitCSV(v["Required approvers"]),
-			WaitSeconds:      wait,
-			ProtectedOnly:    v["Protected refs only"] == "true",
-			AllowSelfApprove: v["Allow self-approval"] == "true",
+			Name:              v["Name"],
+			URL:               v["URL"],
+			Refs:              splitCSV(v["Allowed refs"]),
+			Approvers:         splitCSV(v["Required approvers"]),
+			RequiredApprovals: nApp,
+			WaitSeconds:       wait,
+			ProtectedOnly:     v["Protected refs only"] == "true",
+			AllowSelfApprove:  v["Allow self-approval"] == "true",
+			Locked:            v["Lock deployments"] == "true",
 		})
 		if err != nil {
 			return nil, err
@@ -158,17 +173,71 @@ func environmentPage(ctx *Ctx, r *store.Repo, envName string) Page {
 			st.Subtle.Render("approvers"), st.Bold.Render(approvers),
 			st.Subtle.Render("wait"), e.WaitSeconds)
 	}
-	dt.Keys = append(dt.Keys, Key{"e", "edit env"})
+	dt.Keys = append(dt.Keys, Key{"e", "edit env"}, Key{"X", "stop env"})
 	origHandle := dt.Handle
 	dt.Handle = func(k string, row *Row) (tea.Cmd, bool) {
-		if k == "e" {
+		switch k {
+		case "e":
 			e, err := f.Environment(c, ctx.User, r, envName)
 			if err != nil {
 				return toastErr(err), true
 			}
 			return push(envForm(ctx, r, &e)), true
+		case "X":
+			return push(NewConfirm(ctx, "Stop environment "+envName+"?", func() tea.Cmd {
+				return do(func() error {
+					_, err := f.StopEnvironment(c, ctx.User, r, envName, "manual stop")
+					return err
+				}, "stopped "+envName, refreshCmd)
+			})), true
 		}
 		return origHandle(k, row)
+	}
+
+	varTab := &Tab{Name: "Variables", List: NewList(st, Column{Title: "NAME", Width: 24}, Column{Title: "VALUE", Flex: 1}, Column{Title: "UPDATED", Width: 14, Right: true})}
+	varTab.List.Empty = "No environment variables. Press v to add one."
+	varTab.Load = func() []Row {
+		vs, _ := f.EnvironmentVariables(c, ctx.User, r, envName)
+		var rows []Row
+		for _, v := range vs {
+			rows = append(rows, Row{Cols: []string{st.Bold.Render(v.Name), SanitizeLine(v.Value), st.Faint.Render(ago(v.UpdatedAt))}, Filter: v.Name + " " + v.Value, Data: v.Name})
+		}
+		return rows
+	}
+	varTab.Keys = []Key{{"v", "set variable"}, {"d", "remove variable"}}
+	varTab.Handle = func(k string, row *Row) (tea.Cmd, bool) {
+		switch k {
+		case "v":
+			return push(NewForm(ctx, "Set variable for "+envName, []*Field{
+				{Label: "Name", Placeholder: "KUBE_NAMESPACE"},
+				{Label: "Value", Placeholder: "app-prod"},
+			}, func(v map[string]string) (tea.Cmd, error) {
+				if err := f.SetEnvironmentVariable(c, ctx.User, r, envName, v["Name"], v["Value"]); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("variable saved"), refreshCmd), nil
+			})), true
+		case "d":
+			if row == nil {
+				return nil, true
+			}
+			name := row.Data.(string)
+			return push(NewConfirm(ctx, "Remove variable "+name+" from "+envName+"?", func() tea.Cmd {
+				return do(func() error { return f.DeleteEnvironmentVariable(c, ctx.User, r, envName, name) }, "removed "+name, refreshCmd)
+			})), true
+		}
+		return nil, false
+	}
+
+	auditTab := &Tab{Name: "Audit", List: NewList(st, Column{Title: "ACTION", Width: 16}, Column{Title: "ACTOR", Width: 14}, Column{Title: "DETAIL", Flex: 1}, Column{Title: "WHEN", Width: 12, Right: true})}
+	auditTab.List.Empty = "No audit records yet."
+	auditTab.Load = func() []Row {
+		as, _ := f.DeploymentAudit(c, ctx.User, r, envName, 50)
+		var rows []Row
+		for _, a := range as {
+			rows = append(rows, Row{Cols: []string{st.Label.Render(a.Action), SanitizeLine(a.Actor), SanitizeLine(a.Detail), st.Faint.Render(ago(a.CreatedAt))}, Filter: a.Action + " " + a.Actor + " " + a.Detail})
+		}
+		return rows
 	}
 
 	secTab := &Tab{Name: "Secrets", List: NewList(st, Column{Title: "NAME", Flex: 1}, Column{Title: "UPDATED", Width: 16, Right: true})}
@@ -205,5 +274,5 @@ func environmentPage(ctx *Ctx, r *store.Repo, envName string) Page {
 		}
 		return nil, false
 	}
-	return NewTabPage(ctx, "environment "+envName, []*Tab{dt, secTab})
+	return NewTabPage(ctx, "environment "+envName, []*Tab{dt, varTab, secTab, auditTab})
 }

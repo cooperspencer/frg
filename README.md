@@ -20,7 +20,7 @@ and secrets — without a browser.
 - **TUI-first** — a Bubble Tea app served over SSH. Keyboard-driven, split panes, filterable lists, adapts to the terminal size.
 - **Scriptable** — every TUI action is also an SSH command (`ssh host pr merge acme/api 12`) and a JSON HTTP API.
 - **Git-native** — plain bare repositories on disk, standard git over SSH and smart HTTP. No proprietary format.
-- **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman runners, streaming logs, artifacts, secrets.
+- **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman/Kubernetes runners ([docs/runners.md](docs/runners.md)), streaming logs, artifacts, dependency caches, integrated JUnit/coverage/SARIF/Trivy/SBOM/secret reports & deployment environments ([docs/reports-and-deployments.md](docs/reports-and-deployments.md)), secrets.
 - **Package registry** — container images (`docker push`), generic files, signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), and language package registries (**npm**, **PyPI**, and **Go module proxy**), with repository permissions.
 - **Git LFS** — per repository, over HTTP and SSH, including file locking (`git lfs lock`), fetched automatically in CI.
 - **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.

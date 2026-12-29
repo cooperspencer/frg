@@ -573,6 +573,19 @@ func (u *UI) rollbackDeployment(w http.ResponseWriter, r *http.Request) error {
 	return see(w, r, fmt.Sprintf("%s/runs/%d?job=%d", p.Repo.Path(), dep.RunNumber, dep.JobID))
 }
 
+func (u *UI) stopDeploymentEnv(w http.ResponseWriter, r *http.Request) error {
+	ctx, me := r.Context(), viewer(r)
+	p, _, err := u.repo(r, "runs", "")
+	if err != nil {
+		return err
+	}
+	envName := line(r, "env")
+	if _, err := u.F.StopEnvironment(ctx, me, p.Repo.Repo, envName, line(r, "reason")); err != nil {
+		return err
+	}
+	return saved(w, r, fmt.Sprintf("%s/deployments?env=%s", p.Repo.Path(), url.QueryEscape(envName)))
+}
+
 // jobOf finds a job and makes sure it belongs to the run in the URL.
 func (u *UI) jobOf(r *http.Request, id int64) (page, *store.Job, error) {
 	p, _, err := u.repo(r, "runs", "")

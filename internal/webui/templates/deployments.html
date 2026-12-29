@@ -2,20 +2,35 @@
 <div class="bar">
   <h1>Deployments{{with .SelectedEnv}} · {{.}}{{end}}</h1>
   <span class="grow"></span>
+  {{if and .CurrentEnv .Repo.CanWrite (ne .CurrentEnv.State "stopped")}}
+  <form method="post" action="{{path .Repo.Path}}/deployments/stop"><input type="hidden" name="env" value="{{.CurrentEnv.Name}}"><button class="btn bad">Stop environment</button></form>
+  {{end}}
   {{if .Repo.IsAdmin}}<a class="btn" href="{{path .Repo.Path}}/settings/environments">Configure environments</a>{{end}}
 </div>
 {{if .Envs}}<nav class="tabs sub" aria-label="Environments">
   <a href="{{path .Repo.Path}}/deployments"{{if eq .SelectedEnv ""}} aria-current="page"{{end}}>All</a>
-  {{range .Envs}}<a href="{{path $.Repo.Path}}/deployments?env={{.Name}}"{{if eq $.SelectedEnv .Name}} aria-current="page"{{end}}>{{.Name}}</a>{{end}}
+  {{range .Envs}}<a href="{{path $.Repo.Path}}/deployments?env={{.Name}}"{{if eq $.SelectedEnv .Name}} aria-current="page"{{end}}>{{.Name}}{{if .Ephemeral}} (review){{end}}{{if eq .State "stopped"}} [stopped]{{else if .Locked}} [locked]{{end}}</a>{{end}}
 </nav>{{end}}
+{{with .CurrentEnv}}<section class="card pad">
+  <b>{{.Name}}</b> <span class="pill">{{.State}}</span>{{if .Ephemeral}} <span class="pill">review</span>{{end}}{{if .Locked}} <span class="pill bad">locked</span>{{end}}{{if .ProtectedOnly}} <span class="pill">protected</span>{{end}}
+  <span class="meta">{{with .URL}} · <a href="{{.}}" rel="noopener noreferrer">{{.}}</a>{{end}}{{if .PRNumber}} · PR #{{.PRNumber}}{{end}}{{if gt .ExpiresAt.Unix 0}} · expires <time datetime="{{iso .ExpiresAt}}">{{date .ExpiresAt}}</time>{{end}}{{if gt .StoppedAt.Unix 0}} · stopped {{template "time" .StoppedAt}}{{with .StoppedBy}} by {{.}}{{end}}{{end}}{{if .Approvers}} · approvers: {{join .Approvers ", "}} (need {{.RequiredApprovals}}){{end}}</span>
+</section>{{end}}
 {{if .Deployments}}<ul class="list">{{range .Deployments}}<li class="row">
   <span class="stc">{{template "status" .Status}}</span>
   <span class="grow">
-    <span class="ti"><a href="{{path (printf "%s/runs/%d" $.Repo.Path .RunNumber)}}?job={{.JobID}}">#{{.ID}} · {{.Environment}}</a>{{if .RollbackOf}} <span class="pill">rollback of #{{.RollbackOf}}</span>{{end}}</span>
-    <span class="meta">run #{{.RunNumber}} · job #{{.JobID}} (attempt {{.Attempt}}) · <code>{{ref .Ref}}</code> · <a href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}"><code>{{sha .SHA}}</code></a>{{with .Actor}} · by {{.}}{{end}}{{with .Approver}} · approved by {{.}}{{end}}{{with .RejectedBy}} · rejected by {{.}}{{end}}{{with .RejectComment}} ({{.}}){{end}}{{with .URL}} · <a href="{{.}}" rel="noopener noreferrer">{{.}}</a>{{end}}</span>
+    <span class="ti"><a href="{{path (printf "%s/runs/%d" $.Repo.Path .RunNumber)}}?job={{.JobID}}">#{{.ID}} · {{.Environment}}</a>{{if and .Action (ne .Action "deploy")}} <span class="pill">{{.Action}}</span>{{end}}{{if .RollbackOf}} <span class="pill">rollback of #{{.RollbackOf}}</span>{{end}}</span>
+    <span class="meta">run #{{.RunNumber}} · job #{{.JobID}} (attempt {{.Attempt}}) · <code>{{ref .Ref}}</code> · <a href="{{path (printf "%s/commit/%s" $.Repo.Path .SHA)}}"><code>{{sha .SHA}}</code></a>{{with .Actor}} · by {{.}}{{end}}{{with .Approver}} · approved by {{.}}{{end}}{{if gt .ApprovedAt.Unix 0}} ({{template "time" .ApprovedAt}}){{end}}{{with .RejectedBy}} · rejected by {{.}}{{end}}{{with .RejectComment}} ({{.}}){{end}}{{with .StopReason}} · {{.}}{{end}}{{with .URL}} · <a href="{{.}}" rel="noopener noreferrer">{{.}}</a>{{end}}{{with took .StartedAt .FinishedAt}} · {{.}}{{end}}</span>
   </span>
   <span class="when">{{template "time" .CreatedAt}}</span>
   {{if and $.Repo.CanWrite (eq .Status "success")}}<form method="post" action="{{path $.Repo.Path}}/deployments/rollback"><input type="hidden" name="env" value="{{.Environment}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">Rollback</button></form>{{end}}
 </li>{{end}}</ul>
 {{else}}<p class="empty">No deployments recorded yet.</p>{{end}}
+{{if .Audit}}
+<h2>Audit log</h2>
+<ul class="list">{{range .Audit}}<li class="row">
+  <span class="pill">{{.Action}}</span>
+  <span class="grow"><b>{{.Environment}}</b>{{with .Actor}} by {{.}}{{end}}{{with .Detail}} — <span class="meta">{{.}}</span>{{end}}</span>
+  <span class="when">{{template "time" .CreatedAt}}</span>
+</li>{{end}}</ul>
+{{end}}
 {{end}}

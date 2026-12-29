@@ -2,7 +2,9 @@
 
 FRG includes a lightweight, SQLite-backed CI/CD orchestrator built into the server and distributed
 pull-based runners (`frg runner`; see [docs/runners.md](runners.md) for Docker, rootless Podman,
-Kubernetes executors, service containers, scoping, and runner security). It requires no Redis,
+Kubernetes executors, service containers, scoping, and runner security, and
+[docs/reports-and-deployments.md](reports-and-deployments.md) for integrated reports, PR annotations,
+merge policies, trends, and deployment environments). It requires no Redis,
 RabbitMQ, or Kubernetes cluster, remains idle at near-zero CPU when no pipelines are active, and
 exposes consistent state across the TUI, Web UI, REST API, and SSH CLI.
 

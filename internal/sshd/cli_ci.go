@@ -36,6 +36,7 @@ type ciCmds struct {
 	Lint           ciLintCmd           `cmd:"" help:"Validate pipeline files (use '-' as ref to read YAML from stdin)."`
 	Plan           ciPlanCmd           `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
 	Schedules      ciSchedulesCmd      `cmd:"" help:"List active scheduled pipelines for a repository."`
+	Trends         ciTrendsCmd         `cmd:"" help:"Show historical CI report trends for a repository."`
 	Queue          ciQueueCmd          `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
 }
 
@@ -1099,4 +1100,38 @@ func (x *secretRmCmd) Run(c *CLI) error {
 		return c.F.DeleteRepoSecret(c.Ctx, c.User, r, x.Name)
 	}
 	return c.F.DeleteOwnerSecret(c.Ctx, c.User, o, x.Name)
+}
+
+type ciTrendsCmd struct {
+	Repo     string `arg:"" help:"owner/name"`
+	Ref      string `help:"Branch filter (e.g. main)."`
+	Pipeline string `help:"Pipeline name filter."`
+	N        int    `short:"n" name:"limit" default:"20" help:"Number of runs."`
+}
+
+func (x *ciTrendsCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	trends, err := c.F.ReportTrends(c.Ctx, c.User, r, x.Ref, x.Pipeline, x.N)
+	if err != nil {
+		return err
+	}
+	if len(trends) == 0 {
+		fmt.Fprintln(c.Out, "no report trends recorded yet")
+		return nil
+	}
+	w := c.table()
+	fmt.Fprintln(w, "RUN\tPIPELINE\tREF\tTESTS\tFAILED\tCOVERAGE\tCRIT/HIGH\tSECRETS\tSBOM\tWHEN")
+	for _, t := range trends {
+		cov := "-"
+		if pct, ok := t.Coverage(); ok {
+			cov = fmt.Sprintf("%.1f%%", pct)
+		}
+		fmt.Fprintf(w, "#%d\t%s\t%s\t%d\t%d\t%s\t%d/%d\t%d\t%d\t%s\n",
+			t.RunNumber, t.Pipeline, strings.TrimPrefix(t.Ref, "refs/heads/"),
+			t.Tests, t.Failed, cov, t.VulnCritical, t.VulnHigh, t.Secrets, t.SBOMComponents, ts(t.CreatedAt))
+	}
+	return w.Flush()
 }

@@ -130,3 +130,116 @@ func (s *Store) DeleteJobReport(ctx context.Context, jobID int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM job_reports WHERE job_id=?`, jobID)
 	return err
 }
+
+// ReportTrend is one bounded pipeline-level rollup row for historical trend views.
+type ReportTrend struct {
+	RunID          int64     `json:"-"`
+	RepoID         int64     `json:"-"`
+	Ref            string    `json:"ref"`
+	Pipeline       string    `json:"pipeline"`
+	RunNumber      int64     `json:"run"`
+	SHA            string    `json:"sha"`
+	Tests          int       `json:"tests"`
+	Failed         int       `json:"failed"`
+	Skipped        int       `json:"skipped"`
+	Covered        int64     `json:"covered"`
+	Lines          int64     `json:"lines"`
+	VulnCritical   int       `json:"vuln_critical"`
+	VulnHigh       int       `json:"vuln_high"`
+	VulnMedium     int       `json:"vuln_medium"`
+	VulnLow        int       `json:"vuln_low"`
+	Secrets        int       `json:"secrets"`
+	SBOMComponents int       `json:"sbom_components"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// Coverage returns coverage percentage (0..100) if line coverage is present.
+func (t ReportTrend) Coverage() (float64, bool) {
+	if t.Lines <= 0 {
+		return 0, false
+	}
+	return 100 * float64(t.Covered) / float64(t.Lines), true
+}
+
+// UpsertReportTrend stores or updates the aggregated report trend point for a run.
+func (s *Store) UpsertReportTrend(ctx context.Context, t ReportTrend) error {
+	ts := t.CreatedAt.Unix()
+	if ts <= 0 {
+		ts = now()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO report_trends
+		(run_id, repo_id, ref, pipeline, run_number, sha, tests, failed, skipped, covered, lines,
+		 vuln_critical, vuln_high, vuln_medium, vuln_low, secrets, sbom_components, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.RunID, t.RepoID, t.Ref, t.Pipeline, t.RunNumber, t.SHA,
+		t.Tests, t.Failed, t.Skipped, t.Covered, t.Lines,
+		t.VulnCritical, t.VulnHigh, t.VulnMedium, t.VulnLow, t.Secrets, t.SBOMComponents, ts)
+	return err
+}
+
+// ReportTrends returns the newest limit trend points for repoID, optionally
+// filtered by ref and/or pipeline name.
+func (s *Store) ReportTrends(ctx context.Context, repoID int64, ref, pipeline string, limit int) ([]ReportTrend, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	var (
+		q    string
+		args []any
+	)
+	if ref != "" {
+		q = `SELECT run_id, repo_id, ref, pipeline, run_number, sha, tests, failed, skipped, covered, lines,
+			vuln_critical, vuln_high, vuln_medium, vuln_low, secrets, sbom_components, created_at
+			FROM report_trends WHERE repo_id=? AND ref=?`
+		args = []any{repoID, ref}
+	} else {
+		q = `SELECT run_id, repo_id, ref, pipeline, run_number, sha, tests, failed, skipped, covered, lines,
+			vuln_critical, vuln_high, vuln_medium, vuln_low, secrets, sbom_components, created_at
+			FROM report_trends WHERE repo_id=?`
+		args = []any{repoID}
+	}
+	if pipeline != "" {
+		q += ` AND pipeline=?`
+		args = append(args, pipeline)
+	}
+	q += ` ORDER BY created_at DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.read.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ReportTrend{}
+	for rows.Next() {
+		var t ReportTrend
+		var ts int64
+		if err := rows.Scan(&t.RunID, &t.RepoID, &t.Ref, &t.Pipeline, &t.RunNumber, &t.SHA,
+			&t.Tests, &t.Failed, &t.Skipped, &t.Covered, &t.Lines,
+			&t.VulnCritical, &t.VulnHigh, &t.VulnMedium, &t.VulnLow, &t.Secrets, &t.SBOMComponents, &ts); err != nil {
+			return nil, err
+		}
+		if ts > 0 {
+			t.CreatedAt = time.Unix(ts, 0)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+// PruneReportTrends caps stored trend rows per repository to keepPerRepo newest entries.
+func (s *Store) PruneReportTrends(ctx context.Context, repoID int64, keepPerRepo int) (int64, error) {
+	if keepPerRepo <= 0 {
+		keepPerRepo = 500
+	}
+	res, err := s.db.ExecContext(ctx, `DELETE FROM report_trends
+		WHERE repo_id=? AND run_id NOT IN (
+			SELECT run_id FROM report_trends WHERE repo_id=? ORDER BY created_at DESC LIMIT ?
+		)`, repoID, repoID, keepPerRepo)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}

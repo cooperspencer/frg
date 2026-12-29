@@ -174,6 +174,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
                                                  allow_delete, block_on_requested_changes,
                                                  require_signed_commits, merge_result_pipelines,
+                                                 max_critical_vulns?, max_high_vulns?,
+                                                 block_on_secrets?, block_on_test_failures?,
+                                                 max_coverage_drop?, min_coverage?,
                                                  admins_bypass}   (repo admin)
     DELETE .../protections/{pattern}            (repo admin)
 
@@ -259,17 +262,26 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../runs/{n}/jobs/{id}/reject        {comment?} reject a deployment job waiting for review
     GET    .../environments                     list deployment environments (readers)
     GET    .../environments/{env}               get one deployment environment (readers)
-    PUT    .../environments/{env}               {url?, refs?, approvers?, wait_seconds?, allow_self_approve?, protected_only?} (repo admin)
-    DELETE .../environments/{env}               delete an environment and its secrets (repo admin)
+    PUT    .../environments/{env}               {url?, refs?, approvers?, required_approvals?, wait_seconds?, allow_self_approve?, protected_only?, locked?} (repo admin)
+    DELETE .../environments/{env}               delete an environment and its secrets/variables (repo admin)
+    GET    .../environments/{env}/variables     list environment-scoped variables (readers)
+    PUT    .../environments/{env}/variables/{name} {value} set an environment-scoped variable (repo admin)
+    DELETE .../environments/{env}/variables/{name} delete an environment-scoped variable (repo admin)
     GET    .../environments/{env}/secrets       list environment secret names (repo admin)
     PUT    .../environments/{env}/secrets/{name} {value} set an environment-scoped secret (repo admin)
     DELETE .../environments/{env}/secrets/{name} delete an environment-scoped secret (repo admin)
+    POST   .../environments/{env}/stop          {reason?} stop environment and trigger on_stop cleanup job (writers)
+    POST   .../environments/{env}/lock          {locked?: true} freeze/unfreeze deployments (repo admin)
+    GET    .../environments/{env}/audit         structured deployment/environment audit trail (readers)
     GET    .../environments/{env}/deployments   deployment history for an environment (?limit=&before=)
     POST   .../environments/{env}/deployments/{id}/rollback
                                                 roll back an environment to a previous successful deployment
-    GET    .../deployments                      deployment history across all environments (?limit=&before=)
+    GET    .../deployments                      deployment history across all environments (?env=&limit=&before=)
+    GET    .../deployments/audit                structured deployment audit trail (?env=&limit=)
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
-    GET    .../runs/{n}/reports                 bounded test, coverage and security (SARIF) report summaries for the run
+    GET    .../runs/{n}/reports                 bounded test, coverage, security, secret, and SBOM summaries for the run
+    GET    .../pulls/{n}/annotations            file/line annotations extracted from pull request reports
+    GET    .../reports/trends?ref=&pipeline=&limit= bounded historical report trends for the repository
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
                                                 breaks if you lose access meanwhile (works for previous attempts too)

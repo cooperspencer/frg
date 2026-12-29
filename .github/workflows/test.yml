@@ -34,11 +34,24 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The end-to-end tests drive the real git binary and run CI jobs with
-      # the shell executor; git is all they need. The jj test is skipped
-      # unless jj is installed, the ones with containers run below.
       - name: Test
-        run: go test ./... -race -timeout 20m
+        run: go test $(go list ./... | grep -v '/internal/e2e$') -race -timeout 20m
+
+  # The end-to-end tests drive the real git binary and run CI jobs with
+  # the shell executor; git is all they need. Running them in a dedicated
+  # job avoids CPU contention with the unit/integration packages and keeps
+  # the full race suite well within the timeout budget.
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: End-to-end tests
+        run: go test ./internal/e2e -race -timeout 25m
 
   # Jobs in real containers, as a user who isn't root: files that a job writes
   # as root are only a problem then.

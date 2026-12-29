@@ -1110,6 +1110,9 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	if i.IsPR && state == "open" {
 		f.refreshPRMergeResult(ctx, r, i, actor.ID)
 	}
+	if i.IsPR && state == "closed" {
+		f.stopReviewEnvironmentsForPR(ctx, actor, r, i.Number, "pull request closed")
+	}
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }
@@ -1366,6 +1369,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 		return "", err
 	}
 	apply()
+	f.stopReviewEnvironmentsForPR(ctx, actor, r, i.Number, "pull request merged")
 	if now, err := f.Store.IssueByID(context.WithoutCancel(ctx), i.ID); err != nil || now.State != "merged" {
 		return "", fmt.Errorf("%s has the merge commit %s, but the pull request couldn't be marked as merged; that is tried again when the server starts", i.PR.BaseBranch, sha)
 	}

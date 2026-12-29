@@ -449,7 +449,9 @@ func TestManualDelayValidation(t *testing.T) {
 func TestEnvironmentSpecValidationAndDeploys(t *testing.T) {
 	for _, bad := range []string{
 		`environment: ""`,
-		`environment: "bad/name"`,
+		`environment: "bad//name"`,
+		`environment: "bad/sub/name"`,
+		`environment: "bad name"`,
 		`environment: "-leading"`,
 		`environment: {name: ""}`,
 		`environment: {name: prod, url: "ftp://example.com"}`,

@@ -44,16 +44,22 @@ func DefaultRules() []Rule { return []Rule{{Pattern: TagPattern("v*"), Push: Pus
 // create them, AllowForce whether they may be moved to another commit, and
 // what is about merging doesn't apply.
 type Rule struct {
-	Pattern        string   `json:"pattern"`
-	Push           string   `json:"push"`
-	AllowForce     bool     `json:"allow_force_push"`
-	AllowDelete    bool     `json:"allow_delete"`
-	Approvals      int      `json:"required_approvals"`
-	Checks         []string `json:"required_checks"` // pipeline names; "*" = all of them
-	BlockOnChanges bool     `json:"block_on_requested_changes"`
-	AdminBypass    bool     `json:"admins_bypass"`
-	RequireSigned  bool     `json:"require_signed_commits"`
-	MergeResult    bool     `json:"merge_result_pipelines"`
+	Pattern             string   `json:"pattern"`
+	Push                string   `json:"push"`
+	AllowForce          bool     `json:"allow_force_push"`
+	AllowDelete         bool     `json:"allow_delete"`
+	Approvals           int      `json:"required_approvals"`
+	Checks              []string `json:"required_checks"` // pipeline names; "*" = all of them
+	BlockOnChanges      bool     `json:"block_on_requested_changes"`
+	AdminBypass         bool     `json:"admins_bypass"`
+	RequireSigned       bool     `json:"require_signed_commits"`
+	MergeResult         bool     `json:"merge_result_pipelines"`
+	MaxCriticalVulns    *int     `json:"max_critical_vulns,omitempty"`     // nil = disabled; 0 = block any critical finding
+	MaxHighVulns        *int     `json:"max_high_vulns,omitempty"`         // nil = disabled; 0 = block any high finding
+	BlockOnSecrets      bool     `json:"block_on_secrets,omitempty"`       // block merge if secret scanner reports findings
+	BlockOnTestFailures bool     `json:"block_on_test_failures,omitempty"` // block merge if test report has failures
+	MaxCoverageDrop     *float64 `json:"max_coverage_drop,omitempty"`      // nil = disabled; max allowed pp drop vs base branch
+	MinCoverage         *float64 `json:"min_coverage,omitempty"`           // nil = disabled; minimum coverage percentage (0..100)
 }
 
 // Validate normalises and checks a rule.
@@ -79,10 +85,24 @@ func (r *Rule) Validate() error {
 	if r.Approvals < 0 || r.Approvals > 20 {
 		return fmt.Errorf("required approvals must be between 0 and 20")
 	}
+	if r.MaxCriticalVulns != nil && (*r.MaxCriticalVulns < 0 || *r.MaxCriticalVulns > 10000) {
+		return fmt.Errorf("max critical vulnerabilities must be between 0 and 10000")
+	}
+	if r.MaxHighVulns != nil && (*r.MaxHighVulns < 0 || *r.MaxHighVulns > 10000) {
+		return fmt.Errorf("max high vulnerabilities must be between 0 and 10000")
+	}
+	if r.MaxCoverageDrop != nil && (*r.MaxCoverageDrop < 0 || *r.MaxCoverageDrop > 100) {
+		return fmt.Errorf("max coverage drop must be between 0 and 100")
+	}
+	if r.MinCoverage != nil && (*r.MinCoverage < 0 || *r.MinCoverage > 100) {
+		return fmt.Errorf("minimum coverage must be between 0 and 100")
+	}
 	r.Checks = normalizeChecks(r.Checks)
 	if r.IsTag() {
-		if r.Approvals > 0 || len(r.Checks) > 0 || r.RequireSigned || r.MergeResult {
-			return fmt.Errorf("required approvals, checks, merge-result pipelines and signed commits are for branches, not for tags")
+		if r.Approvals > 0 || len(r.Checks) > 0 || r.RequireSigned || r.MergeResult ||
+			r.MaxCriticalVulns != nil || r.MaxHighVulns != nil || r.BlockOnSecrets || r.BlockOnTestFailures ||
+			r.MaxCoverageDrop != nil || r.MinCoverage != nil {
+			return fmt.Errorf("required approvals, checks, report policies, merge-result pipelines and signed commits are for branches, not for tags")
 		}
 		r.BlockOnChanges = false // on by default, and about merging
 	}
@@ -176,6 +196,24 @@ func (r Rule) Summary() string {
 	if r.MergeResult {
 		p = append(p, "merge-result pipelines")
 	}
+	if r.MaxCriticalVulns != nil {
+		p = append(p, fmt.Sprintf("max %d critical vulns", *r.MaxCriticalVulns))
+	}
+	if r.MaxHighVulns != nil {
+		p = append(p, fmt.Sprintf("max %d high vulns", *r.MaxHighVulns))
+	}
+	if r.BlockOnSecrets {
+		p = append(p, "no secrets")
+	}
+	if r.BlockOnTestFailures {
+		p = append(p, "no test failures")
+	}
+	if r.MinCoverage != nil {
+		p = append(p, fmt.Sprintf("min %.1f%% coverage", *r.MinCoverage))
+	}
+	if r.MaxCoverageDrop != nil {
+		p = append(p, fmt.Sprintf("max %.1fpp coverage drop", *r.MaxCoverageDrop))
+	}
 	if r.AdminBypass {
 		p = append(p, "admins bypass")
 	}
@@ -238,6 +276,32 @@ func effective(rules []Rule, name string, tag bool) (Rule, bool) {
 		out.AdminBypass = out.AdminBypass && r.AdminBypass
 		out.RequireSigned = out.RequireSigned || r.RequireSigned
 		out.MergeResult = out.MergeResult || r.MergeResult
+		out.BlockOnSecrets = out.BlockOnSecrets || r.BlockOnSecrets
+		out.BlockOnTestFailures = out.BlockOnTestFailures || r.BlockOnTestFailures
+		if r.MaxCriticalVulns != nil {
+			v := *r.MaxCriticalVulns
+			if out.MaxCriticalVulns == nil || v < *out.MaxCriticalVulns {
+				out.MaxCriticalVulns = &v
+			}
+		}
+		if r.MaxHighVulns != nil {
+			v := *r.MaxHighVulns
+			if out.MaxHighVulns == nil || v < *out.MaxHighVulns {
+				out.MaxHighVulns = &v
+			}
+		}
+		if r.MaxCoverageDrop != nil {
+			v := *r.MaxCoverageDrop
+			if out.MaxCoverageDrop == nil || v < *out.MaxCoverageDrop {
+				out.MaxCoverageDrop = &v
+			}
+		}
+		if r.MinCoverage != nil {
+			v := *r.MinCoverage
+			if out.MinCoverage == nil || v > *out.MinCoverage {
+				out.MinCoverage = &v
+			}
+		}
 		out.Pattern += ", " + r.Pattern
 	}
 	if found {
