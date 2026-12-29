@@ -664,6 +664,14 @@ func (s *Server) uploadReport(w http.ResponseWriter, r *http.Request, rn *store.
 	if err := json.Unmarshal(body, &rep); err != nil {
 		return fmt.Errorf("invalid report JSON: %w", err)
 	}
+	if s.reportSem != nil {
+		select {
+		case s.reportSem <- struct{}{}:
+			defer func() { <-s.reportSem }()
+		case <-r.Context().Done():
+			return r.Context().Err()
+		}
+	}
 	if err := s.F.SaveTestReport(r.Context(), j, &rep); err != nil {
 		return err
 	}

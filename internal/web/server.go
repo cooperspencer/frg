@@ -38,6 +38,8 @@ type Server struct {
 	// runnerState holds bounded in-memory log sequence deduplication and
 	// server-side secret redaction masks for active job attempts.
 	runnerState runnerProtocolState
+	// reportSem bounds concurrent server-side report sanitization/persistence.
+	reportSem chan struct{}
 }
 
 // idleTimeout is how long a kept-alive HTTP connection may wait for its next
@@ -45,7 +47,7 @@ type Server struct {
 const idleTimeout = 2 * time.Minute
 
 func New(f *forge.Forge) *Server {
-	s := &Server{F: f}
+	s := &Server{F: f, reportSem: make(chan struct{}, 8)}
 	if f.Cfg.Metrics.Enabled {
 		s.metrics = newMetrics()
 	}

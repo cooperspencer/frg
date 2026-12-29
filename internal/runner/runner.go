@@ -1002,18 +1002,28 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		}
 	}
 
-	if p.Spec.Reports != nil && ctx.Err() == nil {
-		out.Printf("\n%s%s▸ reports%s\n", cBold, cCyan, cReset)
-		if !fixed {
-			ex.Fix(ctx)
-			fixed = true
+	if p.Spec.Reports != nil && (ctx.Err() == nil || failureReason == "timeout") {
+		repCtx := ctx
+		var repCancel context.CancelFunc
+		if ctx.Err() != nil {
+			repCtx, repCancel = context.WithTimeout(context.WithoutCancel(ctx), postStepUploadTimeout)
+		} else {
+			repCtx, repCancel = context.WithTimeout(ctx, postStepUploadTimeout)
 		}
-		if err := r.collectReports(ctx, p, ws, out); err != nil && ctx.Err() == nil {
-			out.Printf("%s%s✗ reports upload failed: %v%s\n", cBold, cRed, err, cReset)
-			if status == "success" {
-				status, exit, failureReason = "failure", 1, "report_upload_failed"
+		if repCtx.Err() == nil {
+			out.Printf("\n%s%s▸ reports%s\n", cBold, cCyan, cReset)
+			if !fixed {
+				ex.Fix(repCtx)
+				fixed = true
+			}
+			if err := r.collectReports(repCtx, p, ws, out); err != nil && repCtx.Err() == nil {
+				out.Printf("%s%s✗ reports upload failed: %v%s\n", cBold, cRed, err, cReset)
+				if status == "success" {
+					status, exit, failureReason = "failure", 1, "report_upload_failed"
+				}
 			}
 		}
+		repCancel()
 	}
 
 	// Artifact upload: legacy artifacts run when ctx is still active;

@@ -60,8 +60,13 @@ func (r *Runner) collectReports(ctx context.Context, p *ci.JobPayload, ws string
 	specs := []kindSpec{
 		{"junit", p.Spec.Reports.JUnit, ci.MaxReportFileSize, parseJUnit},
 		{"cobertura", p.Spec.Reports.Cobertura, ci.MaxReportFileSize, parseCobertura},
+		{"lcov", p.Spec.Reports.LCOV, ci.MaxReportFileSize, parseLCOV},
 		{"go-coverage", p.Spec.Reports.GoCoverage, ci.MaxReportFileSize, parseGoCoverage},
 		{"sarif", p.Spec.Reports.SARIF, ci.MaxSARIFFileSize, parseSARIF},
+		{"trivy", p.Spec.Reports.Trivy, ci.MaxTrivyFileSize, parseTrivy},
+		{"cyclonedx", p.Spec.Reports.CycloneDX, ci.MaxSBOMFileSize, parseCycloneDX},
+		{"spdx", p.Spec.Reports.SPDX, ci.MaxSBOMFileSize, parseSPDX},
+		{"secrets", p.Spec.Reports.Secrets, ci.MaxSecretsFileSize, parseSecretReport},
 	}
 
 	for _, ks := range specs {
@@ -119,6 +124,12 @@ done:
 	}
 	if report.Security != nil {
 		parts = append(parts, fmt.Sprintf("%d security finding(s)", report.Security.Total()))
+	}
+	if report.Secrets != nil {
+		parts = append(parts, fmt.Sprintf("%d secret finding(s)", report.Secrets.Total))
+	}
+	if report.SBOM != nil {
+		parts = append(parts, fmt.Sprintf("%d SBOM component(s)", report.SBOM.TotalComponents))
 	}
 	fmt.Fprintf(out, "uploaded report summary (%s)\n", strings.Join(parts, ", "))
 	return nil
@@ -250,11 +261,15 @@ func parseJUnit(dst *ci.TestReport, r io.Reader) error {
 		caseDepth    int
 		caseSuite    string
 		caseName     string
+		caseFile     string
+		caseLine     int
 		caseFailed   bool
 		caseSkipped  bool
 		failDepth    int
 		failMsgAttr  string
 		failTypeAttr string
+		failFileAttr string
+		failLineAttr int
 		failBody     strings.Builder
 		maxFailBuf   = ci.MaxReportMessage * 4
 		failureRoom  = max(0, ci.MaxReportFailures-len(dst.Failures))
@@ -313,6 +328,13 @@ func parseJUnit(dst *ci.TestReport, r io.Reader) error {
 				caseSkipped = false
 				caseName, _ = xmlAttr(t.Attr, "name")
 				caseSuite, _ = xmlAttr(t.Attr, "classname")
+				caseFile, _ = xmlAttr(t.Attr, "file")
+				caseLine = 0
+				if ls, ok := xmlAttr(t.Attr, "line"); ok {
+					if ln, err := strconv.Atoi(strings.TrimSpace(ls)); err == nil && ln > 0 {
+						caseLine = min(ln, ci.MaxReportCount)
+					}
+				}
 				if caseSuite == "" && len(suiteStack) > 0 {
 					caseSuite = suiteStack[len(suiteStack)-1]
 				}
@@ -324,6 +346,13 @@ func parseJUnit(dst *ci.TestReport, r io.Reader) error {
 					failDepth = depth
 					failMsgAttr, _ = xmlAttr(t.Attr, "message")
 					failTypeAttr, _ = xmlAttr(t.Attr, "type")
+					failFileAttr, _ = xmlAttr(t.Attr, "file")
+					failLineAttr = 0
+					if ls, ok := xmlAttr(t.Attr, "line"); ok {
+						if ln, err := strconv.Atoi(strings.TrimSpace(ls)); err == nil && ln > 0 {
+							failLineAttr = min(ln, ci.MaxReportCount)
+						}
+					}
 					failBody.Reset()
 				}
 			case "skipped":
@@ -365,10 +394,20 @@ func parseJUnit(dst *ci.TestReport, r io.Reader) error {
 					if name == "" {
 						name = "(unnamed)"
 					}
+					fPath := caseFile
+					if fPath == "" {
+						fPath = failFileAttr
+					}
+					fLine := caseLine
+					if fLine == 0 {
+						fLine = failLineAttr
+					}
 					tmp.Failures = append(tmp.Failures, ci.TestFailure{
 						Suite:   ci.CleanText(caseSuite, ci.MaxReportName),
 						Name:    name,
 						Message: msg,
+						File:    cleanSARIFURI(fPath),
+						Line:    fLine,
 					})
 				}
 				failDepth = 0
@@ -656,14 +695,15 @@ type sarifRuleConf struct {
 }
 
 type sarifResult struct {
-	RuleID       string             `json:"ruleId"`
-	RuleIndex    *int               `json:"ruleIndex"`
-	Level        string             `json:"level"`
-	Kind         string             `json:"kind"`
-	Message      *sarifMessage      `json:"message"`
-	Locations    []sarifLocation    `json:"locations"`
-	Suppressions []sarifSuppression `json:"suppressions"`
-	Properties   *sarifProps        `json:"properties"`
+	RuleID              string             `json:"ruleId"`
+	RuleIndex           *int               `json:"ruleIndex"`
+	Level               string             `json:"level"`
+	Kind                string             `json:"kind"`
+	Message             *sarifMessage      `json:"message"`
+	Locations           []sarifLocation    `json:"locations"`
+	Suppressions        []sarifSuppression `json:"suppressions"`
+	PartialFingerprints map[string]string  `json:"partialFingerprints"`
+	Properties          *sarifProps        `json:"properties"`
 }
 
 type sarifMessage struct {
@@ -876,13 +916,16 @@ func parseSARIF(dst *ci.TestReport, r io.Reader) error {
 				}
 				cleanRuleID := ci.CleanText(ruleID, ci.MaxSecurityRuleID)
 				msg := sarifResultMessage(res, rule, cleanRuleID)
+				fp := firstSARIFPFP(res.PartialFingerprints)
 				buckets[bidx] = append(buckets[bidx], ci.SecurityFinding{
-					Tool:     toolName,
-					RuleID:   cleanRuleID,
-					Severity: sev,
-					Message:  msg,
-					File:     file,
-					Line:     line,
+					Tool:        toolName,
+					Category:    "sast",
+					RuleID:      cleanRuleID,
+					Severity:    sev,
+					Message:     msg,
+					File:        file,
+					Line:        line,
+					Fingerprint: fp,
 				})
 			}
 		}
