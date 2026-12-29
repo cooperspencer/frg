@@ -94,6 +94,18 @@ func (f *Forge) SetRunnerAccess(ctx context.Context, actor *store.User, id int64
 
 // RunnerRepos describes which repositories a runner serves.
 func (f *Forge) RunnerRepos(rn *store.Runner) string {
+	switch rn.Scope {
+	case store.RunnerScopeRepo:
+		if rn.RepoName != "" {
+			return rn.RepoName + " (project)"
+		}
+		return "none: project deleted"
+	case store.RunnerScopeOrg:
+		if rn.OwnerName != "" {
+			return rn.OwnerName + "/* (organization)"
+		}
+		return "none: organization deleted"
+	}
 	list := func(l []string) string {
 		switch {
 		case slices.Contains(l, "*"):
@@ -128,8 +140,22 @@ func hasLabels(rn *store.Runner, labels []string) bool {
 }
 
 func (f *Forge) serves(rn *store.Runner, repo string) bool {
+	switch rn.Scope {
+	case store.RunnerScopeRepo:
+		if rn.RepoName == "" || !strings.EqualFold(rn.RepoName, repo) {
+			return false
+		}
+	case store.RunnerScopeOrg:
+		owner, _, ok := strings.Cut(repo, "/")
+		if !ok || rn.OwnerName == "" || !strings.EqualFold(rn.OwnerName, owner) {
+			return false
+		}
+	}
 	conf := f.Cfg.CI.RunnerRepos[rn.Name]
 	if rn.Repos == nil && conf == nil {
+		if rn.Scope == store.RunnerScopeRepo {
+			return true // explicitly bound to a single repository
+		}
 		return !needsRepos(rn.Labels)
 	}
 	for _, l := range [][]string{rn.Repos, conf} {
@@ -213,19 +239,19 @@ func (f *Forge) ClaimJobWithFeatures(ctx context.Context, runnerID int64, labels
 	return nil, store.ErrNotFound
 }
 
-// claimer reads a runner asking for work, returning nil if it is disabled.
+// claimer reads a runner asking for work, returning nil if it is disabled or draining.
 func (f *Forge) claimer(ctx context.Context, runnerID int64, labels []string) (*store.Runner, error) {
 	rn, err := f.Store.RunnerByID(ctx, runnerID)
 	if err != nil {
 		return nil, err
 	}
-	if !rn.Enabled {
+	if !rn.Enabled || rn.Draining {
 		return nil, nil
 	}
 	if labels != nil {
 		rn.Labels = store.MergeLabels(labels, rn.Extra)
 	}
-	if rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && needsRepos(rn.Labels) {
+	if rn.Scope != store.RunnerScopeRepo && rn.Repos == nil && f.Cfg.CI.RunnerRepos[rn.Name] == nil && needsRepos(rn.Labels) {
 		return nil, fmt.Errorf("shell and docker-socket runners need a list of repositories: `runner repos %s owner/name`, or ci.runner_repos in the server's config", rn.Name)
 	}
 	return rn, nil
@@ -355,8 +381,8 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 			switch {
 			case !hasLabels(rn, j.Labels):
 				continue
-			case needServices && slices.Contains(rn.Labels, "shell") && !slices.Contains(rn.Labels, "docker"):
-				closer(0, "this job uses services:, which requires a docker runner")
+			case needServices && !rn.SupportsServices():
+				closer(0, "this job uses services:, which requires a docker, podman, or kubernetes runner")
 				continue
 			case !f.serves(rn, r.FullName()):
 				closer(0, "the runners that fit don't serve this repository")
@@ -377,6 +403,8 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 			switch {
 			case !rn.Enabled:
 				closer(2, "the runners that fit are disabled")
+			case rn.Draining:
+				closer(2, "the runners that fit are draining")
 			case !rn.Online():
 				closer(3, "the runners that fit are offline")
 			default:
