@@ -704,6 +704,7 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 		}
 		return ownErr
 	}
+	req.FailureReason = s.runnerState.redactString(j.ID, j.Attempt, req.FailureReason)
 	if err := s.F.CI.JobFinishedWithReason(r.Context(), j, req.Status, req.ExitCode, req.FailureReason); err != nil {
 		return err
 	}

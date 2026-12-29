@@ -228,9 +228,13 @@ func (s *Store) migrate(path string) (err error) {
 		}
 		// Validate foreign keys BEFORE committing so a broken migration rolls
 		// back cleanly instead of recording schema_migrations permanently.
-		if err := validateFKsTx(tx); err != nil {
-			tx.Rollback()
-			return err
+		// On a brand-new empty database (cur == 0), validate once on the final
+		// migration to avoid repeating empty-table scans on every step.
+		if cur > 0 || i == len(migrations)-1 {
+			if err := validateFKsTx(tx); err != nil {
+				tx.Rollback()
+				return err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err
