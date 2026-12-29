@@ -197,6 +197,12 @@ func (s *Store) scanSecrets(ctx context.Context, q string, args ...any) ([]Secre
 
 // ------------------------------------------------------------------ runners
 
+const (
+	RunnerScopeInstance = "instance"
+	RunnerScopeOrg      = "org"
+	RunnerScopeRepo     = "repo"
+)
+
 type Runner struct {
 	ID   int64
 	Name string
@@ -210,12 +216,60 @@ type Runner struct {
 	// isn't set, "*" for all of them. Empty means none: the ones listed were
 	// deleted. ci.runner_repos can restrict it further.
 	Repos []string
+	// Scope is "instance", "org", or "repo".
+	Scope     string
+	OwnerID   int64  // set when Scope == "org"
+	OwnerName string // org login name when Scope == "org"
+	RepoID    int64  // set when Scope == "repo"
+	RepoName  string // "owner/repo" when Scope == "repo"
 	// Protected: only jobs on protected branches and tags.
 	Protected bool
 	Enabled   bool
-	LastSeen  time.Time
-	Version   string
-	CreatedAt time.Time
+	Draining  bool
+	// Capability and host metadata reported by the runner on claim.
+	Features    []string
+	OS          string
+	Arch        string
+	Executor    string
+	Concurrency int
+	MaxMemory   string
+	MaxCPUs     string
+	ActiveJobs  int
+	LastSeen    time.Time
+	Version     string
+	CreatedAt   time.Time
+}
+
+// RunnerMeta holds the capability and host metadata a runner reports on claim.
+type RunnerMeta struct {
+	Version     string
+	Labels      []string
+	Features    []string
+	OS          string
+	Arch        string
+	Executor    string
+	Concurrency int
+	MaxMemory   string
+	MaxCPUs     string
+}
+
+// HasFeature reports whether the runner advertises capability f.
+func (r *Runner) HasFeature(f string) bool {
+	return slices.Contains(r.Features, f)
+}
+
+// SupportsServices reports whether this runner can execute jobs with service containers.
+func (r *Runner) SupportsServices() bool {
+	if len(r.Features) > 0 {
+		return r.HasFeature("services")
+	}
+	if r.Executor == "shell" {
+		return false
+	}
+	if r.Executor == "docker" || r.Executor == "podman" || r.Executor == "kubernetes" {
+		return true
+	}
+	return !(slices.Contains(r.Labels, "shell") && !slices.Contains(r.Labels, "docker") && !slices.Contains(r.Labels, "podman") && !slices.Contains(r.Labels, "kubernetes"))
 }
 
 // RunnerSeenEvery is how often a waiting runner's last_seen is written at most.
@@ -260,18 +314,33 @@ func ParseLabels(s string) ([]string, error) {
 	return CleanLabels(strings.Split(s, ","))
 }
 
-const runnerCols = `id, name, labels, extra_labels, enabled, last_seen, version, created_at, protected, repo_access,
+const runnerCols = `runners.id, runners.name, runners.labels, runners.extra_labels, runners.enabled, runners.draining,
+	runners.last_seen, runners.version, runners.created_at, runners.protected, runners.repo_access,
+	runners.scope, COALESCE(runners.owner_id, 0), COALESCE((SELECT u.name FROM users u WHERE u.id=runners.owner_id), ''),
+	COALESCE(runners.repo_id, 0), COALESCE((SELECT u.name || '/' || r.name FROM repos r JOIN users u ON u.id=r.owner_id WHERE r.id=runners.repo_id), ''),
+	runners.features, runners.os, runners.arch, runners.executor, runners.concurrency, runners.max_memory, runners.max_cpus,
+	(SELECT COUNT(*) FROM jobs j WHERE j.runner_id=runners.id AND j.archived=0 AND j.status='running'),
 	(SELECT COALESCE(group_concat(u.name || '/' || r.name), '') FROM runner_repos x JOIN repos r ON r.id=x.repo_id JOIN users u ON u.id=r.owner_id WHERE x.runner_id=runners.id)`
 
 func scanRunner(sc interface{ Scan(...any) error }) (*Runner, error) {
 	var r Runner
-	var labels, extra, access, repos string
+	var labels, extra, access, repos, features string
 	var ls, c int64
-	if err := sc.Scan(&r.ID, &r.Name, &labels, &extra, &r.Enabled, &ls, &r.Version, &c, &r.Protected, &access, &repos); err != nil {
+	if err := sc.Scan(
+		&r.ID, &r.Name, &labels, &extra, &r.Enabled, &r.Draining,
+		&ls, &r.Version, &c, &r.Protected, &access,
+		&r.Scope, &r.OwnerID, &r.OwnerName, &r.RepoID, &r.RepoName,
+		&features, &r.OS, &r.Arch, &r.Executor, &r.Concurrency, &r.MaxMemory, &r.MaxCPUs,
+		&r.ActiveJobs, &repos,
+	); err != nil {
 		return nil, notFound(err)
+	}
+	if r.Scope == "" {
+		r.Scope = RunnerScopeInstance
 	}
 	r.Reported, r.Extra = splitList(labels), splitList(extra)
 	r.Labels = MergeLabels(r.Reported, r.Extra)
+	r.Features = splitList(features)
 	switch access {
 	case "all":
 		r.Repos = []string{"*"}
@@ -290,8 +359,13 @@ func splitList(s string) []string {
 	return strings.Split(s, ",")
 }
 
-// CreateRunner registers a runner and returns its plaintext auth token.
+// CreateRunner registers an instance-scoped runner and returns its plaintext auth token.
 func (s *Store) CreateRunner(ctx context.Context, name string, labels []string) (string, error) {
+	return s.CreateScopedRunner(ctx, name, RunnerScopeInstance, 0, 0, labels)
+}
+
+// CreateScopedRunner registers a runner scoped to instance, org (ownerID), or repo (repoID).
+func (s *Store) CreateScopedRunner(ctx context.Context, name, scope string, ownerID, repoID int64, labels []string) (string, error) {
 	if err := ValidName(name); err != nil {
 		return "", err
 	}
@@ -299,8 +373,19 @@ func (s *Store) CreateRunner(ctx context.Context, name string, labels []string) 
 	if err != nil {
 		return "", err
 	}
+	if scope == "" {
+		scope = RunnerScopeInstance
+	}
+	var oid, rid any
+	if ownerID > 0 {
+		oid = ownerID
+	}
+	if repoID > 0 {
+		rid = repoID
+	}
 	tok, hash := RandomToken("fgr_")
-	_, err = s.db.ExecContext(ctx, `INSERT INTO runners(name,token_hash,extra_labels,created_at) VALUES (?,?,?,?)`, name, hash, strings.Join(labels, ","), now())
+	_, err = s.db.ExecContext(ctx, `INSERT INTO runners(name,token_hash,extra_labels,scope,owner_id,repo_id,created_at) VALUES (?,?,?,?,?,?,?)`,
+		name, hash, strings.Join(labels, ","), scope, oid, rid, now())
 	if err != nil && strings.Contains(err.Error(), "UNIQUE") {
 		return "", fmt.Errorf("runner %q already exists", name)
 	}
@@ -309,6 +394,42 @@ func (s *Store) CreateRunner(ctx context.Context, name string, labels []string) 
 
 func (s *Store) Runners(ctx context.Context) ([]*Runner, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT `+runnerCols+` FROM runners ORDER BY name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Runner
+	for rows.Next() {
+		r, err := scanRunner(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunnersByOwner lists organization-scoped runners owned by ownerID.
+func (s *Store) RunnersByOwner(ctx context.Context, ownerID int64) ([]*Runner, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE owner_id=? ORDER BY name`, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Runner
+	for rows.Next() {
+		r, err := scanRunner(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// RunnersByRepo lists project-scoped runners belonging to repoID.
+func (s *Store) RunnersByRepo(ctx context.Context, repoID int64) ([]*Runner, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT `+runnerCols+` FROM runners WHERE repo_id=? ORDER BY name`, repoID)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +465,157 @@ func (s *Store) RunnerSeen(ctx context.Context, id int64, version string, labels
 		return
 	}
 	s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1 WHERE id=?2 AND last_seen<=?1-?3`, now(), id, every)
+}
+
+// RunnerSeenMeta updates last_seen and reported runner metadata/capabilities
+// when changed or when RunnerSeenEvery has elapsed.
+func (s *Store) RunnerSeenMeta(ctx context.Context, id int64, m RunnerMeta) {
+	every := int64(RunnerSeenEvery / time.Second)
+	labels := strings.Join(m.Labels, ",")
+	features := strings.Join(m.Features, ",")
+	s.db.ExecContext(ctx, `UPDATE runners
+		SET last_seen=?1, version=?2, labels=?3, features=?4, os=?5, arch=?6, executor=?7, concurrency=?8, max_memory=?9, max_cpus=?10
+		WHERE id=?11 AND (last_seen<=?1-?12 OR version<>?2 OR labels<>?3 OR features<>?4 OR os<>?5 OR arch<>?6 OR executor<>?7 OR concurrency<>?8 OR max_memory<>?9 OR max_cpus<>?10)`,
+		now(), m.Version, labels, features, m.OS, m.Arch, m.Executor, m.Concurrency, m.MaxMemory, m.MaxCPUs, id, every)
+}
+
+// RotateRunnerToken generates a new bearer token for runner id, immediately
+// revoking its previous credential.
+func (s *Store) RotateRunnerToken(ctx context.Context, id int64) (string, error) {
+	tok, hash := RandomToken("fgr_")
+	res, err := s.db.ExecContext(ctx, `UPDATE runners SET token_hash=? WHERE id=?`, hash, id)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return "", ErrNotFound
+	}
+	return tok, nil
+}
+
+// SetRunnerDraining toggles draining mode: a draining runner stops claiming new
+// jobs while its running jobs finish normally.
+func (s *Store) SetRunnerDraining(ctx context.Context, id int64, draining bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE runners SET draining=? WHERE id=?`, b2i(draining), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RunnerRegToken is a short-lived, single-use token that exchanges for a new
+// runner credential via POST /api/v1/runner/register.
+type RunnerRegToken struct {
+	ID        int64
+	Scope     string
+	OwnerID   int64
+	RepoID    int64
+	Labels    []string
+	Protected bool
+	ExpiresAt time.Time
+	UsedAt    time.Time
+	CreatedAt time.Time
+}
+
+// CreateRunnerRegToken creates a short-lived single-use registration token.
+func (s *Store) CreateRunnerRegToken(ctx context.Context, scope string, ownerID, repoID int64, labels []string, protected bool, ttl time.Duration) (string, *RunnerRegToken, error) {
+	labels, err := CleanLabels(labels)
+	if err != nil {
+		return "", nil, err
+	}
+	if scope == "" {
+		scope = RunnerScopeInstance
+	}
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	var oid, rid any
+	if ownerID > 0 {
+		oid = ownerID
+	}
+	if repoID > 0 {
+		rid = repoID
+	}
+	t := now()
+	exp := t + int64(ttl/time.Second)
+	tok, hash := RandomToken("fgrreg_")
+	res, err := s.db.ExecContext(ctx, `INSERT INTO runner_reg_tokens(token_hash,scope,owner_id,repo_id,labels,protected,expires_at,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		hash, scope, oid, rid, strings.Join(labels, ","), b2i(protected), exp, t)
+	if err != nil {
+		return "", nil, err
+	}
+	id, _ := res.LastInsertId()
+	return tok, &RunnerRegToken{
+		ID: id, Scope: scope, OwnerID: ownerID, RepoID: repoID, Labels: labels, Protected: protected,
+		ExpiresAt: time.Unix(exp, 0), CreatedAt: time.Unix(t, 0),
+	}, nil
+}
+
+// ConsumeRunnerRegToken atomically redeems a valid, unexpired, unused
+// registration token and creates a new runner with a fresh fgr_ credential.
+func (s *Store) ConsumeRunnerRegToken(ctx context.Context, regToken, name string, extraLabels []string) (*Runner, string, error) {
+	if err := ValidName(name); err != nil {
+		return nil, "", err
+	}
+	extraLabels, err := CleanLabels(extraLabels)
+	if err != nil {
+		return nil, "", err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	defer tx.Rollback()
+
+	var rt RunnerRegToken
+	var lbls string
+	var exp, used int64
+	err = tx.QueryRowContext(ctx, `SELECT id, scope, COALESCE(owner_id,0), COALESCE(repo_id,0), labels, protected, expires_at, used_at
+		FROM runner_reg_tokens WHERE token_hash=?`, HashToken(regToken)).
+		Scan(&rt.ID, &rt.Scope, &rt.OwnerID, &rt.RepoID, &lbls, &rt.Protected, &exp, &used)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	t := now()
+	if used > 0 || exp <= t {
+		return nil, "", fmt.Errorf("registration token has expired or was already used")
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE runner_reg_tokens SET used_at=? WHERE id=? AND used_at=0`, t, rt.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, "", fmt.Errorf("registration token was already used")
+	}
+	mergedLabels := MergeLabels(splitList(lbls), extraLabels)
+	var oid, rid any
+	if rt.OwnerID > 0 {
+		oid = rt.OwnerID
+	}
+	if rt.RepoID > 0 {
+		rid = rt.RepoID
+	}
+	runnerTok, runnerHash := RandomToken("fgr_")
+	rres, err := tx.ExecContext(ctx, `INSERT INTO runners(name,token_hash,extra_labels,scope,owner_id,repo_id,protected,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+		name, runnerHash, strings.Join(mergedLabels, ","), rt.Scope, oid, rid, b2i(rt.Protected), t)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return nil, "", fmt.Errorf("runner %q already exists", name)
+		}
+		return nil, "", err
+	}
+	newID, _ := rres.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return nil, "", err
+	}
+	rn, err := s.RunnerByID(ctx, newID)
+	return rn, runnerTok, err
 }
 
 // SetRunnerLabels replaces the labels an admin gave a runner (Extra). The

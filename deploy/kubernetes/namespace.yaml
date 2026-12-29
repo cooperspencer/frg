@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: frg-ci
+  labels:
+    # Enforce baseline Pod Security Standards (switch to 'restricted' when all
+    # job images run as non-root with run_as_non_root: true).
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

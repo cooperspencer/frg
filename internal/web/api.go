@@ -495,7 +495,16 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	h("GET /api/v1/runners", "site-admin", s.listRunners)
 	h("POST /api/v1/runners", "site-admin", s.createRunner)
+	h("POST /api/v1/runners/registration-token", "site-admin", s.createInstanceRegToken)
 	h("PATCH /api/v1/runners/{name}", "site-admin", s.editRunner)
+	h("POST /api/v1/runners/{name}/drain", "", s.drainRunner)
+	h("POST /api/v1/runners/{name}/rotate", "", s.rotateRunnerToken)
+	h("GET /api/v1/orgs/{org}/runners", "admin", s.listOrgRunners)
+	h("POST /api/v1/orgs/{org}/runners", "admin", s.createOrgRunner)
+	h("POST /api/v1/orgs/{org}/runners/registration-token", "admin", s.createOrgRegToken)
+	h("GET "+R+"/runners", "admin", s.listRepoRunners)
+	h("POST "+R+"/runners", "admin", s.createRepoRunner)
+	h("POST "+R+"/runners/registration-token", "admin", s.createRepoRegToken)
 	h("GET /api/v1/notifications", "issues:read", s.listNotifications)
 }
 
@@ -2365,9 +2374,40 @@ func (s *Server) runnerJSON(rn *store.Runner) map[string]any {
 		}
 		return l
 	}
-	return map[string]any{"name": rn.Name, "labels": nz(rn.Labels), "reported_labels": nz(rn.Reported), "extra_labels": nz(rn.Extra),
-		"enabled": rn.Enabled, "online": rn.Online(), "version": rn.Version, "last_seen": optTime(rn.LastSeen),
-		"protected": rn.Protected, "repos": rn.Repos, "config_repos": s.F.Cfg.CI.RunnerRepos[rn.Name]}
+	scope := rn.Scope
+	if scope == "" {
+		scope = store.RunnerScopeInstance
+	}
+	out := map[string]any{
+		"name":            rn.Name,
+		"scope":           scope,
+		"labels":          nz(rn.Labels),
+		"reported_labels": nz(rn.Reported),
+		"extra_labels":    nz(rn.Extra),
+		"features":        nz(rn.Features),
+		"os":              rn.OS,
+		"arch":            rn.Arch,
+		"executor":        rn.Executor,
+		"concurrency":     rn.Concurrency,
+		"max_memory":      rn.MaxMemory,
+		"max_cpus":        rn.MaxCPUs,
+		"active_jobs":     rn.ActiveJobs,
+		"enabled":         rn.Enabled,
+		"draining":        rn.Draining,
+		"online":          rn.Online(),
+		"version":         rn.Version,
+		"last_seen":       optTime(rn.LastSeen),
+		"protected":       rn.Protected,
+		"repos":           rn.Repos,
+		"config_repos":    s.F.Cfg.CI.RunnerRepos[rn.Name],
+	}
+	if rn.OwnerName != "" {
+		out["owner"] = rn.OwnerName
+	}
+	if rn.RepoName != "" {
+		out["repo"] = rn.RepoName
+	}
+	return out
 }
 
 // editRunner changes the labels an admin gives a runner (extra_labels) and
@@ -2379,6 +2419,7 @@ func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.Use
 	var req struct {
 		Labels    *[]string `json:"labels"`
 		Enabled   *bool     `json:"enabled"`
+		Draining  *bool     `json:"draining"`
 		Repos     *[]string `json:"repos"` // empty: remove the list
 		Protected *bool     `json:"protected"`
 	}
@@ -2409,10 +2450,73 @@ func (s *Server) editRunner(w http.ResponseWriter, r *http.Request, u *store.Use
 			return err
 		}
 	}
+	if req.Draining != nil {
+		if err := s.F.SetRunnerDraining(r.Context(), u, rn.ID, *req.Draining); err != nil {
+			return err
+		}
+	}
 	if rn, err = s.F.Store.RunnerByName(r.Context(), rn.Name); err != nil {
 		return err
 	}
 	writeJSON(w, 200, s.runnerJSON(rn))
+	return nil
+}
+
+func (s *Server) checkRunnerManageScope(u *store.User, rn *store.Runner) error {
+	if u == nil {
+		return errUnauthorized
+	}
+	if rn.Scope == "" || rn.Scope == store.RunnerScopeInstance {
+		return u.Grant.Require("site-admin", store.AccessAdmin)
+	}
+	return u.Grant.Require("admin", store.AccessAdmin)
+}
+
+func (s *Server) drainRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rn, err := s.F.Store.RunnerByName(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	if err := s.checkRunnerManageScope(u, rn); err != nil {
+		return err
+	}
+	draining := true
+	if r.ContentLength != 0 {
+		var req struct {
+			Draining *bool `json:"draining"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if req.Draining != nil {
+			draining = *req.Draining
+		}
+	}
+	if err := s.F.SetRunnerDraining(r.Context(), u, rn.ID, draining); err != nil {
+		return err
+	}
+	rn, err = s.F.Store.RunnerByName(r.Context(), rn.Name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, s.runnerJSON(rn))
+	return nil
+}
+
+func (s *Server) rotateRunnerToken(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rn, err := s.F.Store.RunnerByName(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	if err := s.checkRunnerManageScope(u, rn); err != nil {
+		return err
+	}
+	tok, err := s.F.RotateRunnerToken(r.Context(), u, rn.ID)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 200, map[string]string{"name": rn.Name, "token": tok})
 	return nil
 }
 
@@ -2433,6 +2537,158 @@ func (s *Server) createRunner(w http.ResponseWriter, r *http.Request, u *store.U
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 201, map[string]string{"name": req.Name, "token": tok})
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]string{"name": req.Name, "scope": store.RunnerScopeInstance, "token": tok})
+	return nil
+}
+
+func parseRegTokenReq(r *http.Request) (labels []string, protected bool, ttl time.Duration, err error) {
+	if r.ContentLength == 0 {
+		return nil, false, time.Hour, nil
+	}
+	var req struct {
+		Labels    []string `json:"labels"`
+		Protected bool     `json:"protected"`
+		TTL       string   `json:"ttl"`
+	}
+	if err := decode(r, &req); err != nil {
+		return nil, false, 0, err
+	}
+	ttl = time.Hour
+	if strings.TrimSpace(req.TTL) != "" {
+		d, err := time.ParseDuration(req.TTL)
+		if err != nil || d <= 0 {
+			return nil, false, 0, fmt.Errorf("invalid ttl %q", req.TTL)
+		}
+		ttl = d
+	}
+	return req.Labels, req.Protected, ttl, nil
+}
+
+func (s *Server) createInstanceRegToken(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	labels, protected, ttl, err := parseRegTokenReq(r)
+	if err != nil {
+		return err
+	}
+	tok, rt, err := s.F.CreateRunnerRegToken(r.Context(), u, store.RunnerScopeInstance, nil, nil, labels, protected, ttl)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]any{"token": tok, "scope": rt.Scope, "expires_at": rt.ExpiresAt})
+	return nil
+}
+
+func (s *Server) listOrgRunners(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	org, err := s.F.Store.UserByName(r.Context(), r.PathValue("org"))
+	if err != nil {
+		return err
+	}
+	rs, err := s.F.OrgRunners(r.Context(), u, org)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(rs))
+	for _, rn := range rs {
+		out = append(out, s.runnerJSON(rn))
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) createOrgRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	org, err := s.F.Store.UserByName(r.Context(), r.PathValue("org"))
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Name      string   `json:"name"`
+		Labels    []string `json:"labels"`
+		Protected bool     `json:"protected"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	tok, err := s.F.CreateOrgRunner(r.Context(), u, org, req.Name, req.Labels, req.Protected)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]string{"name": req.Name, "scope": store.RunnerScopeOrg, "owner": org.Name, "token": tok})
+	return nil
+}
+
+func (s *Server) createOrgRegToken(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	org, err := s.F.Store.UserByName(r.Context(), r.PathValue("org"))
+	if err != nil {
+		return err
+	}
+	labels, protected, ttl, err := parseRegTokenReq(r)
+	if err != nil {
+		return err
+	}
+	tok, rt, err := s.F.CreateRunnerRegToken(r.Context(), u, store.RunnerScopeOrg, org, nil, labels, protected, ttl)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]any{"token": tok, "scope": rt.Scope, "owner": org.Name, "expires_at": rt.ExpiresAt})
+	return nil
+}
+
+func (s *Server) listRepoRunners(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	rs, err := s.F.RepoRunners(r.Context(), u, rp)
+	if err != nil {
+		return err
+	}
+	out := make([]map[string]any, 0, len(rs))
+	for _, rn := range rs {
+		out = append(out, s.runnerJSON(rn))
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) createRepoRunner(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Name      string   `json:"name"`
+		Labels    []string `json:"labels"`
+		Protected bool     `json:"protected"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	tok, err := s.F.CreateRepoRunner(r.Context(), u, rp, req.Name, req.Labels, req.Protected)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]string{"name": req.Name, "scope": store.RunnerScopeRepo, "repo": rp.FullName(), "token": tok})
+	return nil
+}
+
+func (s *Server) createRepoRegToken(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessAdmin)
+	if err != nil {
+		return err
+	}
+	labels, protected, ttl, err := parseRegTokenReq(r)
+	if err != nil {
+		return err
+	}
+	tok, rt, err := s.F.CreateRunnerRegToken(r.Context(), u, store.RunnerScopeRepo, nil, rp, labels, protected, ttl)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, 201, map[string]any{"token": tok, "scope": rt.Scope, "repo": rp.FullName(), "expires_at": rt.ExpiresAt})
 	return nil
 }

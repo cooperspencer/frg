@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/mail"
 	"strings"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/rs/zerolog"
@@ -120,8 +121,35 @@ func canAddKeys(actor, u *store.User) error {
 	return nil
 }
 
-// CreateRunner registers a runner and returns its token (site admins). The
-// runner can't connect before it has its access.
+// CanManageRunner reports whether actor may inspect, drain, rotate, or delete rn.
+func (f *Forge) CanManageRunner(ctx context.Context, actor *store.User, rn *store.Runner) bool {
+	if actor == nil {
+		return false
+	}
+	if actor.SiteAdmin() && (actor.Grant == nil || len(actor.Grant.Repos) == 0) {
+		return true
+	}
+	switch rn.Scope {
+	case store.RunnerScopeOrg:
+		if rn.OwnerID == 0 {
+			return false
+		}
+		role, err := f.Store.OrgRole(ctx, rn.OwnerID, actor.ID)
+		return err == nil && role == "owner"
+	case store.RunnerScopeRepo:
+		if rn.RepoID == 0 {
+			return false
+		}
+		r, err := f.Store.RepoByID(ctx, rn.RepoID)
+		if err != nil {
+			return false
+		}
+		return f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+	}
+	return false
+}
+
+// CreateRunner registers an instance-scoped runner and returns its token (site admins).
 func (f *Forge) CreateRunner(ctx context.Context, actor *store.User, name string, labels []string, access RunnerAccess) (string, error) {
 	if err := requireAdmin(actor); err != nil {
 		return "", err
@@ -145,18 +173,121 @@ func (f *Forge) CreateRunner(ctx context.Context, actor *store.User, name string
 		f.Store.DeleteRunner(ctx, r.ID)
 		return "", err
 	}
-	f.audit(actor).Str("runner", name).Strs("labels", labels).Strs("repos", access.Repos).Bool("protected", access.Protected).Msg("runner created")
+	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeInstance).Strs("labels", labels).Strs("repos", access.Repos).Bool("protected", access.Protected).Msg("runner created")
 	return tok, nil
+}
+
+// CreateOrgRunner registers an organization-scoped runner (org owners or site admins).
+func (f *Forge) CreateOrgRunner(ctx context.Context, actor, org *store.User, name string, labels []string, protected bool) (string, error) {
+	if org == nil || !org.IsOrg {
+		return "", ErrNotFound
+	}
+	if !f.CanManageOwnerSecrets(ctx, actor, org) {
+		return "", ErrForbidden
+	}
+	tok, err := f.Store.CreateScopedRunner(ctx, name, store.RunnerScopeOrg, org.ID, 0, labels)
+	if err != nil {
+		return "", err
+	}
+	rn, err := f.Store.RunnerByToken(ctx, tok)
+	if err != nil {
+		return "", err
+	}
+	if protected {
+		if err := f.Store.SetRunnerProtected(ctx, rn.ID, true); err != nil {
+			f.Store.DeleteRunner(ctx, rn.ID)
+			return "", err
+		}
+	}
+	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeOrg).Str("org", org.Name).Strs("labels", labels).Bool("protected", protected).Msg("org runner created")
+	return tok, nil
+}
+
+// CreateRepoRunner registers a project-scoped runner (repo admins or site admins).
+func (f *Forge) CreateRepoRunner(ctx context.Context, actor *store.User, repo *store.Repo, name string, labels []string, protected bool) (string, error) {
+	if f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+		return "", ErrForbidden
+	}
+	tok, err := f.Store.CreateScopedRunner(ctx, name, store.RunnerScopeRepo, 0, repo.ID, labels)
+	if err != nil {
+		return "", err
+	}
+	rn, err := f.Store.RunnerByToken(ctx, tok)
+	if err != nil {
+		return "", err
+	}
+	if protected {
+		if err := f.Store.SetRunnerProtected(ctx, rn.ID, true); err != nil {
+			f.Store.DeleteRunner(ctx, rn.ID)
+			return "", err
+		}
+	}
+	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeRepo).Str("repo", repo.FullName()).Strs("labels", labels).Bool("protected", protected).Msg("repo runner created")
+	return tok, nil
+}
+
+// CreateRunnerRegToken issues a short-lived single-use registration token
+// scoped to instance, org, or repo for `frg runner register`.
+func (f *Forge) CreateRunnerRegToken(ctx context.Context, actor *store.User, scope string, org *store.User, repo *store.Repo, labels []string, protected bool, ttl time.Duration) (string, *store.RunnerRegToken, error) {
+	var ownerID, repoID int64
+	switch scope {
+	case "", store.RunnerScopeInstance:
+		scope = store.RunnerScopeInstance
+		if err := requireAdmin(actor); err != nil {
+			return "", nil, err
+		}
+	case store.RunnerScopeOrg:
+		if org == nil || !org.IsOrg {
+			return "", nil, ErrNotFound
+		}
+		if !f.CanManageOwnerSecrets(ctx, actor, org) {
+			return "", nil, ErrForbidden
+		}
+		ownerID = org.ID
+	case store.RunnerScopeRepo:
+		if repo == nil {
+			return "", nil, ErrNotFound
+		}
+		if f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+			return "", nil, ErrForbidden
+		}
+		repoID = repo.ID
+	default:
+		return "", nil, fmt.Errorf("invalid runner scope %q", scope)
+	}
+	if ttl <= 0 {
+		ttl = time.Hour
+	}
+	if ttl > 24*time.Hour {
+		ttl = 24 * time.Hour
+	}
+	tok, rt, err := f.Store.CreateRunnerRegToken(ctx, scope, ownerID, repoID, labels, protected, ttl)
+	if err != nil {
+		return "", nil, err
+	}
+	f.audit(actor).Str("scope", scope).Int64("owner_id", ownerID).Int64("repo_id", repoID).Bool("protected", protected).Msg("runner registration token created")
+	return tok, rt, nil
+}
+
+// RegisterRunner exchanges a short-lived registration token for a dedicated
+// runner bearer credential.
+func (f *Forge) RegisterRunner(ctx context.Context, regToken, name string, labels []string) (*store.Runner, string, error) {
+	rn, tok, err := f.Store.ConsumeRunnerRegToken(ctx, regToken, name, labels)
+	if err != nil {
+		return nil, "", err
+	}
+	f.Log.Info().Str("runner", rn.Name).Str("scope", rn.Scope).Msg("runner registered via registration token")
+	return rn, tok, nil
 }
 
 // changeRunner is what the changes to an existing runner share.
 func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, change func(e *zerolog.Event) error) error {
-	if err := requireAdmin(actor); err != nil {
-		return err
-	}
 	r, err := f.Store.RunnerByID(ctx, id)
 	if err != nil {
 		return err
+	}
+	if !f.CanManageRunner(ctx, actor, r) {
+		return ErrForbidden
 	}
 	e := f.audit(actor).Str("runner", r.Name)
 	if err := change(e); err != nil {
@@ -184,10 +315,51 @@ func (f *Forge) SetRunnerEnabled(ctx context.Context, actor *store.User, id int6
 	})
 }
 
+// SetRunnerDraining puts a runner into or out of drain mode. A draining runner
+// stops claiming new jobs while letting currently running jobs finish.
+func (f *Forge) SetRunnerDraining(ctx context.Context, actor *store.User, id int64, draining bool) error {
+	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
+		e.Bool("draining", draining)
+		return f.Store.SetRunnerDraining(ctx, id, draining)
+	})
+}
+
+// RotateRunnerToken replaces a runner's authentication token and immediately
+// revokes the old credential.
+func (f *Forge) RotateRunnerToken(ctx context.Context, actor *store.User, id int64) (string, error) {
+	var tok string
+	err := f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
+		var rerr error
+		tok, rerr = f.Store.RotateRunnerToken(ctx, id)
+		e.Bool("token_rotated", true)
+		return rerr
+	})
+	return tok, err
+}
+
 // DeleteRunner removes a runner; its token stops working.
 func (f *Forge) DeleteRunner(ctx context.Context, actor *store.User, id int64) error {
 	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
 		e.Bool("deleted", true)
 		return f.Store.DeleteRunner(ctx, id)
 	})
+}
+
+// OrgRunners lists organization-scoped runners for org.
+func (f *Forge) OrgRunners(ctx context.Context, actor, org *store.User) ([]*store.Runner, error) {
+	if org == nil || !org.IsOrg {
+		return nil, ErrNotFound
+	}
+	if !f.CanViewOrg(ctx, actor, org) {
+		return nil, ErrForbidden
+	}
+	return f.Store.RunnersByOwner(ctx, org.ID)
+}
+
+// RepoRunners lists project-scoped runners for repo.
+func (f *Forge) RepoRunners(ctx context.Context, actor *store.User, repo *store.Repo) ([]*store.Runner, error) {
+	if f.AccessLevel(ctx, actor, repo) < store.AccessRead {
+		return nil, ErrForbidden
+	}
+	return f.Store.RunnersByRepo(ctx, repo.ID)
 }

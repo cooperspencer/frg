@@ -16,12 +16,30 @@ import (
 	"github.com/cooperspencer/frg/internal/ci"
 )
 
-// executor runs job steps in some environment.
+// ExecutorCapabilities describes an executor implementation's runtime
+// capabilities, decoupled from the scheduler.
+type ExecutorCapabilities struct {
+	Name             string
+	OS               string
+	Arch             string
+	Rootless         bool
+	SupportsServices bool
+	SupportsDebug    bool
+	Features         []string
+}
+
+// executor runs job steps in some environment (shell, docker, podman, or kubernetes).
 type executor interface {
 	Start(ctx context.Context, out io.Writer) error
 	Exec(ctx context.Context, script string, out io.Writer) (exitCode int, err error)
 	Fix(ctx context.Context) // normalise workspace ownership before reading artifacts
 	Stop()
+}
+
+// serviceLogCollector is optionally implemented by executors that run service
+// containers and can capture their logs on job completion or failure.
+type serviceLogCollector interface {
+	CollectServiceLogs(status string, out io.Writer)
 }
 
 func envList(env map[string]string, withValues bool) []string {
@@ -68,6 +86,8 @@ type dockerExecutor struct {
 	pidsLimit                     int      // --pids-limit (0 = defaultPidsLimit, <0 = disabled)
 	capDrop                       []string // --cap-drop capabilities, optional
 	capAdd                        []string // --cap-add capabilities, optional
+	rootless                      bool     // rootless Podman: use --userns=keep-id and skip host chown
+	selinuxRelabel                bool     // append :Z to workspace bind mount (SELinux hosts)
 	env                           map[string]string
 	multi                         map[string]string // env vars containing CR/LF, passed via exec stdin
 	mu                            sync.Mutex        // guards started/stopped against concurrent DebugExec
@@ -249,8 +269,15 @@ func (d *dockerExecutor) Start(ctx context.Context, out io.Writer) error {
 	if err := d.startServices(ctx, out, limits); err != nil {
 		return err
 	}
+	wsMount := d.ws + ":/workspace"
+	if d.selinuxRelabel {
+		wsMount += ":Z"
+	}
 	args := append([]string{"run", "-d", "--name", d.name,
-		"-v", d.ws + ":/workspace", "-w", "/workspace", "--entrypoint", "sh"}, limits...)
+		"-v", wsMount, "-w", "/workspace", "--entrypoint", "sh"}, limits...)
+	if d.rootless {
+		args = append(args, "--userns=keep-id")
+	}
 	if d.jobNet != "" {
 		args = append(args, "--network", d.jobNet)
 	} else if d.network != "" {
@@ -340,7 +367,7 @@ func (d *dockerExecutor) Exec(ctx context.Context, script string, out io.Writer)
 }
 
 func (d *dockerExecutor) Fix(ctx context.Context) {
-	if d.started {
+	if d.started && !d.rootless {
 		uid, gid := os.Getuid(), os.Getgid()
 		d.cmd(ctx, "exec", d.name, "chown", "-R", fmt.Sprintf("%d:%d", uid, gid), "/workspace").Run()
 	}
@@ -412,8 +439,16 @@ func (d *dockerExecutor) removeFiles() {
 		return
 	}
 	limits, _ := d.limits() // New checked them
-	args := append([]string{"run", "--rm", "--name", d.name + "-cleanup", "--network", "none", "--user", "0",
-		"-v", d.ws + ":/workspace", "--entrypoint", "sh"}, limits...)
+	wsMount := d.ws + ":/workspace"
+	if d.selinuxRelabel {
+		wsMount += ":Z"
+	}
+	args := []string{"run", "--rm", "--name", d.name + "-cleanup", "--network", "none"}
+	if !d.rootless {
+		args = append(args, "--user", "0")
+	}
+	args = append(args, "-v", wsMount, "--entrypoint", "sh")
+	args = append(args, limits...)
 	d.quietly(append(args, d.image, "-c", emptyWorkspace)...)
 	d.quietly("rm", "-f", d.name+"-cleanup") // if that took too long
 }

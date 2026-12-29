@@ -35,6 +35,9 @@ type Server struct {
 	ui  *webui.UI // nil unless web.enabled
 	// metrics counts requests and connections; nil unless metrics.enabled
 	metrics *metrics
+	// runnerState holds bounded in-memory log sequence deduplication and
+	// server-side secret redaction masks for active job attempts.
+	runnerState runnerProtocolState
 }
 
 // idleTimeout is how long a kept-alive HTTP connection may wait for its next

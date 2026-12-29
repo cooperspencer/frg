@@ -22,9 +22,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/ci"
@@ -34,6 +34,7 @@ import (
 type Config struct {
 	Server      string
 	Token       string
+	TokenFile   string // optional file holding runner token (avoids exposing token in argv)
 	Labels      []string
 	Concurrency int
 	WorkDir     string
@@ -43,8 +44,10 @@ type Config struct {
 	CacheMaxBytes int64
 	// CacheMaxCount caps the number of cached archives in CacheDir (0 = default 256).
 	CacheMaxCount int
-	Executor      string // docker | shell
-	Docker        string // docker binary (docker or podman)
+	Executor      string // docker | podman | shell | kubernetes
+	Docker        string // container CLI binary (docker or podman)
+	// SELinuxRelabel appends :Z to container workspace bind mounts (Podman/SELinux hosts).
+	SELinuxRelabel bool
 	// Registry overrides FRG_REGISTRY for jobs (host[:port]) when the
 	// --server address is not how job containers' Docker daemon reaches the
 	// registry, e.g. a compose service name.
@@ -54,16 +57,24 @@ type Config struct {
 	// Jobs then control the host's Docker daemon (effectively root on this
 	// machine); never mounted for pull requests from forks.
 	DockerSocket string
-	// Network is the Docker network job containers join (docker executor),
+	// Network is the Docker/Podman network job containers join,
 	// e.g. the compose network so jobs reach the server by service name.
 	Network string
-	// Container resource limits and Linux capabilities for the docker executor.
-	Memory    string   // e.g. "2g", "512m" (--memory)
-	CPUs      string   // e.g. "2", "1.5" (--cpus)
-	PidsLimit int      // --pids-limit (0 = default 512, <0 = unlimited)
-	CapDrop   []string // --cap-drop (e.g. "ALL" to lock down job containers)
-	CapAdd    []string // --cap-add (e.g. "CHOWN", "SETUID", "SETGID")
-	Pull      string   // when to ask the registry for an image: "always" (default) or "missing"
+	// Container resource limits and Linux capabilities for docker/podman executors.
+	Memory         string   // e.g. "2g", "512m" (--memory)
+	CPUs           string   // e.g. "2", "1.5" (--cpus)
+	PidsLimit      int      // --pids-limit (0 = default 512, <0 = unlimited)
+	StorageLimitMB int      // optional workspace storage cap in MiB (0 = unlimited)
+	CapDrop        []string // --cap-drop (e.g. "ALL" to lock down job containers)
+	CapAdd         []string // --cap-add (e.g. "CHOWN", "SETUID", "SETGID")
+	Pull           string   // when to ask the registry for an image: "always" (default) or "missing"
+	// Kubernetes executor settings (used when Executor == "kubernetes").
+	Kubernetes K8sConfig
+	// WorkspaceCleanup controls job workspace removal: "always" (default), "on_success", or "never".
+	WorkspaceCleanup string
+	// DrainTimeout, when > 0, allows in-flight jobs to finish cleanly on shutdown
+	// before cancelling them.
+	DrainTimeout time.Duration
 	// What the artifacts one job downloads may unpack to (0 = default).
 	MaxDownloadMB    int
 	MaxDownloadFiles int
@@ -73,15 +84,26 @@ type Config struct {
 }
 
 type Runner struct {
-	cfg  Config
-	area *workArea // while Run runs
-	http *http.Client
-	log  zerolog.Logger
+	cfg         Config
+	area        *workArea // while Run runs
+	http        *http.Client
+	log         zerolog.Logger
+	rootless    bool // detected rootless Podman daemon
+	draining    atomic.Bool
+	claimMu     sync.Mutex
+	claimCancel context.CancelFunc
 }
 
 func New(cfg Config, log zerolog.Logger) (*Runner, error) {
+	if cfg.Token == "" && cfg.TokenFile != "" {
+		tok, err := LoadTokenFile(cfg.TokenFile)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Token = tok
+	}
 	if cfg.Server == "" || cfg.Token == "" {
-		return nil, errors.New("--server and --token are required")
+		return nil, errors.New("--server and --token (or --token-file) are required")
 	}
 	cfg.Server = strings.TrimRight(cfg.Server, "/")
 	if cfg.Concurrency < 1 {
@@ -89,6 +111,22 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	}
 	if cfg.Executor == "" {
 		cfg.Executor = "docker"
+	}
+	switch cfg.Executor {
+	case "docker", "podman", "shell", "kubernetes":
+	default:
+		return nil, fmt.Errorf("--executor must be docker, podman, shell, or kubernetes, not %q", cfg.Executor)
+	}
+	if cfg.WorkspaceCleanup == "" {
+		cfg.WorkspaceCleanup = CleanupAlways
+	}
+	switch cfg.WorkspaceCleanup {
+	case CleanupAlways, CleanupOnSuccess, CleanupNever:
+	default:
+		return nil, fmt.Errorf("--workspace-cleanup must be always, on_success, or never, not %q", cfg.WorkspaceCleanup)
+	}
+	if cfg.Executor == "podman" && cfg.Docker == "" {
+		cfg.Docker = "podman"
 	}
 	if cfg.Docker == "" {
 		cfg.Docker = "docker"
@@ -131,8 +169,8 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	var labels []string
 	base := []string{cfg.Executor, runtime.GOOS, runtime.GOARCH}
 	if cfg.DockerSocket != "" {
-		if cfg.Executor != "docker" {
-			return nil, fmt.Errorf("--docker-socket needs the docker executor")
+		if cfg.Executor != "docker" && cfg.Executor != "podman" {
+			return nil, fmt.Errorf("--docker-socket needs the docker or podman executor")
 		}
 		if _, err := os.Stat(cfg.DockerSocket); err != nil {
 			return nil, fmt.Errorf("docker socket: %w", err)
@@ -156,12 +194,24 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		return nil, err
 	}
-	if cfg.Executor == "docker" {
+	var rootless bool
+	if cfg.Executor == "docker" || cfg.Executor == "podman" {
 		if out, err := exec.Command(cfg.Docker, "version", "--format", "{{.Server.Version}}").CombinedOutput(); err != nil {
-			return nil, fmt.Errorf("%s is not usable: %v: %s", cfg.Docker, err, strings.TrimSpace(string(out)))
+			if cfg.Executor == "podman" {
+				if out2, err2 := exec.Command(cfg.Docker, "version", "--format", "{{.Client.Version}}").CombinedOutput(); err2 != nil {
+					return nil, fmt.Errorf("%s is not usable: %v: %s", cfg.Docker, err2, strings.TrimSpace(string(out2)))
+				}
+			} else {
+				return nil, fmt.Errorf("%s is not usable: %v: %s", cfg.Docker, err, strings.TrimSpace(string(out)))
+			}
+		}
+		if cfg.Executor == "podman" || strings.Contains(strings.ToLower(filepath.Base(cfg.Docker)), "podman") {
+			if out, err := exec.Command(cfg.Docker, "info", "--format", "{{.Host.Security.Rootless}}").Output(); err == nil {
+				rootless = strings.TrimSpace(string(out)) == "true"
+			}
 		}
 	}
-	return &Runner{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}, log: log}, nil
+	return &Runner{cfg: cfg, http: &http.Client{Timeout: 60 * time.Second}, log: log, rootless: rootless}, nil
 }
 
 // A claim waits about 25 seconds for work. A server that answers "no work"
@@ -172,32 +222,83 @@ const (
 	claimPause = 15 * time.Second
 )
 
-// Run claims and executes jobs until ctx is cancelled.
+// Drain stops the runner from claiming any new jobs while allowing currently
+// executing jobs to finish normally.
+func (r *Runner) Drain() {
+	r.draining.Store(true)
+	r.claimMu.Lock()
+	if r.claimCancel != nil {
+		r.claimCancel()
+	}
+	r.claimMu.Unlock()
+}
+
+// Draining reports whether Drain has been initiated on this runner.
+func (r *Runner) Draining() bool { return r.draining.Load() }
+
+// Run claims and executes jobs until ctx is cancelled or Drain is called.
+// When Drain is called (or cfg.DrainTimeout > 0 on ctx cancellation), the runner
+// stops claiming new work and lets in-flight jobs complete gracefully.
 func (r *Runner) Run(ctx context.Context) error {
-	r.log.Info().Str("server", r.cfg.Server).Str("labels", strings.Join(r.cfg.Labels, ",")).Str("executor", r.cfg.Executor).Int("concurrency", r.cfg.Concurrency).Msg("runner started")
+	r.log.Info().Str("server", r.cfg.Server).Str("labels", strings.Join(r.cfg.Labels, ",")).Str("executor", r.cfg.Executor).Int("concurrency", r.cfg.Concurrency).Bool("rootless", r.rootless).Msg("runner started")
 	area, err := r.newWorkArea()
 	if err != nil {
 		return fmt.Errorf("work directory %s: %w", r.cfg.WorkDir, err)
 	}
 	r.area = area
 	defer area.remove()
+
+	claimCtx, claimCancel := context.WithCancel(ctx)
+	r.claimMu.Lock()
+	r.claimCancel = claimCancel
+	if r.draining.Load() {
+		claimCancel()
+	}
+	r.claimMu.Unlock()
+	defer claimCancel()
+
+	// jobCtx controls in-flight jobs. When DrainTimeout > 0, cancelling ctx
+	// enters drain mode for up to DrainTimeout before cancelling jobCtx.
+	jobCtx, jobCancel := context.WithCancel(context.Background())
+	defer jobCancel()
+	stopWatch := context.AfterFunc(ctx, func() {
+		claimCancel()
+		if r.cfg.DrainTimeout > 0 {
+			r.draining.Store(true)
+			r.log.Info().Dur("drain_timeout", r.cfg.DrainTimeout).Msg("draining; waiting for running jobs to complete")
+			time.AfterFunc(r.cfg.DrainTimeout, jobCancel)
+			return
+		}
+		jobCancel()
+	})
+	defer stopWatch()
+
 	sem := make(chan struct{}, r.cfg.Concurrency)
 	var wg sync.WaitGroup
-	wg.Go(func() { r.removeLeftovers(ctx) }) // jobs needn't wait for it
+	wg.Go(func() { r.removeLeftovers(jobCtx) }) // jobs needn't wait for it
 	backoff := time.Second
-	for ctx.Err() == nil {
-		sem <- struct{}{}
+claimLoop:
+	for claimCtx.Err() == nil && !r.draining.Load() {
+		select {
+		case sem <- struct{}{}:
+		case <-claimCtx.Done():
+			break claimLoop
+		}
+		if claimCtx.Err() != nil || r.draining.Load() {
+			<-sem
+			break
+		}
 		asked := time.Now()
-		job, err := r.claim(ctx)
+		job, err := r.claim(claimCtx)
 		if err != nil {
 			<-sem
-			if ctx.Err() != nil {
+			if claimCtx.Err() != nil || r.draining.Load() {
 				break
 			}
 			r.log.Warn().Err(err).Dur("retry_in_ms", backoff).Msg("claim failed")
 			select {
 			case <-time.After(backoff):
-			case <-ctx.Done():
+			case <-claimCtx.Done():
 			}
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -210,7 +311,7 @@ func (r *Runner) Run(ctx context.Context) error {
 			if time.Since(asked) < quickClaim {
 				select {
 				case <-time.After(claimPause):
-				case <-ctx.Done():
+				case <-claimCtx.Done():
 				}
 			}
 			continue
@@ -219,7 +320,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r.execute(ctx, job)
+			r.execute(jobCtx, job)
 		}()
 	}
 	r.log.Info().Msg("shutting down; waiting for running jobs")
@@ -313,7 +414,19 @@ func (r *Runner) advertisedFeatures() []string {
 
 func (r *Runner) claim(ctx context.Context) (*ci.JobPayload, error) {
 	var p ci.JobPayload
-	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{"protocol": ci.RunnerProtocol, "labels": r.cfg.Labels, "version": r.cfg.Version, "wait": true, "features": r.advertisedFeatures()}, &p)
+	code, err := r.postJSON(ctx, "/api/v1/runner/claim", map[string]any{
+		"protocol":    ci.RunnerProtocol,
+		"labels":      r.cfg.Labels,
+		"version":     r.cfg.Version,
+		"wait":        true,
+		"features":    r.advertisedFeatures(),
+		"os":          runtime.GOOS,
+		"arch":        runtime.GOARCH,
+		"executor":    r.cfg.Executor,
+		"concurrency": r.cfg.Concurrency,
+		"max_memory":  r.cfg.Memory,
+		"max_cpus":    r.cfg.CPUs,
+	}, &p)
 	if err != nil {
 		return nil, err
 	}
@@ -344,8 +457,9 @@ type logShipper struct {
 
 	// masked output the server hasn't accepted yet (guarded by flushMu)
 	unsent  string
-	lost    bool          // unsent was cut to maxUnsent
-	wait    time.Duration // before the next attempt
+	seq     int64 // monotonically increasing idempotency sequence for unsent chunk
+	lost    bool  // unsent was cut to maxUnsent
+	wait    time.Duration
 	retryAt time.Time
 	last    context.Context // limits the final attempts; set by Close
 }
@@ -355,30 +469,7 @@ type logShipper struct {
 const maxUnsent = 2 << 20
 
 func buildMaskPatterns(secrets map[string]string) []string {
-	seen := map[string]bool{}
-	var masks []string
-	add := func(s string) {
-		if len(s) >= 3 && !seen[s] {
-			seen[s] = true
-			masks = append(masks, s)
-		}
-	}
-	for _, v := range secrets {
-		add(v)
-		if strings.ContainsAny(v, "\r\n") {
-			norm := strings.ReplaceAll(v, "\r\n", "\n")
-			add(norm)
-			for _, line := range strings.Split(norm, "\n") {
-				line = strings.TrimRight(line, "\r")
-				if len(strings.TrimSpace(line)) >= 3 {
-					add(line)
-				}
-			}
-		}
-	}
-	// longest first so overlapping and multi-line secrets are fully masked
-	sort.Slice(masks, func(i, j int) bool { return len(masks[i]) > len(masks[j]) })
-	return masks
+	return ci.BuildSecretMasks(secrets)
 }
 
 // maskStreaming masks complete secret occurrences in data and, unless final is
@@ -473,17 +564,22 @@ func (l *logShipper) flush(final bool) {
 	l.retryAt = time.Now().Add(l.wait)
 }
 
-// send uploads the pending output.
+// send uploads the pending output with an idempotent sequence number so
+// retries after a lost HTTP response never duplicate lines on the server.
 func (l *logShipper) send() (int, error) {
+	if l.seq == 0 {
+		l.seq = 1
+	}
 	body := l.unsent
 	if l.lost {
 		body = cYellow + "[frg] some output was lost while the server was unreachable" + cReset + "\n" + body
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log?attempt=%d", l.jobID, l.attempt), strings.NewReader(body), "text/plain", nil)
+	code, err := l.r.do(ctx, "POST", fmt.Sprintf("/api/v1/runner/jobs/%d/log?attempt=%d&seq=%d", l.jobID, l.attempt, l.seq), strings.NewReader(body), "text/plain", nil)
 	if err == nil {
 		l.unsent, l.lost = "", false
+		l.seq++
 	}
 	return code, err
 }
@@ -642,18 +738,20 @@ func (r *Runner) socketForJob(spec ci.JobSpec) string {
 // dockerExecutor is for a job whose workspace ws is in area w.
 func (r *Runner) dockerExecutor(w *workArea, ws, image string) *dockerExecutor {
 	return &dockerExecutor{
-		bin:       r.cfg.Docker,
-		name:      "frg-" + filepath.Base(ws),
-		owner:     w.id(),
-		image:     image,
-		ws:        ws,
-		pull:      r.cfg.Pull,
-		network:   r.cfg.Network,
-		memory:    r.cfg.Memory,
-		cpus:      r.cfg.CPUs,
-		pidsLimit: r.cfg.PidsLimit,
-		capDrop:   r.cfg.CapDrop,
-		capAdd:    r.cfg.CapAdd,
+		bin:            r.cfg.Docker,
+		name:           "frg-" + filepath.Base(ws),
+		owner:          w.id(),
+		image:          image,
+		ws:             ws,
+		pull:           r.cfg.Pull,
+		network:        r.cfg.Network,
+		memory:         r.cfg.Memory,
+		cpus:           r.cfg.CPUs,
+		pidsLimit:      r.cfg.PidsLimit,
+		capDrop:        r.cfg.CapDrop,
+		capAdd:         r.cfg.CapAdd,
+		rootless:       r.rootless,
+		selinuxRelabel: r.cfg.SELinuxRelabel,
 	}
 }
 
@@ -752,6 +850,11 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		_ = os.Chmod(ws, 0o755)
 	}
 	defer func() {
+		keep := r.cfg.WorkspaceCleanup == CleanupNever || (r.cfg.WorkspaceCleanup == CleanupOnSuccess && status != "success")
+		if keep {
+			r.log.Info().Int64("job", p.JobID).Str("path", ws).Str("policy", r.cfg.WorkspaceCleanup).Msg("preserving job workspace per workspace_cleanup policy")
+			return
+		}
 		if err := removeWorkspace(ws); err != nil {
 			r.log.Error().Err(err).Int64("job", p.JobID).Str("path", ws).Msg("a job's workspace couldn't be removed; the next runner to start tries again")
 		}
@@ -819,6 +922,13 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 			return "error", -1, "unsupported_executor"
 		}
 		ex = &shellExecutor{dir: ws, env: env}
+	case "kubernetes":
+		kx, err := r.kubernetesExecutor(p, ws, env)
+		if err != nil {
+			out.Printf("%s[frg] could not configure kubernetes executor: %v%s\n", cRed, err, cReset)
+			return "error", -1, "environment_start_failed"
+		}
+		ex = kx
 	default:
 		d := r.dockerExecutor(r.area, ws, p.Spec.Image)
 		d.env = env
@@ -857,6 +967,17 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	}
 
 	status, exit, failureReason = runSteps(ctx, ex, p.Spec.Steps, out)
+
+	if slc, ok := ex.(serviceLogCollector); ok {
+		slc.CollectServiceLogs(status, out)
+	}
+	if r.cfg.StorageLimitMB > 0 && status == "success" {
+		limit := int64(r.cfg.StorageLimitMB) * 1024 * 1024
+		if used := dirSizeBytes(ws); used > limit {
+			out.Printf("%s[frg] workspace size (%d MiB) exceeded runner storage limit (%d MiB)%s\n", cRed, used/(1024*1024), r.cfg.StorageLimitMB, cReset)
+			status, exit, failureReason = "failure", 1, "storage_limit_exceeded"
+		}
+	}
 
 	pubEnv := map[string]string{}
 	for k, v := range p.Env {

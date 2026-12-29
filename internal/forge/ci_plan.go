@@ -104,7 +104,7 @@ func (f *Forge) eligibleRunnersForPlan(r *store.Repo, runners []*store.Runner, j
 		if !hasLabels(rn, job.Labels) {
 			continue
 		}
-		if needServices && slices.Contains(rn.Labels, "shell") && !slices.Contains(rn.Labels, "docker") {
+		if needServices && !rn.SupportsServices() {
 			wrongExec++
 			continue
 		}
@@ -112,7 +112,7 @@ func (f *Forge) eligibleRunnersForPlan(r *store.Repo, runners []*store.Runner, j
 			wrongRepo++
 			continue
 		}
-		if !rn.Enabled {
+		if !rn.Enabled || rn.Draining {
 			disabled++
 			continue
 		}

@@ -11,16 +11,20 @@ import (
 )
 
 type runnerCmds struct {
-	List    runnerListCmd   `cmd:"" help:"List runners (admin)."`
-	Create  runnerCreateCmd `cmd:"" help:"Register a runner and print its token (admin)."`
-	Rm      runnerNameCmd   `cmd:"" help:"Delete a runner (admin)."`
-	Disable runnerToggleCmd `cmd:"" help:"Stop assigning jobs to a runner (admin)."`
-	Enable  runnerToggleCmd `cmd:"" help:"Resume assigning jobs to a runner (admin)."`
-	Labels  runnerLabelsCmd `cmd:"" help:"Show or change the labels an admin gives a runner (admin)."`
-	Repos   runnerReposCmd  `cmd:"" help:"Show or change which repositories a runner serves (admin)."`
+	List     runnerListCmd     `cmd:"" help:"List runners (admin)."`
+	Create   runnerCreateCmd   `cmd:"" help:"Register a runner and print its token."`
+	RegToken runnerRegTokenCmd `cmd:"" name:"reg-token" help:"Create a single-use runner registration token."`
+	Rm       runnerNameCmd     `cmd:"" help:"Delete a runner."`
+	Disable  runnerToggleCmd   `cmd:"" help:"Stop assigning jobs to a runner."`
+	Enable   runnerToggleCmd   `cmd:"" help:"Resume assigning jobs to a runner."`
+	Drain    runnerDrainCmd    `cmd:"" help:"Drain a runner (let running jobs finish without claiming new ones)."`
+	Undrain  runnerUndrainCmd  `cmd:"" help:"Take a runner out of drain mode."`
+	Rotate   runnerRotateCmd   `cmd:"" help:"Rotate a runner's authentication token (revokes old token immediately)."`
+	Labels   runnerLabelsCmd   `cmd:"" help:"Show or change the labels an admin gives a runner."`
+	Repos    runnerReposCmd    `cmd:"" help:"Show or change which repositories a runner serves."`
 
-	Protect   runnerProtectCmd   `cmd:"" help:"Give a runner only jobs on protected branches and tags (admin)."`
-	Unprotect runnerUnprotectCmd `cmd:"" help:"Give a runner jobs on every branch and tag again (admin)."`
+	Protect   runnerProtectCmd   `cmd:"" help:"Give a runner only jobs on protected branches and tags."`
+	Unprotect runnerUnprotectCmd `cmd:"" help:"Give a runner jobs on every branch and tag again."`
 }
 
 type userCmds struct {
@@ -62,22 +66,47 @@ type notifCmds struct {
 
 // ---------------------------------------------------------------- runners
 
-type runnerListCmd struct{}
+type runnerListCmd struct {
+	Org  string `help:"List runners scoped to an organization."`
+	Repo string `help:"List runners scoped to a repository (owner/name)."`
+}
 
-func (runnerListCmd) Run(c *CLI) error {
-	if err := c.admin(); err != nil {
-		return err
+func (x *runnerListCmd) Run(c *CLI) error {
+	var (
+		rs  []*store.Runner
+		err error
+	)
+	switch {
+	case x.Org != "":
+		org, oerr := c.F.Store.UserByName(c.Ctx, x.Org)
+		if oerr != nil {
+			return oerr
+		}
+		rs, err = c.F.OrgRunners(c.Ctx, c.User, org)
+	case x.Repo != "":
+		rp, _, rerr := c.F.ResolveRepo(c.Ctx, c.User, x.Repo, store.AccessAdmin)
+		if rerr != nil {
+			return rerr
+		}
+		rs, err = c.F.RepoRunners(c.Ctx, c.User, rp)
+	default:
+		if err := c.admin(); err != nil {
+			return err
+		}
+		rs, err = c.F.Store.Runners(c.Ctx)
 	}
-	rs, err := c.F.Store.Runners(c.Ctx)
 	if err != nil {
 		return err
 	}
 	w := c.table()
-	fmt.Fprintln(w, "NAME\tSTATE\tLABELS\tREPOSITORIES\tVERSION\tLAST SEEN")
+	fmt.Fprintln(w, "NAME\tSCOPE\tPLATFORM\tSTATE\tACTIVE\tLABELS\tREPOSITORIES\tVERSION\tLAST SEEN")
 	for _, r := range rs {
 		state := "offline"
 		if r.Online() {
 			state = "online"
+		}
+		if r.Draining {
+			state += " (draining)"
 		}
 		if !r.Enabled {
 			state += " (disabled)"
@@ -85,7 +114,27 @@ func (runnerListCmd) Run(c *CLI) error {
 		if r.Protected {
 			state += " (protected)"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, state, strings.Join(r.Labels, ","), c.F.RunnerRepos(r), r.Version, ts(r.LastSeen))
+		scope := r.Scope
+		if scope == "" {
+			scope = store.RunnerScopeInstance
+		}
+		plat := r.Executor
+		if r.OS != "" || r.Arch != "" {
+			oa := strings.Trim(r.OS+"/"+r.Arch, "/")
+			if plat != "" {
+				plat += "/" + oa
+			} else {
+				plat = oa
+			}
+		}
+		if plat == "" {
+			plat = "-"
+		}
+		active := fmt.Sprintf("%d", r.ActiveJobs)
+		if r.Concurrency > 0 {
+			active = fmt.Sprintf("%d/%d", r.ActiveJobs, r.Concurrency)
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, scope, plat, state, active, strings.Join(r.Labels, ","), c.F.RunnerRepos(r), r.Version, ts(r.LastSeen))
 	}
 	return w.Flush()
 }
@@ -94,23 +143,134 @@ type runnerCreateCmd struct {
 	Name   string `arg:""`
 	Labels string `arg:"" optional:"" help:"Comma-separated extra labels."`
 
-	Repos     string `help:"Comma-separated repositories it serves (owner/name), or * for all."`
+	Org       string `help:"Scope runner to an organization."`
+	Repo      string `help:"Scope runner to a repository (owner/name)."`
+	Repos     string `help:"Comma-separated repositories it serves (owner/name), or * for all (instance runners)."`
 	Protected bool   `help:"Only for jobs on protected branches and tags."`
 }
 
 func (x *runnerCreateCmd) Run(c *CLI) error {
-	if err := c.admin(); err != nil {
-		return err
+	if x.Org != "" && x.Repo != "" {
+		return fmt.Errorf("choose either --org or --repo, not both")
 	}
 	var labels []string
 	if x.Labels != "" {
 		labels = strings.Split(x.Labels, ",")
 	}
-	tok, err := c.F.CreateRunner(c.Ctx, c.User, x.Name, labels, forge.RunnerAccess{Repos: forge.SplitRepos(x.Repos), Protected: x.Protected})
+	var (
+		tok string
+		err error
+	)
+	switch {
+	case x.Org != "":
+		org, oerr := c.F.Store.UserByName(c.Ctx, x.Org)
+		if oerr != nil {
+			return oerr
+		}
+		tok, err = c.F.CreateOrgRunner(c.Ctx, c.User, org, x.Name, labels, x.Protected)
+	case x.Repo != "":
+		rp, _, rerr := c.F.ResolveRepo(c.Ctx, c.User, x.Repo, store.AccessAdmin)
+		if rerr != nil {
+			return rerr
+		}
+		tok, err = c.F.CreateRepoRunner(c.Ctx, c.User, rp, x.Name, labels, x.Protected)
+	default:
+		if err := c.admin(); err != nil {
+			return err
+		}
+		tok, err = c.F.CreateRunner(c.Ctx, c.User, x.Name, labels, forge.RunnerAccess{Repos: forge.SplitRepos(x.Repos), Protected: x.Protected})
+	}
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "runner %s registered. Start it with:\n\n  frg runner --server %s --token %s\n", x.Name, c.F.Cfg.HTTP.PublicURL, tok)
+	return nil
+}
+
+type runnerRegTokenCmd struct {
+	Org       string `help:"Scope registration token to an organization."`
+	Repo      string `help:"Scope registration token to a repository (owner/name)."`
+	Labels    string `help:"Comma-separated extra labels."`
+	Protected bool   `help:"Only for jobs on protected branches and tags."`
+	TTL       string `default:"1h" help:"Token validity duration (up to 24h)."`
+}
+
+func (x *runnerRegTokenCmd) Run(c *CLI) error {
+	if x.Org != "" && x.Repo != "" {
+		return fmt.Errorf("choose either --org or --repo, not both")
+	}
+	ttl, err := time.ParseDuration(x.TTL)
+	if err != nil || ttl <= 0 {
+		return fmt.Errorf("invalid --ttl %q", x.TTL)
+	}
+	labels, err := store.ParseLabels(x.Labels)
+	if err != nil {
+		return err
+	}
+	var (
+		scope = store.RunnerScopeInstance
+		org   *store.User
+		rp    *store.Repo
+	)
+	switch {
+	case x.Org != "":
+		scope = store.RunnerScopeOrg
+		if org, err = c.F.Store.UserByName(c.Ctx, x.Org); err != nil {
+			return err
+		}
+	case x.Repo != "":
+		scope = store.RunnerScopeRepo
+		if rp, _, err = c.F.ResolveRepo(c.Ctx, c.User, x.Repo, store.AccessAdmin); err != nil {
+			return err
+		}
+	}
+	tok, rt, err := c.F.CreateRunnerRegToken(c.Ctx, c.User, scope, org, rp, labels, x.Protected, ttl)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "registration token (%s, expires %s):\n\n  frg register-runner --server %s --registration-token %s --name runner-1 --token-file /etc/frg/runner.token\n",
+		rt.Scope, rt.ExpiresAt.UTC().Format(time.RFC3339), c.F.Cfg.HTTP.PublicURL, tok)
+	return nil
+}
+
+type runnerDrainCmd struct {
+	Name string `arg:""`
+}
+
+func (x *runnerDrainCmd) Run(c *CLI) error {
+	r, err := c.runnerByName(x.Name)
+	if err != nil {
+		return err
+	}
+	return c.F.SetRunnerDraining(c.Ctx, c.User, r.ID, true)
+}
+
+type runnerUndrainCmd struct {
+	Name string `arg:""`
+}
+
+func (x *runnerUndrainCmd) Run(c *CLI) error {
+	r, err := c.runnerByName(x.Name)
+	if err != nil {
+		return err
+	}
+	return c.F.SetRunnerDraining(c.Ctx, c.User, r.ID, false)
+}
+
+type runnerRotateCmd struct {
+	Name string `arg:""`
+}
+
+func (x *runnerRotateCmd) Run(c *CLI) error {
+	r, err := c.runnerByName(x.Name)
+	if err != nil {
+		return err
+	}
+	tok, err := c.F.RotateRunnerToken(c.Ctx, c.User, r.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "runner %s token rotated (old token revoked). Restart with:\n\n  frg runner --server %s --token %s\n", r.Name, c.F.Cfg.HTTP.PublicURL, tok)
 	return nil
 }
 

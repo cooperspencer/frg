@@ -43,7 +43,7 @@ jobs:
 		t.Errorf("missing %v", m)
 	}
 
-	if _, err := Parse([]byte("jobs:\n  t:\n    image: a\n    services: {db: {image: b, command: x}}\n    steps: ['true']\n")); err == nil || !strings.Contains(err.Error(), `line 4: unknown key "command" in jobs.t.services.db`) {
+	if _, err := Parse([]byte("jobs:\n  t:\n    image: a\n    services: {db: {image: b, bogus: x}}\n    steps: ['true']\n")); err == nil || !strings.Contains(err.Error(), `line 4: unknown key "bogus" in jobs.t.services.db`) {
 		t.Errorf("expected unknown key error, got %v", err)
 	}
 

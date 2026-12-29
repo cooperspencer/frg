@@ -73,8 +73,8 @@ func TestServicesNeedContainers(t *testing.T) {
 		t.Fatalf("shell runner should not claim services job: got status %s", jNow.Status)
 	}
 	notes := e.f.WaitingFor(ctx, r, run, []*store.Job{jNow})
-	if !strings.Contains(notes[jNow.ID], "requires a docker runner") {
-		t.Errorf("WaitingFor = %q, want docker runner explanation", notes[jNow.ID])
+	if !strings.Contains(notes[jNow.ID], "requires a docker, podman, or kubernetes runner") {
+		t.Errorf("WaitingFor = %q, want container/kubernetes runner explanation", notes[jNow.ID])
 	}
 	var out bytes.Buffer
 	c := &sshd.CLI{F: e.f, User: e.admin, In: strings.NewReader(""), Out: &out, Err: &out, Ctx: ctx}

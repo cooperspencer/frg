@@ -1084,4 +1084,40 @@ CREATE TRIGGER ci_caches_ad AFTER DELETE ON ci_caches BEGIN
 		ON CONFLICT(name) DO UPDATE SET value = MAX(0, value - OLD.size);
 END;
 `,
+
+	// 46: Distributed CI runners — instance/org/project scoping, draining state,
+	// persisted runner capabilities/platform metadata, active-job index, and
+	// short-lived runner registration tokens.
+	`
+ALTER TABLE runners ADD COLUMN draining INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runners ADD COLUMN scope TEXT NOT NULL DEFAULT 'instance';
+ALTER TABLE runners ADD COLUMN owner_id INTEGER REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE runners ADD COLUMN repo_id INTEGER REFERENCES repos(id) ON DELETE CASCADE;
+ALTER TABLE runners ADD COLUMN features TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN os TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN arch TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN executor TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN concurrency INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runners ADD COLUMN max_memory TEXT NOT NULL DEFAULT '';
+ALTER TABLE runners ADD COLUMN max_cpus TEXT NOT NULL DEFAULT '';
+CREATE INDEX runners_owner ON runners(owner_id) WHERE owner_id IS NOT NULL;
+CREATE INDEX runners_repo ON runners(repo_id) WHERE repo_id IS NOT NULL;
+CREATE INDEX jobs_runner_running ON jobs(runner_id) WHERE archived=0 AND status='running';
+
+CREATE TABLE runner_reg_tokens (
+	id          INTEGER PRIMARY KEY,
+	token_hash  TEXT NOT NULL UNIQUE,
+	scope       TEXT NOT NULL DEFAULT 'instance',
+	owner_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+	repo_id     INTEGER REFERENCES repos(id) ON DELETE CASCADE,
+	labels      TEXT NOT NULL DEFAULT '',
+	protected   INTEGER NOT NULL DEFAULT 0,
+	expires_at  INTEGER NOT NULL,
+	used_at     INTEGER NOT NULL DEFAULT 0,
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX runner_reg_tokens_expires ON runner_reg_tokens(expires_at);
+CREATE INDEX runner_reg_tokens_owner ON runner_reg_tokens(owner_id) WHERE owner_id IS NOT NULL;
+CREATE INDEX runner_reg_tokens_repo ON runner_reg_tokens(repo_id) WHERE repo_id IS NOT NULL;
+`,
 }

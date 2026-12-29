@@ -1,0 +1,50 @@
+# Least-privilege RBAC for the FRG Kubernetes runner.
+# - No cluster-admin or ClusterRole is required.
+# - Permissions are strictly scoped to the single frg-ci namespace.
+# - Ephemeral job pods run under the separate zero-privilege frg-job
+#   ServiceAccount with automountServiceAccountToken: false.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frg-runner
+  namespace: frg-ci
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: frg-job
+  namespace: frg-ci
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: frg-runner
+  namespace: frg-ci
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "list", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: frg-runner
+  namespace: frg-ci
+subjects:
+  - kind: ServiceAccount
+    name: frg-runner
+    namespace: frg-ci
+roleRef:
+  kind: Role
+  name: frg-runner
+  apiGroup: rbac.authorization.k8s.io

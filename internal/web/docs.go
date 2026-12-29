@@ -286,7 +286,16 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     protected, an existing secret keeps it; without value, only it changes.
     GET    /api/v1/runners                      (site admin)
     POST   /api/v1/runners                      {name, labels, repos?, protected?} -> {token} (site admin)
-    PATCH  /api/v1/runners/{name}               {labels?, enabled?, repos?, protected?} (site admin)
+    POST   /api/v1/runners/registration-token   {labels?, protected?, ttl?} -> {token, scope, expires_at} (site admin)
+    PATCH  /api/v1/runners/{name}               {labels?, enabled?, draining?, repos?, protected?} (site admin)
+    POST   /api/v1/runners/{name}/drain         {draining?: true} (site admin, or org/repo admin for scoped runner)
+    POST   /api/v1/runners/{name}/rotate        -> {name, token} (rotates runner token; revokes old token immediately)
+    GET    /api/v1/orgs/{org}/runners           (org admin)
+    POST   /api/v1/orgs/{org}/runners           {name, labels?, protected?} -> {token} (org admin)
+    POST   /api/v1/orgs/{org}/runners/registration-token {labels?, protected?, ttl?} -> {token, scope, expires_at}
+    GET    /api/v1/repos/{owner}/{repo}/runners (repo admin)
+    POST   /api/v1/repos/{owner}/{repo}/runners {name, labels?, protected?} -> {token} (repo admin)
+    POST   /api/v1/repos/{owner}/{repo}/runners/registration-token {labels?, protected?, ttl?} -> {token, scope, expires_at}
                                                 labels replace the
                                                 ones set on the server (extra_labels); the runner's
                                                 own (reported_labels) are kept.
@@ -374,10 +383,11 @@ claims, and the features the runner supports ("services", "download", "cache"): 
 one the runner lacks fails at once. Include the returned attempt number on
 each job request.
 
-    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait, features} -> 200 job | 204
-    POST /api/v1/runner/jobs/{id}/log?attempt=N         raw bytes
-    POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel}
-    POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code}
+    POST /api/v1/runner/register              {registration_token, name, labels?} -> 201 {name, scope, token}
+    POST /api/v1/runner/claim                 {protocol: 2, labels, version, wait, features, os?, arch?, executor?, concurrency?, max_memory?, max_cpus?} -> 200 job | 204
+    POST /api/v1/runner/jobs/{id}/log?attempt=N[&seq=M] raw bytes (idempotent when seq is provided)
+    POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel, draining}
+    POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code, failure_reason?} (idempotent)
     POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
     POST /api/v1/runner/jobs/{id}/report?attempt=N      bounded JSON test/coverage/security summary
 

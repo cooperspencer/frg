@@ -1,9 +1,11 @@
 {{define "content"}}
 {{template "adminnav" "runners"}}
 <div class="sheet">
-{{with .Command}}<section class="card pad fresh" role="status"><h2>Start the runner</h2><p>Run this on any machine with Docker. The token in it isn't shown again.</p><div class="clone"><code>{{.}}</code><button type="button" class="btn" data-copy="{{.}}">Copy</button></div></section>{{end}}
-{{range .Runners}}<section class="card pad mirror"><div class="bar"><span class="dot dot-{{if not .Enabled}}off{{else if .Online}}open{{else}}closed{{end}}"></span><b class="rn">{{.Name}}</b><span class="meta grow">{{if not .Enabled}}disabled{{else if .Online}}online{{else}}offline{{end}} · seen {{template "time" .LastSeen}}{{with .Version}} · {{.}}{{end}}</span>
+{{with .Command}}<section class="card pad fresh" role="status"><h2>{{if $.CommandTitle}}{{$.CommandTitle}}{{else}}Start the runner{{end}}</h2><p>{{if $.CommandHint}}{{$.CommandHint}}{{else}}Run this on any machine with Docker. The token in it isn't shown again.{{end}}</p><div class="clone"><code>{{.}}</code><button type="button" class="btn" data-copy="{{.}}">Copy</button></div></section>{{end}}
+{{range .Runners}}<section class="card pad mirror"><div class="bar"><span class="dot dot-{{if not .Enabled}}off{{else if .Draining}}off{{else if .Online}}open{{else}}closed{{end}}"></span><b class="rn">{{.Name}}</b><span class="meta grow">{{if not .Enabled}}disabled{{else if .Draining}}draining{{else if .Online}}online{{else}}offline{{end}} · {{.ScopeTag}}{{with .Platform}} · {{.}}{{end}}{{if .Concurrency}} · jobs {{.ActiveJobs}}/{{.Concurrency}}{{else if .ActiveJobs}} · active {{.ActiveJobs}}{{end}} · seen {{template "time" .LastSeen}}{{with .Version}} · {{.}}{{end}}</span>
+  <form method="post"><input type="hidden" name="do" value="{{if .Draining}}undrain{{else}}drain{{end}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">{{if .Draining}}Resume{{else}}Drain{{end}}</button></form>
   <form method="post"><input type="hidden" name="do" value="{{if .Enabled}}disable{{else}}enable{{end}}"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">{{if .Enabled}}Disable{{else}}Enable{{end}}</button></form>
+  {{template "confirm" dict "Key" (printf "rot%d" .ID) "To" "/-/admin/runners" "Do" "rotate" "ID" .ID "Label" "Rotate token" "Ask" (printf "Rotate the token for %s? Its current token stops working immediately." .Name)}}
   {{template "confirm" dict "Key" (printf "r%d" .ID) "To" "/-/admin/runners" "Do" "delete" "ID" .ID "Label" "Delete" "Ask" (printf "Delete the runner %s? It can't connect any more." .Name)}}</div>
   <form method="post" class="form"><input type="hidden" name="do" value="labels"><input type="hidden" name="id" value="{{.ID}}">
   <div class="pair"><label class="grow">Extra labels<input name="labels" value="{{join .Extra ", "}}" placeholder="gpu, big" autocomplete="off" spellcheck="false"></label><button class="btn">Save</button></div></form>
@@ -11,7 +13,8 @@
   <div class="pair"><label class="grow">Repositories<input name="repos" value="{{join .Repos ", "}}" placeholder="acme/api, acme/web, or * for all" autocomplete="off" spellcheck="false"></label><button class="btn">Save</button></div>
   <label class="check"><input type="checkbox" name="protected" value="1"{{if .Protected}} checked{{end}}> Only for protected branches and tags</label></form>
   <p class="meta">Serves {{.Serves}}{{if .Protected}}, protected branches and tags only{{end}}.</p>
-  {{if .Reported}}<p class="meta">Its own labels: {{join .Reported ", "}}</p>{{end}}</section>
+  {{if .Reported}}<p class="meta">Its own labels: {{join .Reported ", "}}</p>{{end}}
+  {{if .Features}}<p class="meta">Capabilities: {{join .Features ", "}}{{if .MaxMemory}} · mem {{.MaxMemory}}{{end}}{{if .MaxCPUs}} · cpu {{.MaxCPUs}}{{end}}</p>{{end}}</section>
 {{else}}<p class="empty">No runners yet, so pipelines can't run.</p>{{end}}
 <form method="post" class="form card pad"><h2>New runner</h2><input type="hidden" name="do" value="create">
   <label>Name<input name="name" required maxlength="64" placeholder="builder-1" autocomplete="off" spellcheck="false"></label>
@@ -22,5 +25,10 @@
   <label class="check"><input type="checkbox" name="protected" value="1"> Only for protected branches and tags</label>
   <p class="meta">Then it takes no jobs that somebody with just write access could have written alone.</p>
   <div class="acts"><button class="btn primary">Create runner</button></div></form>
+<form method="post" class="form card pad"><h2>Self-registration token</h2><input type="hidden" name="do" value="reg-token">
+  <p class="meta">Generate a single-use token (valid for 1 hour) for <code>frg register-runner</code> on remote hosts or Kubernetes clusters.</p>
+  <label>Extra labels<input name="labels" placeholder="gpu, arm64" autocomplete="off" spellcheck="false"></label>
+  <label class="check"><input type="checkbox" name="protected" value="1"> Protected runner</label>
+  <div class="acts"><button class="btn">Create registration token</button></div></form>
 </div>
 {{end}}
