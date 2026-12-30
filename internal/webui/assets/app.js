@@ -2,12 +2,9 @@
 (() => {
   const $ = (s, el = document) => el.querySelector(s);
 
-  // theme picker: remembered in a cookie, so the server renders with it
-  $("[data-theme-pick]")?.addEventListener("change", (e) => {
-    const name = e.target.value;
-    document.documentElement.dataset.theme = name;
-    const secure = location.protocol === "https:" ? ";secure" : "";
-    document.cookie = `frg_theme=${encodeURIComponent(name)};path=/;max-age=31536000;samesite=lax${secure}`;
+  // live-preview theme changes in account settings before saving
+  $("[data-theme-preview]")?.addEventListener("change", (e) => {
+    document.documentElement.dataset.theme = e.target.value || e.target.dataset.themePreview;
   });
 
   // "Done." belongs to the change just made, not to a reload

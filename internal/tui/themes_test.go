@@ -65,6 +65,7 @@ func TestThemes(t *testing.T) {
 		"flexoki-dark", "flexoki-light", "oxocarbon-dark", "oxocarbon-light",
 		"modus-vivendi", "modus-operandi",
 		"night-owl", "palenight", "vesper", "poimandres", "synthwave84", "cyberdream", "horizon",
+		"pastellar", "neon-alley",
 	} {
 		if th, ok := ThemeByName(want); !ok || th.Name != want {
 			t.Errorf("ThemeByName(%q) = %s, %v", want, th.Name, ok)

@@ -148,8 +148,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - Commits show the account of their author, here and in the TUI: whose verified signature it is, or who has
   the author's email address in their profile (if exactly one account does). Otherwise, the name in the commit.
 - Your contribution graph of the last year on the start page, and everyone's on their profile.
-- The same themes as the TUI, picked at the bottom of the page and remembered in a cookie. `default` follows
-  the browser's light or dark mode; `theme:` in the config sets the default.
+- The same themes as the TUI, configured under *Settings* (`/-/account`) and shared with your terminal
+  sessions. `default` follows the browser's light or dark mode; `theme:` in the config sets the default.
 - **Sign in with your SSH key**: `ssh -p 23231 host web-login` prints a link that works once, within
   5 minutes. Without signing in, visitors see what anonymous clients may read; with
   `anonymous_read: false` that is only the sign-in page.

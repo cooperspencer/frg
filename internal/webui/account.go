@@ -33,6 +33,7 @@ type accountPage struct {
 	Section       string
 	Current       string // the theme saved for the account
 	Default       string
+	Themes        []string
 	SMTPEnabled   bool
 	Keys          []store.SSHKey
 	GPG           []store.GPGKey
@@ -56,7 +57,7 @@ func (u *UI) accountPage(r *http.Request) (accountPage, error) {
 	var err error
 	switch d.Section {
 	case "":
-		d.Current, d.Default = u.F.Store.UserTheme(ctx, d.Me.ID), cmp.Or(u.F.Cfg.Theme, tui.DefaultTheme.Name)
+		d.Current, d.Default, d.Themes = u.F.Store.UserTheme(ctx, d.Me.ID), cmp.Or(u.F.Cfg.Theme, tui.DefaultTheme.Name), tui.ThemeNames()
 		d.OIDCProviders = u.F.OIDCProviders()
 		exts, lerr := u.F.ExternalIdentities(ctx, d.Me, d.Me)
 		if lerr != nil {
@@ -134,9 +135,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 			}
 			name = t.Name
 		}
-		if err = u.F.Store.SetUserTheme(ctx, me.ID, name); err == nil { // this browser's own choice would win
-			http.SetCookie(w, &http.Cookie{Name: themeCookie, Path: "/", MaxAge: -1})
-		}
+		err = u.F.Store.SetUserTheme(ctx, me.ID, name)
 	case "keys:add":
 		err = u.F.AddKeyWithAccess(ctx, me, me, line(r, "key"), r.PostFormValue("access"))
 	case "keys:access":

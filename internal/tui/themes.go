@@ -391,6 +391,18 @@ var palettes = []palette{
 		bg: "#1C1E26", surface: "#232530", border: "#2E303E", text: "#D5D8DA", subtle: "#9DA0A2", faint: "#6C6F93",
 		accent: "#E95678", accent2: "#25B0BC", red: "#E95678", green: "#29D398", yellow: "#FAC29A", blue: "#26BBD9", pink: "#EE64AC", teal: "#59E1E3",
 		kw: "#B877DB", str: "#FAB795", fn: "#25B0BC", typ: "#FAC29A", num: "#F09483", comment: "#6C6F93"},
+
+	// Pastellar — https://github.com/cooperspencer/pastellar
+	{name: "pastellar", desc: "Pastellar, pastel dream dark", dark: true,
+		bg: "#1D1A22", surface: "#2E2A35", border: "#413B49", text: "#F8F8F6", subtle: "#C5C1CE", faint: "#8C8697",
+		accent: "#F0D9EF", accent2: "#C4DFE5", red: "#FCDCE1", green: "#CDE9DC", yellow: "#FFE6BB", blue: "#C4DFE5", pink: "#F0D9EF", teal: "#E9ECCE",
+		kw: "#C4DFE5", str: "#CDE9DC", fn: "#C4DFE5", typ: "#FFE6BB", num: "#FFE6BB", comment: "#C5C1CE"},
+
+	// Neon Alley — cyberpunk dusk: charcoal infrastructure, coral neon, amber signage, muted teal
+	{name: "neon-alley", desc: "Neon Alley, cyberpunk dusk", dark: true,
+		bg: "#111A23", surface: "#202F38", border: "#40595B", text: "#DCE2BD", subtle: "#9BA995", faint: "#70827B",
+		accent: "#FF5268", accent2: "#66B79B", red: "#FF5268", green: "#9ACB79", yellow: "#E8C56B", blue: "#91B6A1", pink: "#E48BA4", teal: "#66B79B",
+		kw: "#66B79B", str: "#9ACB79", fn: "#FF5268", typ: "#C7D89A", num: "#E49A3A", comment: "#70827B"},
 }
 
 // Themes lists every theme, the default first.

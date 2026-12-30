@@ -395,14 +395,11 @@ func (u *UI) asset(w http.ResponseWriter, r *http.Request, name string) {
 
 // ---------------------------------------------------------------- pages
 
-const themeCookie = "frg_theme"
-
 // page is what the layout needs; every page's data embeds it.
 type page struct {
 	Site   string
 	Title  string
 	Theme  string
-	Themes []string
 	Ver    string
 	Query  string // the search box
 	Repo   *repoHead
@@ -443,14 +440,9 @@ func (u *UI) page(r *http.Request, title string) page {
 			theme = t
 		}
 	}
-	if c, err := r.Cookie(themeCookie); err == nil {
-		if _, ok := tui.ThemeByName(c.Value); ok {
-			theme = c.Value
-		}
-	}
 	t, _ := tui.ThemeByName(theme)
 	p := page{Me: me, Login: loginURL(r), Site: u.F.Cfg.Name, Title: title,
-		Theme: t.Name, Themes: tui.ThemeNames(), Ver: u.ver,
+		Theme: t.Name, Ver: u.ver,
 		Saved: r.URL.Query().Has("saved"), Pkgs: u.F.Cfg.Packages.Enabled}
 	if me != nil {
 		p.Unread = u.F.UnreadCount(r.Context(), me)
