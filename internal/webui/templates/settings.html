@@ -63,11 +63,11 @@
 {{else}}<p class="empty">Nothing sent yet.</p>{{end}}
 {{else}}
 <p class="meta">Webhooks send events of this repository as signed JSON to another server. A delivery is stored first and retried for 24 hours while the receiver is down.</p>
-{{range .Hooks}}<section class="card pad"><div class="bar"><span class="pill">{{if .Active}}on{{else}}off{{end}}</span><b class="grow rn">{{.URL}}</b>
+{{range .Hooks}}<section class="card pad mirror"><div class="bar"><span class="pill">{{if .Active}}on{{else}}off{{end}}</span><b class="grow rn">{{.URL}}</b>
   <form method="post"><input type="hidden" name="do" value="ping"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">Ping</button></form><a class="btn" href="{{$to}}?hook={{.ID}}">Deliveries</a></div>
   <p class="meta">{{join .Events ", "}} · {{if .LastAt.IsZero}}nothing sent yet{{else if .LastError}}<span class="bad-t">Failed: {{.LastError}}</span> {{template "time" .LastAt}}{{else}}<span class="ok-t">Delivered</span> {{template "time" .LastAt}}{{end}}</p>
-  <details class="edit"><summary class="btn">Edit</summary><form method="post" class="form"><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{{.ID}}">{{template "hookfields" .}}<div class="acts"><button class="btn primary">Save</button></div></form></details>
-  {{template "confirm" dict "Key" (printf "h%d" .ID) "To" $to "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (printf "Stop sending events to %s? Its deliveries are deleted." .URL)}}</section>
+  <div class="bar card-acts"><details class="edit"><summary class="btn">Edit</summary><form method="post" class="form"><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{{.ID}}">{{template "hookfields" .}}<div class="acts"><button class="btn primary">Save</button></div></form></details>
+  {{template "confirm" dict "Key" (printf "h%d" .ID) "To" $to "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (printf "Stop sending events to %s? Its deliveries are deleted." .URL)}}</div></section>
 {{else}}<p class="empty">No webhooks.</p>{{end}}
 <h2>Add a webhook</h2>
 <form method="post" class="form card pad"><input type="hidden" name="do" value="add">{{template "hookfields" .NewHook}}<div class="acts"><button class="btn primary">Add webhook</button></div></form>
@@ -127,8 +127,8 @@
   <form method="post"><input type="hidden" name="do" value="sync"><input type="hidden" name="id" value="{{.ID}}"><button class="btn">Sync now</button></form></div>
   <p class="meta">{{if .LastError}}<span class="bad-t">Failed: {{.LastError}}</span>{{else if gt .LastSync.Unix 0}}<span class="ok-t">Synced</span> {{template "time" .LastSync}}{{else if .SSHPub}}Add the deploy key below to the other repository, then sync.{{else}}Waiting for the first sync.{{end}}</p>
   {{if .SSHPub}}<p><b>Deploy key</b> <span class="meta">Add it to the other repository with {{if .Pull}}read{{else}}write{{end}} access.</span></p><div class="clone"><code>{{.SSHPub}}</code><button type="button" class="btn" data-copy="{{.SSHPub}}">Copy</button></div>{{end}}
-  <details class="edit"><summary class="btn">Edit</summary><form method="post" class="form"><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{{.ID}}">{{template "mirrorfields" .}}<div class="acts"><button class="btn primary">Save and sync</button></div></form></details>
-  {{template "confirm" dict "Key" (printf "m%d" .ID) "To" $to "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (or (and .Pull "Stop following this repository? The contents stay, and this becomes a normal repository you can push to.") (printf "Stop pushing to %s?" .URL))}}</section>
+  <div class="bar card-acts"><details class="edit"><summary class="btn">Edit</summary><form method="post" class="form"><input type="hidden" name="do" value="save"><input type="hidden" name="id" value="{{.ID}}">{{template "mirrorfields" .}}<div class="acts"><button class="btn primary">Save and sync</button></div></form></details>
+  {{template "confirm" dict "Key" (printf "m%d" .ID) "To" $to "Do" "remove" "ID" .ID "Label" "Remove" "Ask" (or (and .Pull "Stop following this repository? The contents stay, and this becomes a normal repository you can push to.") (printf "Stop pushing to %s?" .URL))}}</div></section>
 {{else}}<p class="empty">No mirrors.</p>{{end}}
 <h2>Push to another server</h2>
 <form method="post" class="form card pad"><input type="hidden" name="do" value="add"><p class="meta">Sends all branches and tags there after every push, and deletes branches there that don't exist here.</p>{{template "mirrorfields" .NewMirror}}<div class="acts"><button class="btn primary">Add mirror</button></div></form>

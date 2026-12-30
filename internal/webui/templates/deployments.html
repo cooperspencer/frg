@@ -29,7 +29,7 @@
 <h2>Audit log</h2>
 <ul class="list">{{range .Audit}}<li class="row">
   <span class="pill">{{.Action}}</span>
-  <span class="grow"><b>{{.Environment}}</b>{{with .Actor}} by {{.}}{{end}}{{with .Detail}} — <span class="meta">{{.}}</span>{{end}}</span>
+  <span class="grow"><b>{{.Environment}}</b>{{with .Actor}} by {{.}}{{end}}{{with .Detail}}<span class="meta">{{.}}</span>{{end}}</span>
   <span class="when">{{template "time" .CreatedAt}}</span>
 </li>{{end}}</ul>
 {{end}}

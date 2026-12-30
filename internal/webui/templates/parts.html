@@ -1,10 +1,10 @@
 {{define "repohead"}}
 <div class="rhead">
   <div class="wrap">
-    <h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
+    <div class="rhead-top"><h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
       {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
     <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
-      <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div>
+      <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div></div>
     {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
     {{with .Pull}}<p class="fork">mirror of {{.URL}} · read-only · {{if .LastError}}<span class="bad-t">last sync failed</span>{{else if gt .LastSync.Unix 0}}synced {{template "time" .LastSync}}{{else}}first sync is running{{end}}</p>{{end}}
     <nav class="tabs" aria-label="Repository">
