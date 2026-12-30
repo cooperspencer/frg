@@ -131,7 +131,7 @@ jobs:
               --build-arg "VERSION=${FRG_TAG:-$FRG_SHA}" $OUT .
           }
           build server "$REPO"
-          build runner "$REPO/runner"
+          build runner "$REPO-runner"
       - name: Remove the builder and credentials
         if: always
         run: |
