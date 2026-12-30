@@ -129,7 +129,7 @@ func (s *Server) serveSigningKey(w http.ResponseWriter, r *http.Request, a forge
 }
 
 func (s *Server) serveLinuxFile(w http.ResponseWriter, r *http.Request, a forge.PkgActor, owner *store.User, fl *store.LinuxPkgFile, contentType string) {
-	if s.F.PackageAccess(r.Context(), a, owner, fl.PackageName) < store.AccessRead {
+	if s.F.PackageAccess(r.Context(), a, owner, fl.Type, fl.PackageName) < store.AccessRead {
 		if anonymous(a) {
 			writeAuthChallenge(w, nil)
 		} else {

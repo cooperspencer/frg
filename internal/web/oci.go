@@ -131,7 +131,7 @@ func (s *Server) oci(w http.ResponseWriter, r *http.Request) {
 	q.owner, err = s.F.Store.UserByName(r.Context(), ownerName)
 	lvl := store.AccessNone
 	if err == nil {
-		lvl = s.F.PackageAccess(r.Context(), a, q.owner, name)
+		lvl = s.F.PackageAccess(r.Context(), a, q.owner, store.PkgContainer, name)
 	}
 	if lvl < need {
 		switch {
@@ -156,7 +156,7 @@ func (s *Server) oci(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if write && r.Method != http.MethodDelete {
-		q.pkg, err = s.F.Store.EnsurePackage(ctx, q.owner.ID, store.PkgContainer, strings.ToLower(name))
+		q.pkg, err = s.F.EnsurePackage(ctx, a, q.owner, store.PkgContainer, strings.ToLower(name))
 	} else {
 		q.pkg, err = s.F.Store.PackageByName(ctx, q.owner.ID, store.PkgContainer, name)
 	}
@@ -297,7 +297,7 @@ func (s *Server) canMount(ctx context.Context, a forge.PkgActor, from, digest st
 		return false
 	}
 	owner, err := s.F.Store.UserByName(ctx, ownerName)
-	if err != nil || s.F.PackageAccess(ctx, a, owner, name) < store.AccessRead {
+	if err != nil || s.F.PackageAccess(ctx, a, owner, store.PkgContainer, name) < store.AccessRead {
 		return false
 	}
 	src, err := s.F.Store.PackageByName(ctx, owner.ID, store.PkgContainer, name)
@@ -559,6 +559,11 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 			ociError(w, 500, "UNKNOWN", err.Error())
 			return
 		}
+		if q.pkg.RepoID == 0 {
+			if src := s.ociSourceAnnotation(ctx, &m); src != "" {
+				s.F.AutoLinkOCIContainer(ctx, q.actor, q.owner, q.pkg, src, r.Host)
+			}
+		}
 		s.F.PackageEvent(ctx, q.pkg, q.actor, fmt.Sprintf("pushed image %s:%s", q.pkg.FullName(), ref))
 	}
 	if subjectDigest != "" {
@@ -567,6 +572,76 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 	w.Header().Set("Location", "/v2/"+q.full+"/manifests/"+digest)
 	w.Header().Set("Docker-Content-Digest", digest)
 	w.WriteHeader(http.StatusCreated)
+}
+
+const ociSourceKey = "org.opencontainers.image.source"
+
+// ociSourceAnnotation extracts the org.opencontainers.image.source URL from a
+// manifest's annotations, its image config labels, or (for an index) its first
+// non-attestation child manifest.
+func (s *Server) ociSourceAnnotation(ctx context.Context, m *ociManifest) string {
+	if v := strings.TrimSpace(m.Annotations[ociSourceKey]); v != "" {
+		return v
+	}
+	if m.Config != nil && forge.ValidDigest(m.Config.Digest) {
+		if v := s.ociConfigLabel(ctx, m.Config.Digest, ociSourceKey); v != "" {
+			return v
+		}
+	}
+	for i, c := range m.Manifests {
+		if i >= 16 {
+			break
+		}
+		if v := strings.TrimSpace(c.Annotations[ociSourceKey]); v != "" {
+			return v
+		}
+		if c.Annotations["vnd.docker.reference.type"] == "attestation-manifest" || !forge.ValidDigest(c.Digest) {
+			continue
+		}
+		rc, _, _, err := s.F.OpenBlob(ctx, c.Digest)
+		if err != nil {
+			continue
+		}
+		b, err := io.ReadAll(io.LimitReader(rc, maxManifestSize))
+		rc.Close()
+		if err != nil {
+			continue
+		}
+		var child ociManifest
+		if json.Unmarshal(b, &child) != nil {
+			continue
+		}
+		if v := strings.TrimSpace(child.Annotations[ociSourceKey]); v != "" {
+			return v
+		}
+		if child.Config != nil && forge.ValidDigest(child.Config.Digest) {
+			if v := s.ociConfigLabel(ctx, child.Config.Digest, ociSourceKey); v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func (s *Server) ociConfigLabel(ctx context.Context, digest, key string) string {
+	rc, _, _, err := s.F.OpenBlob(ctx, digest)
+	if err != nil {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(rc, 1<<20))
+	rc.Close()
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Config struct {
+			Labels map[string]string `json:"Labels"`
+		} `json:"config"`
+	}
+	if json.Unmarshal(b, &cfg) != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Config.Labels[key])
 }
 
 func (s *Server) ociReferrers(w http.ResponseWriter, r *http.Request, q *ociReq, digest string) {

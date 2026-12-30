@@ -384,12 +384,15 @@ Go module proxy (GOPROXY protocol with !a case-encoding):
 
     GET    /api/v1/packages[/{owner}]                              packages you can read
     GET    /api/v1/packages/{owner}/{type}/{name}                  tags (with referrers) or files (container|generic|debian|rpm|alpine|npm|pypi|go)
+    PATCH  /api/v1/packages/{owner}/{type}/{name}                  {repository} link package to an owner's repository ("" to unlink)
     GET    /api/v1/packages/{owner}/usage                          owner storage usage, quota and retention policy
     PUT    /api/v1/packages/{owner}/quota                          {max_bytes?, keep_days?, keep_versions?} (-1 = server default, 0 = unlimited; site admin)
     POST   /api/v1/packages/gc                                     expire old versions and run package garbage collection (site admin)
 
-Packages named like one of the owner's repositories use its permissions;
-others are private to the owner.
+Packages can be linked to any repository of the same owner (automatically via
+matching name, CI job pushes, or the OCI org.opencontainers.image.source label,
+or manually in the Web UI, TUI, CLI, or API) and inherit its permissions;
+unlinked packages are private to the owner.
 
 ## Runner protocol
 Runners authenticate with their own token (Bearer fgr_...). Send protocol 2 on

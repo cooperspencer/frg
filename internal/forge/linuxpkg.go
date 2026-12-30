@@ -220,7 +220,7 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-	if f.PackageAccess(ctx, actor, owner, meta.Package) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgDebian, meta.Package) < store.AccessWrite {
 		os.Remove(tmp)
 		return nil, nil, ErrForbidden
 	}
@@ -249,7 +249,7 @@ func (f *Forge) UploadDebian(ctx context.Context, actor PkgActor, owner *store.U
 	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgDebian, meta.Package)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgDebian, meta.Package)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -297,7 +297,7 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-	if f.PackageAccess(ctx, actor, owner, meta.Name) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgRPM, meta.Name) < store.AccessWrite {
 		os.Remove(tmp)
 		return nil, nil, ErrForbidden
 	}
@@ -326,7 +326,7 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgRPM, meta.Name)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgRPM, meta.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -377,7 +377,7 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 		os.Remove(tmp)
 		return nil, nil, err
 	}
-	if f.PackageAccess(ctx, actor, owner, meta.Name) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgAlpine, meta.Name) < store.AccessWrite {
 		os.Remove(tmp)
 		return nil, nil, ErrForbidden
 	}
@@ -406,7 +406,7 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 	if err := f.CommitBlobLocked(ctx, owner.ID, tmp, digest, size, replacedDigest, replacedSize); err != nil {
 		return nil, nil, err
 	}
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgAlpine, meta.Name)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgAlpine, meta.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -441,7 +441,7 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 
 // DeleteLinuxFile removes a single Linux package file if actor has write access.
 func (f *Forge) DeleteLinuxFile(ctx context.Context, actor PkgActor, owner *store.User, fl *store.LinuxPkgFile) error {
-	if f.PackageAccess(ctx, actor, owner, fl.PackageName) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, fl.Type, fl.PackageName) < store.AccessWrite {
 		return ErrForbidden
 	}
 	if err := f.Store.DeleteLinuxFileByID(ctx, fl.ID); err != nil {
@@ -456,12 +456,14 @@ func (f *Forge) DeleteLinuxFile(ctx context.Context, actor PkgActor, owner *stor
 // ---------------------------------------------------------------- metadata
 
 func (f *Forge) filterReadableLinuxFiles(ctx context.Context, actor PkgActor, owner *store.User, files []*store.LinuxPkgFile) (visible []*store.LinuxPkgFile, hasHidden bool) {
-	cache := map[string]bool{}
+	type key struct{ typ, name string }
+	cache := map[key]bool{}
 	for _, fl := range files {
-		ok, seen := cache[fl.PackageName]
+		k := key{fl.Type, fl.PackageName}
+		ok, seen := cache[k]
 		if !seen {
-			ok = f.PackageAccess(ctx, actor, owner, fl.PackageName) >= store.AccessRead
-			cache[fl.PackageName] = ok
+			ok = f.PackageAccess(ctx, actor, owner, fl.Type, fl.PackageName) >= store.AccessRead
+			cache[k] = ok
 		}
 		if ok {
 			visible = append(visible, fl)

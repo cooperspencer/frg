@@ -782,3 +782,216 @@ func TestPackageQuotasAndUsageHTTP(t *testing.T) {
 	}
 	_ = admin
 }
+
+func TestPackageRepoLinking(t *testing.T) {
+	e := webEnv(t, nil)
+	ctx := context.Background()
+	f := e.f
+	frgRepo, err := f.CreateRepo(ctx, e.admin, "admin", "frg", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretRepo, err := f.CreateRepo(ctx, e.admin, "admin", "secret-repo", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bob, err := f.Store.CreateUser(ctx, "bob", false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobTok, err := f.Store.CreateAccessToken(ctx, bob.ID, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateRepo(ctx, bob, "bob", "bobrepo", "", false); err != nil {
+		t.Fatal(err)
+	}
+
+	admin := &reg{t: t, base: e.srv.URL, user: "admin", pass: e.token}
+	anon := &reg{t: t, base: e.srv.URL}
+	asBob := &reg{t: t, base: e.srv.URL, user: "bob", pass: bobTok}
+	config := []byte(`{"architecture":"amd64","os":"linux"}`)
+	layer := []byte("runner-image-layer")
+
+	// 1. Push a container whose name does NOT match any repo (admin/frg-runner).
+	if code := admin.pushImage("admin/frg-runner", "v1", config, layer); code != 201 {
+		t.Fatalf("push admin/frg-runner: %d", code)
+	}
+	// Starts unlinked: private to admin, not listed on admin/frg's Packages tab.
+	if resp, _ := anon.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 401 {
+		t.Fatalf("anon pull unlinked image = %d, want 401", resp.StatusCode)
+	}
+	if resp, _ := asBob.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 404 {
+		t.Fatalf("bob pull unlinked image = %d, want 404", resp.StatusCode)
+	}
+	out := e.browser(t)
+	hasNot(t, "unlinked not on repo tab", out.ok("repo tab", 200, "")(out.get("/admin/frg/packages")), "frg-runner")
+
+	// 2. Link admin/frg-runner to admin/frg via REST API -> becomes public & listed under admin/frg.
+	var linked map[string]any
+	if code := e.api("PATCH", "/api/v1/packages/admin/container/frg-runner", map[string]any{"repository": "frg"}, &linked); code != 200 || linked["repository"] != "admin/frg" {
+		t.Fatalf("API link: code=%d body=%v", code, linked)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 200 {
+		t.Fatalf("anon pull after linking to public repo = %d, want 200", resp.StatusCode)
+	}
+	has(t, "linked on repo tab", out.ok("repo tab", 200, "")(out.get("/admin/frg/packages")), "/-/packages/admin/container/frg-runner")
+
+	// Cross-owner link is rejected.
+	if code := e.api("PATCH", "/api/v1/packages/admin/container/frg-runner", map[string]any{"repository": "bob/bobrepo"}, nil); code == 200 {
+		t.Error("cross-owner link unexpectedly succeeded")
+	}
+	// Non-admin user bob cannot re-link admin's package via API or Web UI or CLI.
+	req, _ := http.NewRequest("PATCH", e.srv.URL+"/api/v1/packages/admin/container/frg-runner", strings.NewReader(`{"repository":""}`))
+	req.Header.Set("Authorization", "Bearer "+bobTok)
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 403 {
+		t.Errorf("bob API unlink: status=%v err=%v, want 403", resp.StatusCode, err)
+	} else {
+		resp.Body.Close()
+	}
+	bBob := e.signIn(t, bob)
+	bBob.ok("bob web unlink", 403, "")(bBob.post("/-/packages/admin/container/frg-runner", "do", "link", "repo", ""))
+	if code, _ := e.cliAs(bob, "package", "link", "--unlink", "admin/frg-runner"); code == 0 {
+		t.Error("bob CLI unlink unexpectedly succeeded")
+	}
+
+	// 3. Re-link via Web UI to private repo admin/secret-repo -> becomes private and moves tabs.
+	bAdmin := e.signIn(t, e.admin)
+	pkgHTML := bAdmin.ok("pkg page", 200, "")(bAdmin.get("/-/packages/admin/container/frg-runner"))
+	has(t, "link form", pkgHTML, `name="do" value="link"`, `name="repo"`, `value="frg"`, `value="secret-repo"`)
+	bAdmin.ok("web re-link", 200, "/-/packages/admin/container/frg-runner")(bAdmin.post("/-/packages/admin/container/frg-runner", "do", "link", "repo", "secret-repo"))
+	hasNot(t, "removed from frg tab", out.ok("frg tab", 200, "")(out.get("/admin/frg/packages")), "frg-runner")
+	has(t, "shown on secret-repo tab", bAdmin.ok("secret tab", 200, "")(bAdmin.get("/admin/secret-repo/packages")), "/-/packages/admin/container/frg-runner")
+	if resp, _ := anon.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 401 {
+		t.Fatalf("anon pull after linking to private repo = %d, want 401", resp.StatusCode)
+	}
+
+	// 4. Unlink and re-link via SSH CLI.
+	if code, cliOut := e.cliAs(e.admin, "package", "link", "--unlink", "admin/frg-runner"); code != 0 || !strings.Contains(cliOut, "unlinked") {
+		t.Fatalf("cli unlink: code=%d out=%q", code, cliOut)
+	}
+	hasNot(t, "unlinked from secret-repo", bAdmin.ok("secret tab", 200, "")(bAdmin.get("/admin/secret-repo/packages")), "frg-runner")
+	if code, cliOut := e.cliAs(e.admin, "package", "link", "admin/frg-runner", "frg"); code != 0 || !strings.Contains(cliOut, "admin/frg") {
+		t.Fatalf("cli link: code=%d out=%q", code, cliOut)
+	}
+	if code, cliOut := e.cliAs(e.admin, "package", "show", "admin/frg-runner"); code != 0 || !strings.Contains(cliOut, "linked: admin/frg") {
+		t.Fatalf("cli show linked: code=%d out=%q", code, cliOut)
+	}
+
+	// 5. OCI org.opencontainers.image.source auto-linking (config label, multi-arch index, and foreign host rejection).
+	labeledCfg := []byte(fmt.Sprintf(`{"architecture":"amd64","os":"linux","config":{"Labels":{"org.opencontainers.image.source":"%s/admin/frg"}}}`, e.srv.URL))
+	if code := admin.pushImage("admin/my-worker", "v1", labeledCfg, layer); code != 201 {
+		t.Fatalf("push labeled image: %d", code)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/my-worker/manifests/v1", nil, nil); resp.StatusCode != 200 {
+		t.Fatalf("labeled image should auto-link to public admin/frg: %d", resp.StatusCode)
+	}
+	has(t, "auto-linked on repo tab", out.ok("frg tab", 200, "")(out.get("/admin/frg/packages")), "/-/packages/admin/container/my-worker")
+
+	// Multi-arch OCI index whose child manifest's config has org.opencontainers.image.source with .git suffix.
+	childCfg := []byte(fmt.Sprintf(`{"architecture":"arm64","os":"linux","config":{"Labels":{"org.opencontainers.image.source":"%s/admin/frg.git"}}}`, e.srv.URL))
+	if code := admin.pushBlob("admin/multi-worker", childCfg); code != 201 {
+		t.Fatalf("push childCfg: %d", code)
+	}
+	if code := admin.pushBlob("admin/multi-worker", layer); code != 201 {
+		t.Fatalf("push layer: %d", code)
+	}
+	childManifest := manifestFor(childCfg, layer)
+	childDigest := digestOf(childManifest)
+	if resp, _ := admin.do("PUT", "/v2/admin/multi-worker/manifests/"+childDigest, childManifest,
+		map[string]string{"Content-Type": "application/vnd.oci.image.manifest.v1+json"}); resp.StatusCode != 201 {
+		t.Fatalf("push child manifest: %d", resp.StatusCode)
+	}
+	idxBytes, _ := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     "application/vnd.oci.image.index.v1+json",
+		"manifests": []map[string]any{{
+			"mediaType": "application/vnd.oci.image.manifest.v1+json",
+			"digest":    childDigest,
+			"size":      len(childManifest),
+			"platform":  map[string]string{"os": "linux", "architecture": "arm64"},
+		}},
+	})
+	if resp, _ := admin.do("PUT", "/v2/admin/multi-worker/manifests/v1", idxBytes,
+		map[string]string{"Content-Type": "application/vnd.oci.image.index.v1+json"}); resp.StatusCode != 201 {
+		t.Fatalf("push index manifest: %d", resp.StatusCode)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/multi-worker/manifests/v1", nil, nil); resp.StatusCode != 200 {
+		t.Fatalf("multi-arch labeled image should auto-link to public admin/frg: %d", resp.StatusCode)
+	}
+
+	// Foreign host in org.opencontainers.image.source must NOT auto-link.
+	foreignCfg := []byte(`{"architecture":"amd64","os":"linux","config":{"Labels":{"org.opencontainers.image.source":"https://github.com/admin/frg"}}}`)
+	if code := admin.pushImage("admin/foreign-img", "v1", foreignCfg, layer); code != 201 {
+		t.Fatalf("push foreign-labeled image: %d", code)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/foreign-img/manifests/v1", nil, nil); resp.StatusCode != 401 {
+		t.Fatalf("foreign-host source label unexpectedly auto-linked: %d", resp.StatusCode)
+	}
+
+	// 6. CI job token: push a brand-new arbitrary container name (admin/frg-ci-runner) and an already-linked container (admin/frg-runner),
+	// while still refusing other repos' names, other repos' linked packages, and existing unlinked packages.
+	if code := admin.pushImage("admin/unlinked-private", "v1", config, layer); code != 201 {
+		t.Fatalf("push unlinked-private: %d", code)
+	}
+	tok, _ := f.Store.CreateRunner(ctx, "link-runner", []string{"x"})
+	rn, _ := f.Store.RunnerByToken(ctx, tok)
+	startJob := func(r *store.Repo, fork bool) *reg {
+		spec, _ := json.Marshal(ci.JobSpec{Key: "j", Name: "j", Image: "x", Fork: fork})
+		if _, err := f.Store.CreateRun(ctx, &store.Run{RepoID: r.ID, Pipeline: "p", Trigger: "push", Ref: "refs/heads/main", SHA: "abc"}, e.admin.ID,
+			[]store.NewJob{{Key: "j", Name: "j", Spec: string(spec)}}); err != nil {
+			t.Fatal(err)
+		}
+		j, err := f.ClaimJob(ctx, rn.ID, []string{"x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &reg{t: t, base: e.srv.URL, user: "frg-job", pass: f.JobToken(j.ID, j.Attempt)}
+	}
+	frgCI := startJob(frgRepo, false)
+	if code := frgCI.pushImage("admin/frg-ci-runner", "dev", config, layer); code != 201 {
+		t.Fatalf("frg CI push brand-new admin/frg-ci-runner = %d, want 201", code)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/frg-ci-runner/manifests/dev", nil, nil); resp.StatusCode != 200 {
+		t.Fatalf("CI-created container should be auto-linked to public admin/frg: %d", resp.StatusCode)
+	}
+	if code := frgCI.pushImage("admin/frg-runner", "dev", config, layer); code != 201 {
+		t.Fatalf("frg CI push already-linked admin/frg-runner = %d, want 201", code)
+	}
+	if code := frgCI.pushImage("admin/secret-repo", "dev", config, layer); code != 403 {
+		t.Errorf("frg CI push to another repo's name = %d, want 403", code)
+	}
+	if code := frgCI.pushImage("admin/unlinked-private", "dev", config, layer); code != 403 {
+		t.Errorf("frg CI push to existing unlinked package = %d, want 403", code)
+	}
+	if code := frgCI.pushImage("admin/unrelated-brand-new", "dev", config, layer); code != 403 {
+		t.Errorf("frg CI push to unrelated brand-new container = %d, want 403", code)
+	}
+	// Once admin links admin/unlinked-private to admin/frg, frg's CI can push to it too.
+	if code := e.api("PATCH", "/api/v1/packages/admin/container/unlinked-private", map[string]any{"repository": "frg"}, nil); code != 200 {
+		t.Fatalf("link unlinked-private to frg: %d", code)
+	}
+	if code := frgCI.pushImage("admin/unlinked-private", "ci", config, layer); code != 201 {
+		t.Errorf("frg CI push to newly linked arbitrary-name container = %d, want 201", code)
+	}
+	secretCI := startJob(secretRepo, false)
+	if code := secretCI.pushImage("admin/frg-ci-runner", "hijack", config, layer); code != 403 {
+		t.Errorf("secret-repo CI push to frg-linked container = %d, want 403", code)
+	}
+	forkCI := startJob(frgRepo, true)
+	if code := forkCI.pushImage("admin/frg-fork-img", "pr", config, layer); code != 403 {
+		t.Errorf("fork PR CI push new container = %d, want 403", code)
+	}
+
+	// 7. Deleting the linked repository unlinks its packages cleanly (ON DELETE SET NULL) instead of deleting them.
+	if err := f.DeleteRepo(ctx, e.admin, frgRepo); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := anon.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 401 {
+		t.Errorf("after deleting linked repo, package should become private (401), got %d", resp.StatusCode)
+	}
+	if resp, _ := admin.do("GET", "/v2/admin/frg-runner/manifests/v1", nil, nil); resp.StatusCode != 200 {
+		t.Errorf("after deleting linked repo, owner should still pull package (200), got %d", resp.StatusCode)
+	}
+}

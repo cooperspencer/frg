@@ -115,6 +115,10 @@ jobs:
             PUSH=1
             printf '%s' "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
           fi
+          SOURCE_LABEL=
+          if [ -n "${FRG_SERVER_URL:-}" ]; then
+            SOURCE_LABEL="--label org.opencontainers.image.source=${FRG_SERVER_URL%/}/${FRG_REPO}"
+          fi
           build() { # target, image
             if [ -n "$PUSH" ]; then
               OUT="--push -t $FRG_REGISTRY/$2:${FRG_TAG:-dev}"
@@ -125,13 +129,13 @@ jobs:
             else
               OUT="--output type=cacheonly"
             fi
-            # shellcheck disable=SC2086 # OUT is several arguments
+            # shellcheck disable=SC2086 # OUT and SOURCE_LABEL are arguments
             docker buildx build --file deploy/Dockerfile --target "$1" \
               --platform linux/amd64,linux/arm64 \
-              --build-arg "VERSION=${FRG_TAG:-$FRG_SHA}" $OUT .
+              --build-arg "VERSION=${FRG_TAG:-$FRG_SHA}" $SOURCE_LABEL $OUT .
           }
           build server "$REPO"
-          build runner "$REPO-runner"
+          build runner "${REPO}-runner"
       - name: Remove the builder and credentials
         if: always
         run: |

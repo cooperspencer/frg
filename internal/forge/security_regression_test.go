@@ -453,7 +453,7 @@ func TestSecurityPackageAccessScopeAndPreStaging(t *testing.T) {
 	pkgWriteGrant, _ := GrantFrom("packages:write", "")
 	adminPkgOnly := *admin
 	adminPkgOnly.Grant = pkgWriteGrant
-	if lvl := f.PackageAccess(ctx, PkgActor{User: &adminPkgOnly}, admin, "unlinked-pkg"); lvl >= store.AccessAdmin {
+	if lvl := f.PackageAccess(ctx, PkgActor{User: &adminPkgOnly}, admin, store.PkgGeneric, "unlinked-pkg"); lvl >= store.AccessAdmin {
 		t.Fatalf("packages:write token got AccessAdmin (%v) on unlinked package", lvl)
 	}
 

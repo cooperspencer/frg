@@ -1245,4 +1245,42 @@ CREATE TABLE mfa_attempts (
 	window_end INTEGER NOT NULL DEFAULT 0
 );
 `,
+	// 50: Explicit package-to-repository linking (like Gitea): packages store
+	// an optional repo_id referencing any repository of the same owner instead
+	// of relying solely on matching the package name to a repository name.
+	`
+ALTER TABLE packages ADD COLUMN repo_id INTEGER REFERENCES repos(id) ON DELETE SET NULL;
+CREATE INDEX packages_repo ON packages(repo_id) WHERE repo_id IS NOT NULL;
+
+UPDATE packages
+SET repo_id = (
+	SELECT r.id FROM repos r
+	WHERE r.owner_id = packages.owner_id
+	  AND LOWER(r.name) = LOWER(
+		CASE
+			WHEN instr(packages.name, '/') > 0 THEN substr(packages.name, 1, instr(packages.name, '/') - 1)
+			ELSE packages.name
+		END
+	  )
+	LIMIT 1
+)
+WHERE repo_id IS NULL AND packages.name NOT LIKE '@%';
+
+UPDATE packages
+SET repo_id = (
+	SELECT r.id FROM repos r
+	JOIN users u ON u.id = r.owner_id
+	WHERE r.owner_id = packages.owner_id
+	  AND LOWER(substr(packages.name, 2, instr(substr(packages.name, 2), '/') - 1)) = LOWER(u.name)
+	  AND LOWER(r.name) = LOWER(
+		CASE
+			WHEN instr(substr(packages.name, instr(packages.name, '/') + 1), '/') > 0
+				THEN substr(packages.name, instr(packages.name, '/') + 1, instr(substr(packages.name, instr(packages.name, '/') + 1), '/') - 1)
+			ELSE substr(packages.name, instr(packages.name, '/') + 1)
+		END
+	  )
+	LIMIT 1
+)
+WHERE repo_id IS NULL AND packages.name LIKE '@%/%';
+`,
 }

@@ -101,7 +101,7 @@ func (f *Forge) PublishNPM(ctx context.Context, actor PkgActor, owner *store.Use
 	if !langpkg.ValidNPMName(pkgName) {
 		return nil, nil, fmt.Errorf("invalid npm package name %q", pkgName)
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessWrite {
 		return nil, nil, ErrForbidden
 	}
 
@@ -232,7 +232,7 @@ func (f *Forge) PublishNPM(ctx context.Context, actor PkgActor, owner *store.Use
 		return nil, nil, err
 	}
 
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgNPM, pkgName)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgNPM, pkgName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -355,7 +355,7 @@ func (f *Forge) NPMPackument(ctx context.Context, actor PkgActor, owner *store.U
 	if !langpkg.ValidNPMName(pkgName) {
 		return nil, ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgNPM, pkgName)
@@ -436,7 +436,7 @@ func (f *Forge) NPMTarball(ctx context.Context, actor PkgActor, owner *store.Use
 	if !langpkg.ValidNPMName(pkgName) || filename == "" || strings.Contains(filename, "/") || strings.Contains(filename, "..") {
 		return nil, ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgNPM, pkgName)
@@ -451,7 +451,7 @@ func (f *Forge) NPMDistTags(ctx context.Context, actor PkgActor, owner *store.Us
 	if !langpkg.ValidNPMName(pkgName) {
 		return nil, ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgNPM, pkgName)
@@ -480,7 +480,7 @@ func (f *Forge) SetNPMDistTag(ctx context.Context, actor PkgActor, owner *store.
 	if !langpkg.ValidSemver(version) {
 		return nil, fmt.Errorf("invalid semver version %q", version)
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgNPM, pkgName)
@@ -506,7 +506,7 @@ func (f *Forge) DeleteNPMDistTag(ctx context.Context, actor PkgActor, owner *sto
 	if !langpkg.ValidNPMName(pkgName) || !langpkg.ValidNPMDistTag(tag) {
 		return ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, pkgName) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgNPM, pkgName) < store.AccessWrite {
 		return ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgNPM, pkgName)
@@ -591,7 +591,7 @@ func (f *Forge) UploadPyPI(ctx context.Context, actor PkgActor, owner *store.Use
 	}
 
 	normName := langpkg.NormalizePyPIName(params.Name)
-	if f.PackageAccess(ctx, actor, owner, normName) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgPyPI, normName) < store.AccessWrite {
 		return nil, nil, ErrForbidden
 	}
 
@@ -618,7 +618,7 @@ func (f *Forge) UploadPyPI(ctx context.Context, actor PkgActor, owner *store.Use
 	unlock := f.LockPackageCommit()
 	defer unlock()
 
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgPyPI, normName)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgPyPI, normName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -684,7 +684,7 @@ func (f *Forge) PyPISimpleRoot(ctx context.Context, actor PkgActor, owner *store
 		return nil, false, err
 	}
 	for _, p := range pkgs {
-		if f.PackageAccess(ctx, actor, owner, p.Name) >= store.AccessRead {
+		if f.PackageAccessFor(ctx, actor, owner, p) >= store.AccessRead {
 			projects = append(projects, p.Name)
 		} else {
 			hasHidden = true
@@ -700,7 +700,7 @@ func (f *Forge) PyPISimpleProject(ctx context.Context, actor PkgActor, owner *st
 		return "", nil, ErrNotFound
 	}
 	normName := langpkg.NormalizePyPIName(rawName)
-	if f.PackageAccess(ctx, actor, owner, normName) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgPyPI, normName) < store.AccessRead {
 		return "", nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgPyPI, normName)
@@ -736,7 +736,7 @@ func (f *Forge) PyPIFile(ctx context.Context, actor PkgActor, owner *store.User,
 		return nil, ErrNotFound
 	}
 	normName := langpkg.NormalizePyPIName(rawName)
-	if f.PackageAccess(ctx, actor, owner, normName) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgPyPI, normName) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgPyPI, normName)
@@ -758,7 +758,7 @@ func (f *Forge) UploadGoModule(ctx context.Context, actor PkgActor, owner *store
 		if expectVer != "" && !langpkg.ValidGoVersion(expectVer) {
 			return nil, nil, fmt.Errorf("invalid Go module version %q", expectVer)
 		}
-		if f.PackageAccess(ctx, actor, owner, expectMod) < store.AccessWrite {
+		if f.PackageAccess(ctx, actor, owner, store.PkgGo, expectMod) < store.AccessWrite {
 			return nil, nil, ErrForbidden
 		}
 	} else if actor.User == nil && actor.JobRepo == nil {
@@ -779,7 +779,7 @@ func (f *Forge) UploadGoModule(ctx context.Context, actor PkgActor, owner *store
 	if err != nil {
 		return nil, nil, err
 	}
-	if f.PackageAccess(ctx, actor, owner, mod) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgGo, mod) < store.AccessWrite {
 		return nil, nil, ErrForbidden
 	}
 
@@ -802,7 +802,7 @@ func (f *Forge) UploadGoModule(ctx context.Context, actor PkgActor, owner *store
 	unlock := f.LockPackageCommit()
 	defer unlock()
 
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgGo, mod)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgGo, mod)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -853,7 +853,7 @@ func (f *Forge) GoModuleList(ctx context.Context, actor PkgActor, owner *store.U
 	if !langpkg.ValidGoModulePath(mod) {
 		return nil, ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, mod) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgGo, mod) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgGo, mod)
@@ -883,7 +883,7 @@ func (f *Forge) GoModuleVersion(ctx context.Context, actor PkgActor, owner *stor
 	if !langpkg.ValidGoModulePath(mod) || !langpkg.ValidGoVersion(ver) {
 		return nil, nil, ErrNotFound
 	}
-	if f.PackageAccess(ctx, actor, owner, mod) < store.AccessRead {
+	if f.PackageAccess(ctx, actor, owner, store.PkgGo, mod) < store.AccessRead {
 		return nil, nil, ErrForbidden
 	}
 	p, err := f.Store.PackageByName(ctx, owner.ID, store.PkgGo, mod)

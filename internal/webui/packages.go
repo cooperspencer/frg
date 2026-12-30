@@ -259,6 +259,11 @@ func (u *UI) pkg(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	me := viewer(r)
+	own := me != nil && acc >= store.AccessAdmin
+	var repos []*store.Repo
+	if own {
+		repos, _ = u.F.LinkableRepos(ctx, me, owner)
+	}
 	return u.render(w, 200, "package", struct {
 		page
 		Pkg        *store.Package
@@ -266,9 +271,10 @@ func (u *UI) pkg(w http.ResponseWriter, r *http.Request) error {
 		Rows       []pkgRow
 		Usage      []usage
 		Linked     *store.Repo
+		Repos      []*store.Repo
 		Write, Own bool // may delete versions, the package
-	}{u.page(r, p.FullName()), p, pkgPath(p), rows, u.pkgUsage(p, rows), u.F.LinkedRepo(ctx, owner, p.Name),
-		me != nil && acc >= store.AccessWrite, me != nil && acc >= store.AccessAdmin})
+	}{u.page(r, p.FullName()), p, pkgPath(p), rows, u.pkgUsage(p, rows), u.F.PackageRepo(ctx, p), repos,
+		me != nil && acc >= store.AccessWrite, own})
 }
 
 // pkgFile downloads one of a package's files.
@@ -300,6 +306,11 @@ func (u *UI) savePkg(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	switch r.PostFormValue("do") {
+	case "link":
+		if _, err := u.F.LinkPackageRepo(ctx, viewer(r), owner, p, line(r, "repo")); err != nil {
+			return err
+		}
+		return see(w, r, pkgPath(p)+"?saved")
 	case "delete-version":
 		v := line(r, "id")
 		if v == "" {

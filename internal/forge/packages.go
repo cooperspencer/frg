@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,12 +24,19 @@ import (
 
 // Package registry
 //
-// Packages belong to a user or organization. A package whose name starts with
-// the name of one of the owner's repositories ("acme/api", "acme/api/worker")
-// is linked to that repository and uses its permissions — pull needs read,
-// push needs write — and the repository's CI jobs may push to it. Packages
-// without such a repository are private to the owner (the user, or the org's
-// members; org owners and site admins may delete).
+// Packages belong to a user or organization and may be linked to any repository
+// of the same owner (via packages.repo_id). Linked packages appear on the
+// repository's Packages tab and use its permissions — pull needs read, push
+// needs write, and the repository's CI jobs may push to them. Unlinked packages
+// are private to the owner (the user, or the org's members; org owners and site
+// admins may manage/delete them).
+//
+// On first creation, a package whose name matches one of the owner's
+// repositories ("acme/api", "acme/api/worker") — or a new package pushed by a
+// repository's CI job — is linked to that repository automatically. Container
+// images pushed with the OCI org.opencontainers.image.source label are also
+// auto-linked when unlinked. Any package can be linked, moved to another repo
+// of the same owner, or unlinked at any time.
 //
 // Content (layers, manifests, files) lives in a content-addressed blob store
 // shared by all packages: data/packages/blobs/sha256/<aa>/<hex>. Unreferenced
@@ -123,9 +132,9 @@ func (f *Forge) packageRepoName(ownerName, pkgName string) string {
 	return first
 }
 
-// LinkedRepo returns the repository a package is linked to, if any: the
-// owner's repository named like the package (or its first segment).
-func (f *Forge) LinkedRepo(ctx context.Context, owner *store.User, name string) *store.Repo {
+// defaultRepoForName returns the owner's repository matching pkgName's default
+// naming convention, if any. Used when creating a brand-new package.
+func (f *Forge) defaultRepoForName(ctx context.Context, owner *store.User, name string) *store.Repo {
 	repoName := f.packageRepoName(owner.Name, name)
 	if repoName == "" {
 		return nil
@@ -134,6 +143,200 @@ func (f *Forge) LinkedRepo(ctx context.Context, owner *store.User, name string) 
 	if err != nil {
 		return nil
 	}
+	return r
+}
+
+// PackageRepo returns the repository package p is explicitly linked to, if any.
+func (f *Forge) PackageRepo(ctx context.Context, p *store.Package) *store.Repo {
+	if p == nil || p.RepoID <= 0 {
+		return nil
+	}
+	r, err := f.Store.RepoByID(ctx, p.RepoID)
+	if err != nil || r.OwnerID != p.OwnerID {
+		return nil
+	}
+	return r
+}
+
+// ciCanCreatePackage reports whether a running non-fork CI job may create a
+// brand-new package (when no package or repository of that name exists yet).
+// Container images prefixed with "<repo>-" (e.g. frg-runner for repo frg) are
+// permitted so a repo's pipeline can publish companion images on its first run
+// without allowing arbitrary namespace squatting; other names can be pushed
+// once linked to the repository.
+func ciCanCreatePackage(a PkgActor, owner *store.User, typ, name string) bool {
+	if a.JobRepo == nil || a.JobFork || a.JobRepo.OwnerID != owner.ID {
+		return false
+	}
+	return typ == store.PkgContainer && strings.HasPrefix(strings.ToLower(name), strings.ToLower(a.JobRepo.Name)+"-")
+}
+
+// EnsurePackage returns the package (owner, typ, name), creating it on first
+// use. A newly created package is linked to the matching repository by name if
+// one exists, or to the pushing CI job's repository when ciCanCreatePackage
+// allows it; otherwise it starts unlinked (private to owner).
+func (f *Forge) EnsurePackage(ctx context.Context, a PkgActor, owner *store.User, typ, name string) (*store.Package, error) {
+	var repoID int64
+	if r := f.defaultRepoForName(ctx, owner, name); r != nil {
+		repoID = r.ID
+	} else if ciCanCreatePackage(a, owner, typ, name) {
+		repoID = a.JobRepo.ID
+	}
+	return f.Store.EnsurePackageWithRepo(ctx, owner.ID, typ, name, repoID)
+}
+
+// LinkPackageRepo links package p to owner/repoName, or unlinks it when
+// repoName is empty. The caller must have admin access on the package and (when
+// linking) admin access on the target repository, which must belong to owner.
+func (f *Forge) LinkPackageRepo(ctx context.Context, actor, owner *store.User, p *store.Package, repoName string) (*store.Repo, error) {
+	if actor == nil || actor.Suspended || owner == nil || p == nil || p.OwnerID != owner.ID {
+		return nil, ErrForbidden
+	}
+	if actor.Grant != nil && !actor.Grant.Allows(store.ScopePackages, store.AccessWrite) {
+		return nil, ErrForbidden
+	}
+	if f.PackageAccessFor(ctx, PkgActor{User: actor}, owner, p) < store.AccessAdmin {
+		return nil, ErrForbidden
+	}
+	repoName = strings.TrimSpace(repoName)
+	if repoName == "" {
+		if err := f.Store.SetPackageRepo(ctx, p.ID, 0); err != nil {
+			return nil, err
+		}
+		p.RepoID = 0
+		f.audit(actor).Str("package", p.FullName()).Str("type", p.Type).Msg("package unlinked from repository")
+		return nil, nil
+	}
+	if o, n, ok := strings.Cut(strings.Trim(repoName, "/"), "/"); ok {
+		if !strings.EqualFold(o, owner.Name) {
+			return nil, fmt.Errorf("package can only be linked to a repository owned by %s", owner.Name)
+		}
+		repoName = n
+	}
+	r, err := f.Store.RepoByName(ctx, owner.Name, repoName)
+	if err != nil {
+		return nil, err
+	}
+	if r.OwnerID != owner.ID || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+		return nil, ErrForbidden
+	}
+	if err := f.Store.SetPackageRepo(ctx, p.ID, r.ID); err != nil {
+		return nil, err
+	}
+	p.RepoID = r.ID
+	f.audit(actor).Str("package", p.FullName()).Str("type", p.Type).Str("repo", r.FullName()).Msg("package linked to repository")
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "package", actor.Name+" linked package "+p.FullName())
+	return r, nil
+}
+
+// LinkableRepos lists repositories owned by owner that actor can link packages to.
+func (f *Forge) LinkableRepos(ctx context.Context, actor, owner *store.User) ([]*store.Repo, error) {
+	if actor == nil || owner == nil {
+		return nil, nil
+	}
+	rs, err := f.VisibleRepos(ctx, actor)
+	if err != nil {
+		return nil, err
+	}
+	var out []*store.Repo
+	for _, r := range rs {
+		if r.OwnerID == owner.ID && f.AccessLevel(ctx, actor, r) >= store.AccessAdmin {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+func hostOf(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if strings.Contains(raw, "://") {
+		if u, err := url.Parse(raw); err == nil {
+			return strings.ToLower(u.Hostname())
+		}
+		return ""
+	}
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(raw)
+}
+
+func parseSourceRepoURL(raw string) (host, owner, repo string, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", "", "", false
+	}
+	var path string
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", "", "", false
+		}
+		host = strings.ToLower(u.Hostname())
+		path = u.Path
+	} else if at := strings.IndexByte(raw, '@'); at >= 0 {
+		rest := raw[at+1:]
+		h, p, has := strings.Cut(rest, ":")
+		if !has {
+			return "", "", "", false
+		}
+		host = strings.ToLower(h)
+		path = p
+	} else {
+		return "", "", "", false
+	}
+	path = strings.Trim(path, "/")
+	path = strings.TrimSuffix(path, ".git")
+	o, r, has := strings.Cut(path, "/")
+	if !has || o == "" || r == "" || strings.Contains(r, "/") {
+		return "", "", "", false
+	}
+	return host, o, r, true
+}
+
+// AutoLinkOCIContainer links an unlinked container package to the repository
+// referenced by its OCI org.opencontainers.image.source label/annotation when
+// the URL points to a repository on this server owned by owner and actor has
+// write access to that repository.
+func (f *Forge) AutoLinkOCIContainer(ctx context.Context, a PkgActor, owner *store.User, p *store.Package, sourceURL string, extraHosts ...string) *store.Repo {
+	if p == nil || p.RepoID > 0 || owner == nil || sourceURL == "" {
+		return nil
+	}
+	srcHost, srcOwner, srcRepo, ok := parseSourceRepoURL(sourceURL)
+	if !ok || !strings.EqualFold(srcOwner, owner.Name) {
+		return nil
+	}
+	matchedHost := false
+	for _, cand := range append([]string{f.Cfg.HTTP.PublicURL, f.Cfg.RegistryHost()}, extraHosts...) {
+		if h := hostOf(cand); h != "" && h == srcHost {
+			matchedHost = true
+			break
+		}
+	}
+	if !matchedHost {
+		return nil
+	}
+	r, err := f.Store.RepoByName(ctx, owner.Name, srcRepo)
+	if err != nil || r.OwnerID != owner.ID {
+		return nil
+	}
+	var allowed bool
+	switch {
+	case a.JobRepo != nil:
+		allowed = !a.JobFork && a.JobRepo.ID == r.ID
+	case a.User != nil:
+		allowed = f.AccessLevel(ctx, a.User, r) >= store.AccessWrite
+	}
+	if !allowed {
+		return nil
+	}
+	if err := f.Store.SetPackageRepo(ctx, p.ID, r.ID); err != nil {
+		return nil
+	}
+	p.RepoID = r.ID
 	return r
 }
 
@@ -180,9 +383,29 @@ func (f *Forge) CanStagePackageUpload(ctx context.Context, a PkgActor, owner *st
 	return false
 }
 
-// PackageAccess is a's permission on package owner/name.
-func (f *Forge) PackageAccess(ctx context.Context, a PkgActor, owner *store.User, name string) store.Access {
-	repo := f.LinkedRepo(ctx, owner, name)
+// PackageAccessFor is a's permission on an existing package p owned by owner.
+func (f *Forge) PackageAccessFor(ctx context.Context, a PkgActor, owner *store.User, p *store.Package) store.Access {
+	return f.packageAccessWithGrant(ctx, a, owner, f.PackageRepo(ctx, p))
+}
+
+// PackageAccess is a's permission on package (owner, typ, name). If the
+// package already exists, its explicit repository link (repo_id) governs
+// access; otherwise default name matching (or the pushing CI job's repository
+// under the same owner when no other repository has that name) applies.
+func (f *Forge) PackageAccess(ctx context.Context, a PkgActor, owner *store.User, typ, name string) store.Access {
+	if typ != "" {
+		if p, err := f.Store.PackageByName(ctx, owner.ID, typ, name); err == nil {
+			return f.PackageAccessFor(ctx, a, owner, p)
+		}
+	}
+	repo := f.defaultRepoForName(ctx, owner, name)
+	if repo == nil && ciCanCreatePackage(a, owner, typ, name) {
+		repo = a.JobRepo
+	}
+	return f.packageAccessWithGrant(ctx, a, owner, repo)
+}
+
+func (f *Forge) packageAccessWithGrant(ctx context.Context, a PkgActor, owner *store.User, repo *store.Repo) store.Access {
 	if a.User != nil && a.User.Grant != nil {
 		g := a.User.Grant
 		// tokens: limited by the packages scope and their repositories, but
@@ -252,7 +475,7 @@ func (f *Forge) VisiblePackages(ctx context.Context, a PkgActor, owner *store.Us
 			}
 			owners[p.OwnerID] = o
 		}
-		if f.PackageAccess(ctx, a, o, p.Name) >= store.AccessRead {
+		if f.PackageAccessFor(ctx, a, o, p) >= store.AccessRead {
 			out = append(out, p)
 		}
 	}
@@ -261,26 +484,12 @@ func (f *Forge) VisiblePackages(ctx context.Context, a PkgActor, owner *store.Us
 
 // RepoPackages lists the packages linked to repository r.
 func (f *Forge) RepoPackages(ctx context.Context, r *store.Repo) ([]*store.Package, error) {
-	all, err := f.Store.Packages(ctx, r.OwnerID)
-	if err != nil {
-		return nil, err
-	}
-	var out []*store.Package
-	for _, p := range all {
-		if strings.EqualFold(f.packageRepoName(r.Owner, p.Name), r.Name) {
-			out = append(out, p)
-		}
-	}
-	return out, nil
+	return f.Store.PackagesByRepo(ctx, r.ID)
 }
 
 // PackageEvent records activity on the linked repository, if there is one.
 func (f *Forge) PackageEvent(ctx context.Context, p *store.Package, a PkgActor, msg string) {
-	owner, err := f.Store.UserByID(ctx, p.OwnerID)
-	if err != nil {
-		return
-	}
-	if r := f.LinkedRepo(ctx, owner, p.Name); r != nil {
+	if r := f.PackageRepo(ctx, p); r != nil {
 		f.Store.RecordEvent(ctx, r.ID, a.UserID(), "package", a.Name()+" "+msg)
 	}
 }
@@ -622,7 +831,7 @@ func (f *Forge) CommitOCIManifestLocked(ctx context.Context, ownerID int64, body
 
 // UploadGeneric ingests a generic package file with quota enforcement.
 func (f *Forge) UploadGeneric(ctx context.Context, actor PkgActor, owner *store.User, name, ver, filename string, body io.Reader, replace bool) (*store.PkgFile, *store.Package, error) {
-	if f.PackageAccess(ctx, actor, owner, name) < store.AccessWrite {
+	if f.PackageAccess(ctx, actor, owner, store.PkgGeneric, name) < store.AccessWrite {
 		return nil, nil, ErrForbidden
 	}
 	if !replace {
@@ -644,7 +853,7 @@ func (f *Forge) UploadGeneric(ctx context.Context, actor PkgActor, owner *store.
 
 	unlock := f.LockPackageCommit()
 	defer unlock()
-	p, err := f.Store.EnsurePackage(ctx, owner.ID, store.PkgGeneric, name)
+	p, err := f.EnsurePackage(ctx, actor, owner, store.PkgGeneric, name)
 	if err != nil {
 		os.Remove(tmp)
 		return nil, nil, err
@@ -870,7 +1079,7 @@ func (f *Forge) LockPackages() func() {
 // ------------------------------------------------------------------ deletes
 
 func (f *Forge) DeletePackage(ctx context.Context, a PkgActor, owner *store.User, p *store.Package) error {
-	if f.PackageAccess(ctx, a, owner, p.Name) < store.AccessAdmin {
+	if f.PackageAccessFor(ctx, a, owner, p) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	if err := f.Store.DeletePackage(ctx, p.ID); err != nil {
@@ -883,7 +1092,7 @@ func (f *Forge) DeletePackage(ctx context.Context, a PkgActor, owner *store.User
 // DeletePackageVersion removes a container tag, or a generic version (or one
 // of its files if file is set).
 func (f *Forge) DeletePackageVersion(ctx context.Context, a PkgActor, owner *store.User, p *store.Package, version, file string) error {
-	if f.PackageAccess(ctx, a, owner, p.Name) < store.AccessWrite {
+	if f.PackageAccessFor(ctx, a, owner, p) < store.AccessWrite {
 		return ErrForbidden
 	}
 	var err error
@@ -1387,10 +1596,6 @@ func (f *Forge) ResolvePackage(ctx context.Context, a PkgActor, full, typ string
 	if err != nil {
 		return nil, nil, 0, ErrNotFound
 	}
-	acc := f.PackageAccess(ctx, a, owner, name)
-	if acc < store.AccessRead {
-		return nil, nil, 0, ErrNotFound
-	}
 	types := []string{
 		store.PkgContainer, store.PkgGeneric,
 		store.PkgDebian, store.PkgRPM, store.PkgAlpine,
@@ -1399,21 +1604,27 @@ func (f *Forge) ResolvePackage(ctx context.Context, a PkgActor, full, typ string
 	if typ != "" {
 		types = []string{typ}
 	}
-	var found []*store.Package
+	type match struct {
+		pkg *store.Package
+		acc store.Access
+	}
+	var found []match
 	for _, t := range types {
 		if p, err := f.Store.PackageByName(ctx, owner.ID, t, name); err == nil {
-			found = append(found, p)
+			if acc := f.PackageAccessFor(ctx, a, owner, p); acc >= store.AccessRead {
+				found = append(found, match{pkg: p, acc: acc})
+			}
 		}
 	}
 	switch len(found) {
 	case 0:
 		return nil, nil, 0, ErrNotFound
 	case 1:
-		return found[0], owner, acc, nil
+		return found[0].pkg, owner, found[0].acc, nil
 	}
 	var names []string
-	for _, p := range found {
-		names = append(names, p.Type)
+	for _, m := range found {
+		names = append(names, m.pkg.Type)
 	}
 	return nil, nil, 0, fmt.Errorf("multiple package types (%s) are named %s; pass --type", strings.Join(names, ", "), full)
 }

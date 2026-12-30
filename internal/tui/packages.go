@@ -115,7 +115,7 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 		if owner == nil {
 			return store.AccessNone
 		}
-		return f.PackageAccess(c, ctx.pkgActor(), owner, p.Name)
+		return f.PackageAccessFor(c, ctx.pkgActor(), owner, p)
 	}
 	var t *Tab
 	var tabs []*Tab
@@ -185,16 +185,35 @@ func newPackagePage(ctx *Ctx, p *store.Package) Page {
 			how = st.Subtle.Render("download ") + st.Accent.Render("curl -LO "+f.GenericURL(p, "<version>", "<file>"))
 		}
 		link := st.Subtle.Render("not linked to a repository (private to " + p.Owner + ")")
-		if owner != nil {
-			if r := f.LinkedRepo(c, owner, p.Name); r != nil {
-				link = st.Subtle.Render("linked to ") + st.Bold.Render(r.FullName()) + st.Subtle.Render(" (uses its permissions)")
-			}
+		if r := f.PackageRepo(c, p); r != nil {
+			link = st.Subtle.Render("linked to ") + st.Bold.Render(r.FullName()) + st.Subtle.Render(" (uses its permissions)")
 		}
 		return " " + how + "\n " + link
 	}
-	t.Keys = []Key{{"d", "delete tag/file"}, {"D", "delete version"}, {"X", "delete package"}}
+	t.Keys = []Key{{"l", "link repo"}, {"d", "delete tag/file"}, {"D", "delete version"}, {"X", "delete package"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
+		case "l":
+			if access() < store.AccessAdmin || ctx.User == nil {
+				return toastErr(fmt.Errorf("only admins of %s can change the repository link", p.Owner)), true
+			}
+			cur := ""
+			if r := f.PackageRepo(c, p); r != nil {
+				cur = r.Name
+			}
+			return push(NewForm(ctx, "Link "+p.FullName()+" to a repository",
+				[]*Field{{Label: "Repository of " + p.Owner + " (blank to unlink)", Value: cur, Placeholder: "repo"}},
+				func(v map[string]string) (tea.Cmd, error) {
+					r, err := f.LinkPackageRepo(c, ctx.User, owner, p, v["Repository of "+p.Owner+" (blank to unlink)"])
+					if err != nil {
+						return nil, err
+					}
+					msg := "unlinked from repository"
+					if r != nil {
+						msg = "linked to " + r.FullName()
+					}
+					return tea.Sequence(pop, refreshCmd, toast(msg)), nil
+				})), true
 		case "d", "D":
 			if row == nil {
 				return nil, true

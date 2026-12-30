@@ -143,3 +143,67 @@ func TestNoCopyNoMigration(t *testing.T) {
 		s.Close()
 	})
 }
+
+func TestMigration50BackfillsPackageRepoLinks(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frg.db")
+	ctx := context.Background()
+	var frgID, apiID int64
+	at(t, migrations[:49], func() {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		alice, err := s.CreateUser(ctx, "alice", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r1, err := s.CreateRepo(ctx, alice.ID, "frg", "", false, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2, err := s.CreateRepo(ctx, alice.ID, "api", "", false, 0, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		frgID, apiID = r1.ID, r2.ID
+		for _, p := range []struct{ typ, name string }{
+			{PkgContainer, "frg"},
+			{PkgContainer, "frg/runner"},
+			{PkgContainer, "standalone"},
+			{PkgNPM, "@alice/api"},
+		} {
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO packages(owner_id,type,name,created_at,updated_at) VALUES (?,?,?,?,?)`,
+				alice.ID, p.typ, p.name, 1, 1); err != nil {
+				t.Fatalf("insert %s/%s: %v", p.typ, p.name, err)
+			}
+		}
+	})
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("upgrade to latest: %v", err)
+	}
+	defer s.Close()
+	alice, err := s.UserByName(ctx, "alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		typ, name string
+		wantRepo  int64
+	}{
+		{PkgContainer, "frg", frgID},
+		{PkgContainer, "frg/runner", frgID},
+		{PkgContainer, "standalone", 0},
+		{PkgNPM, "@alice/api", apiID},
+	} {
+		p, err := s.PackageByName(ctx, alice.ID, tc.typ, tc.name)
+		if err != nil {
+			t.Fatalf("PackageByName(%s, %s): %v", tc.typ, tc.name, err)
+		}
+		if p.RepoID != tc.wantRepo {
+			t.Errorf("%s %s: RepoID = %d, want %d", tc.typ, tc.name, p.RepoID, tc.wantRepo)
+		}
+	}
+}

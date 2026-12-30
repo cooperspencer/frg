@@ -11,6 +11,7 @@ import (
 type packageCmds struct {
 	List   packageListCmd   `cmd:"" help:"List packages you can see."`
 	Show   packageShowCmd   `cmd:"" help:"Show tags (images) or versions and files."`
+	Link   packageLinkCmd   `cmd:"" help:"Link a package to a repository of the same owner (or --unlink)."`
 	Usage  packageUsageCmd  `cmd:"" help:"Show package storage usage, quota and retention policy."`
 	Quota  packageQuotaCmd  `cmd:"" help:"Set per-owner package storage quota and retention overrides (admin)."`
 	Rm     packageRmCmd     `cmd:"" help:"Delete a tag, version or file, or the whole package."`
@@ -57,6 +58,9 @@ func (x *packageShowCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "%s (%s)\n", p.FullName(), p.Type)
+	if r := c.F.PackageRepo(c.Ctx, p); r != nil {
+		fmt.Fprintf(c.Out, "linked: %s\n", r.FullName())
+	}
 	switch p.Type {
 	case store.PkgContainer:
 		ref := c.F.ImageRef(p)
@@ -153,6 +157,40 @@ func linuxChannel(typ string, f *store.LinuxPkgFile) string {
 		return f.Distribution
 	}
 	return ""
+}
+
+type packageLinkCmd struct {
+	Type    string `enum:"container,generic,debian,rpm,alpine,npm,pypi,go," default:"" help:"Package type when multiple exist."`
+	Unlink  bool   `help:"Remove the repository link (makes the package private to its owner)."`
+	Package string `arg:"" placeholder:"owner/name"`
+	Repo    string `arg:"" optional:"" placeholder:"repo" help:"Repository name (or owner/repo) to link to."`
+}
+
+func (x *packageLinkCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	if !x.Unlink && strings.TrimSpace(x.Repo) == "" {
+		return fmt.Errorf("specify a repository name to link to, or pass --unlink")
+	}
+	p, owner, _, err := c.F.ResolvePackage(c.Ctx, c.pkgActor(), x.Package, x.Type)
+	if err != nil {
+		return err
+	}
+	target := x.Repo
+	if x.Unlink {
+		target = ""
+	}
+	r, err := c.F.LinkPackageRepo(c.Ctx, c.User, owner, p, target)
+	if err != nil {
+		return err
+	}
+	if r == nil {
+		fmt.Fprintf(c.Out, "unlinked %s (%s)\n", p.FullName(), p.Type)
+	} else {
+		fmt.Fprintf(c.Out, "linked %s (%s) -> %s\n", p.FullName(), p.Type, r.FullName())
+	}
+	return nil
 }
 
 type packageRmCmd struct {

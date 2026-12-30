@@ -44,6 +44,7 @@ func (s *Server) packageRoutes(mux *http.ServeMux) {
 	h("PUT /api/v1/packages/{owner}/quota", "site-admin", s.setPackageQuota)
 	h("POST /api/v1/packages/gc", "site-admin", s.packageGC)
 	h("GET /api/v1/packages/{owner}/{type}/{name...}", "packages:read", s.getPackage)
+	h("PATCH /api/v1/packages/{owner}/{type}/{name...}", "packages:write", s.linkPackage)
 }
 
 type genericReq struct {
@@ -75,7 +76,7 @@ func (s *Server) genericHandler(fn genericFunc) http.HandlerFunc {
 		}
 		lvl := store.AccessNone
 		if q.owner, err = s.F.Store.UserByName(r.Context(), r.PathValue("owner")); err == nil {
-			lvl = s.F.PackageAccess(r.Context(), a, q.owner, q.name)
+			lvl = s.F.PackageAccess(r.Context(), a, q.owner, store.PkgGeneric, q.name)
 		}
 		if lvl < need {
 			switch {
@@ -165,10 +166,8 @@ type packageJSON struct {
 
 func (s *Server) toPackageJSON(r *http.Request, p *store.Package) packageJSON {
 	out := packageJSON{Owner: p.Owner, Name: p.Name, Type: p.Type, UpdatedAt: p.UpdatedAt}
-	if o, err := s.F.Store.UserByID(r.Context(), p.OwnerID); err == nil {
-		if repo := s.F.LinkedRepo(r.Context(), o, p.Name); repo != nil {
-			out.Repo = repo.FullName()
-		}
+	if repo := s.F.PackageRepo(r.Context(), p); repo != nil {
+		out.Repo = repo.FullName()
 	}
 	return out
 }
@@ -195,15 +194,7 @@ func (s *Server) listPackages(w http.ResponseWriter, r *http.Request, u *store.U
 
 func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	ctx := r.Context()
-	owner, err := s.F.Store.UserByName(ctx, r.PathValue("owner"))
-	if err != nil {
-		return err
-	}
-	name := r.PathValue("name")
-	if s.F.PackageAccess(ctx, forge.PkgActor{User: u}, owner, name) < store.AccessRead {
-		return store.ErrNotFound
-	}
-	p, err := s.F.Store.PackageByName(ctx, owner.ID, r.PathValue("type"), name)
+	p, _, _, err := s.F.ResolvePackage(ctx, forge.PkgActor{User: u}, r.PathValue("owner")+"/"+r.PathValue("name"), r.PathValue("type"))
 	if err != nil {
 		return err
 	}
@@ -318,6 +309,28 @@ func (s *Server) getPackage(w http.ResponseWriter, r *http.Request, u *store.Use
 		out["files"] = fs
 	}
 	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) linkPackage(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if u == nil {
+		return errUnauthorized
+	}
+	ctx := r.Context()
+	p, owner, _, err := s.F.ResolvePackage(ctx, forge.PkgActor{User: u}, r.PathValue("owner")+"/"+r.PathValue("name"), r.PathValue("type"))
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Repository string `json:"repository"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if _, err := s.F.LinkPackageRepo(ctx, u, owner, p, req.Repository); err != nil {
+		return err
+	}
+	writeJSON(w, 200, s.toPackageJSON(r, p))
 	return nil
 }
 

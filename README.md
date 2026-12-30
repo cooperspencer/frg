@@ -1012,12 +1012,16 @@ version, over plain HTTP), **signed Linux package repositories** for **Debian/Ub
 registries** for **npm**, **PyPI** (PEP 503 / PEP 691 + `twine`), and **Go modules** (`GOPROXY`).
 Content is deduplicated in one blob store under `data/packages/`.
 
-**Ownership and permissions.** Packages belong to a user or organization. A package named after
-one of the owner's repositories — `acme/api`, or `acme/api/worker` — is *linked* to it and uses its
-permissions: pull needs read (so public repos give public packages), push needs write, and the
-repository's CI jobs can push. A package without such a repository is private to its owner (the
-user, or the org's members). Linux repository metadata (`InRelease`, `repomd.xml`, `APKINDEX.tar.gz`)
-is generated per owner and filtered to only the packages the requester can read.
+**Ownership and permissions.** Packages belong to a user or organization and can be *linked* to
+any repository of the same owner (in the package's Web UI page, TUI `l`, `ssh host package link`,
+or `PATCH /api/v1/packages/{owner}/{type}/{name}`). Linked packages appear under that repository's
+Packages tab and use its permissions: pull needs read (so public repos give public packages), push
+needs write, and the repository's CI jobs can push. On first push, packages named after one of the
+owner's repositories (`acme/api`, `acme/api/worker`), new packages pushed by a repository's CI job
+(e.g. `acme/api-runner`), and container images carrying the `org.opencontainers.image.source` label
+link automatically; unlinked packages are private to their owner (the user, or the org's members).
+Linux repository metadata (`InRelease`, `repomd.xml`, `APKINDEX.tar.gz`) is generated per owner and
+filtered to only the packages the requester can read.
 
 ```sh
 # containers: log in with your username and an API token (Account tab → t, or `ssh host token create`)
@@ -1093,8 +1097,9 @@ export GOPROXY="https://git.example.com/api/packages/acme/go,direct"
 go get example.com/MyMod@v1.4.0
 ```
 
-Browse them in the TUI (Home › Packages, or a repository's Packages tab: `d` delete a tag/file,
-`D` a version, `X` the package) or with `ssh host package list|show|usage|quota|rm|key|expire|gc`.
+Browse them in the TUI (Home › Packages, or a repository's Packages tab: `l` link/unlink repo,
+`d` delete a tag/file, `D` a version, `X` the package) or with
+`ssh host package list|show|link|usage|quota|rm|key|expire|gc`.
 
 **OCI Referrers (OCI Distribution Spec 1.1).** Container manifests and image indexes pushed with a
 `subject` field (such as SBOMs, cosign signatures, or provenance attestations pushed by `oras`,

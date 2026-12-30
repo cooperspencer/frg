@@ -38,6 +38,7 @@ type Package struct {
 	ID        int64
 	OwnerID   int64
 	Owner     string
+	RepoID    int64 // 0 when not linked to a repository
 	Type      string
 	Name      string
 	CreatedAt time.Time
@@ -46,12 +47,12 @@ type Package struct {
 
 func (p *Package) FullName() string { return p.Owner + "/" + p.Name }
 
-const pkgSelect = `SELECT p.id, p.owner_id, u.name, p.type, p.name, p.created_at, p.updated_at FROM packages p JOIN users u ON u.id=p.owner_id`
+const pkgSelect = `SELECT p.id, p.owner_id, u.name, COALESCE(p.repo_id, 0), p.type, p.name, p.created_at, p.updated_at FROM packages p JOIN users u ON u.id=p.owner_id`
 
 func scanPackage(sc interface{ Scan(...any) error }) (*Package, error) {
 	var p Package
 	var c, u int64
-	if err := sc.Scan(&p.ID, &p.OwnerID, &p.Owner, &p.Type, &p.Name, &c, &u); err != nil {
+	if err := sc.Scan(&p.ID, &p.OwnerID, &p.Owner, &p.RepoID, &p.Type, &p.Name, &c, &u); err != nil {
 		return nil, notFound(err)
 	}
 	p.CreatedAt, p.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
@@ -83,14 +84,46 @@ func (s *Store) PackageByID(ctx context.Context, id int64) (*Package, error) {
 	return scanPackage(s.read.QueryRowContext(ctx, pkgSelect+` WHERE p.id=?`, id))
 }
 
-// EnsurePackage returns the package, creating it on first use.
+// EnsurePackage returns the package, creating it on first use (unlinked).
 func (s *Store) EnsurePackage(ctx context.Context, ownerID int64, typ, name string) (*Package, error) {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO packages(owner_id,type,name,created_at,updated_at) VALUES (?,?,?,?,?)
-		ON CONFLICT(owner_id,type,name) DO NOTHING`, ownerID, typ, name, now(), now())
+	return s.EnsurePackageWithRepo(ctx, ownerID, typ, name, 0)
+}
+
+// EnsurePackageWithRepo returns the package, creating it on first use with
+// repoID as its initial linked repository (0 for unlinked). If the package
+// already exists, its existing repo_id is left unchanged.
+func (s *Store) EnsurePackageWithRepo(ctx context.Context, ownerID int64, typ, name string, repoID int64) (*Package, error) {
+	var rid any
+	if repoID > 0 {
+		rid = repoID
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO packages(owner_id,repo_id,type,name,created_at,updated_at) VALUES (?,?,?,?,?,?)
+		ON CONFLICT(owner_id,type,name) DO NOTHING`, ownerID, rid, typ, name, now(), now())
 	if err != nil {
 		return nil, err
 	}
 	return s.PackageByName(ctx, ownerID, typ, name)
+}
+
+// SetPackageRepo links a package to repoID, or unlinks it when repoID <= 0.
+func (s *Store) SetPackageRepo(ctx context.Context, pkgID, repoID int64) error {
+	var rid any
+	if repoID > 0 {
+		rid = repoID
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE packages SET repo_id=? WHERE id=?`, rid, pkgID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// PackagesByRepo lists packages linked to repository repoID.
+func (s *Store) PackagesByRepo(ctx context.Context, repoID int64) ([]*Package, error) {
+	return s.queryPackages(ctx, pkgSelect+` WHERE p.repo_id=? ORDER BY p.name, p.type`, repoID)
 }
 
 // Packages lists packages, all of them for ownerID 0.
