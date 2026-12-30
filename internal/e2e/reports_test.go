@@ -17,6 +17,8 @@ import (
 )
 
 func TestPullRequestReportsAcrossInterfaces(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(cfg *config.Config) {
 		cfg.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}}
 	})
@@ -224,6 +226,8 @@ jobs:
 }
 
 func TestSecurityReportsAcrossInterfaces(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(cfg *config.Config) {
 		cfg.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}}
 	})

@@ -9,6 +9,8 @@ import (
 )
 
 func TestPipelineIncludes(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	a.f.Cfg.AnonymousRead = true
 	ctx := t.Context()

@@ -92,6 +92,8 @@ func execE2ESQL(t *testing.T, f *forge.Forge, query string, args ...any) {
 }
 
 func TestNPMRegistry(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -287,6 +289,8 @@ func postPyPI(t *testing.T, baseURL, user, pass, path string, fields map[string]
 }
 
 func TestPyPIRegistry(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -429,6 +433,8 @@ func TestPyPIRegistry(t *testing.T) {
 }
 
 func TestGoModuleProxy(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

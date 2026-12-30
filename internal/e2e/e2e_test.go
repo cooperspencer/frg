@@ -185,6 +185,8 @@ jobs:
 `
 
 func TestEndToEnd(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -336,6 +338,8 @@ func TestEndToEnd(t *testing.T) {
 }
 
 func TestCancelAndRerun(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -407,6 +411,8 @@ jobs:
 }
 
 func TestPermissions(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

@@ -21,6 +21,8 @@ import (
 // across runs, API, SSH CLI, Web UI, and TUI, while historical runs with
 // stored warnings remain readable for backward compatibility.
 func TestPipelineStrictValidation(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}} })
 	ctx := context.Background()
 	r, err := e.f.CreateRepo(ctx, e.admin, "admin", "app", "", false)

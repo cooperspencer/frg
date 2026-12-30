@@ -53,6 +53,8 @@ func apiJSON(t *testing.T, method, url, bearer string, body any) (int, []byte) {
 }
 
 func TestDistributedRunnerManagementAPI(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 
@@ -226,6 +228,8 @@ func TestDistributedRunnerManagementAPI(t *testing.T) {
 }
 
 func TestRunnerGracefulDrainAndRedactionE2E(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 

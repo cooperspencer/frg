@@ -13,6 +13,8 @@ import (
 // another one with ".." between encoded slashes, which ServeMux doesn't
 // clean.
 func TestEncodedTraversal(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	e.f.Cfg.AnonymousRead = true
 	for name, private := range map[string]bool{"pub": false, "priv": true} {

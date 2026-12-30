@@ -21,6 +21,8 @@ import (
 // TestProtectedRunnerEndToEnd: a shell runner without an entry in the config
 // serves the repository it was given, and only runs on its protected branch.
 func TestProtectedRunnerEndToEnd(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = nil })
 	ctx := context.Background()
 	f := e.f
@@ -89,6 +91,8 @@ func TestProtectedRunnerEndToEnd(t *testing.T) {
 
 // TestRunnerAccessEverywhere: SSH commands and API show and change it.
 func TestRunnerAccessEverywhere(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"box": {"admin/app"}} })
 	ctx := context.Background()
 	f := e.f

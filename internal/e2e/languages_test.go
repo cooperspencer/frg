@@ -11,6 +11,8 @@ import (
 )
 
 func TestRepoLanguagesAcrossInterfaces(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	if _, err := e.f.CreateRepo(ctx, e.admin, "admin", "polyglot", "multi-language repo", false); err != nil {

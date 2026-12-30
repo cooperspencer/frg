@@ -12,6 +12,8 @@ import (
 // TestGitOptionInjection: user-supplied refs must never be parsed as git
 // options (here `git log --output=<file>` would write a file on the server).
 func TestGitOptionInjection(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	if c := e.api("POST", "/api/v1/repos", map[string]any{"name": "pub"}, nil); c != 201 {

@@ -14,6 +14,8 @@ import (
 // TestBoard: the kanban board places issues, closes and reopens them through
 // the done column, keeps an order, and checks permissions.
 func TestBoard(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f, admin := e.f, e.admin

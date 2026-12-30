@@ -14,6 +14,8 @@ import (
 
 // TestCreateRefs: branches and tags created from the forge (TUI, CLI, API).
 func TestCreateRefs(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

@@ -12,6 +12,8 @@ import (
 // TestCommitAccounts: commits show the author's account, not just the name
 // that git has for them.
 func TestCommitAccounts(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

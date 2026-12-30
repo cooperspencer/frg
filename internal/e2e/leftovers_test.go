@@ -31,7 +31,10 @@ func runRunnerProcess() int {
 // TestKilledRunnerShell and TestKilledRunnerDocker: a runner is killed during a
 // job. The next one removes what it left, and touches nothing of a runner that
 // is still working in the same directory.
-func TestKilledRunnerShell(t *testing.T) { testKilledRunner(t, "shell", "") }
+func TestKilledRunnerShell(t *testing.T) {
+	t.Parallel()
+	testKilledRunner(t, "shell", "")
+}
 
 func TestKilledRunnerDocker(t *testing.T) { testKilledRunner(t, "docker", dockerCLI(t)) }
 

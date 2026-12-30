@@ -20,6 +20,8 @@ import (
 // TestScopedTokens: tokens are limited by their scopes, their repositories
 // and their expiry, over the API, git, LFS and the package registry.
 func TestScopedTokens(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

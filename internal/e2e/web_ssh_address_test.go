@@ -14,6 +14,8 @@ import (
 // TestSSHAddressHidden: over HTTP, only authenticated callers learn where SSH
 // listens, with and without the web UI.
 func TestSSHAddressHidden(t *testing.T) {
+	t.Parallel()
+
 	for _, ui := range []bool{true, false} {
 		e := webEnv(t, func(c *config.Config) {
 			c.Web.Enabled = ui

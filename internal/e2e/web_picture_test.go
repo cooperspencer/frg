@@ -36,6 +36,8 @@ func (b *browser) upload(base, name, next string, file []byte) (int, string, str
 }
 
 func TestWebPictures(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f, base := e.f, e.srv.URL
@@ -128,6 +130,8 @@ func TestWebPictures(t *testing.T) {
 }
 
 func TestWebPicturesNeedSignIn(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.AnonymousRead = false })
 	b := e.signIn(t, e.admin)
 	var p bytes.Buffer

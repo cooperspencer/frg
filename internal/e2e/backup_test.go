@@ -234,6 +234,8 @@ func (h *httpClient) do(method, path string, body []byte) (int, []byte) {
 // TestBackupUnderLoad: a backup of a server that people work with has all that
 // was there when it started, and is consistent.
 func TestBackupUnderLoad(t *testing.T) {
+	t.Parallel()
+
 	e := newBackupEnv(t)
 	f := e.f
 	ctx := context.Background()
@@ -362,6 +364,8 @@ func TestBackupUnderLoad(t *testing.T) {
 // TestBackupRestore: everything works on another machine, with and without the
 // keys in the backup.
 func TestBackupRestore(t *testing.T) {
+	t.Parallel()
+
 	e := newBackupEnv(t)
 	key, err := os.ReadFile(e.f.Cfg.Path("secret.key"))
 	if err != nil {
@@ -431,6 +435,8 @@ func TestBackupRestore(t *testing.T) {
 // TestBackupDamaged: damage is found, and a restore that didn't finish isn't
 // used by accident.
 func TestBackupDamaged(t *testing.T) {
+	t.Parallel()
+
 	e := newBackupEnv(t)
 	b, _ := e.backup(forge.BackupOptions{Keys: true})
 	bad := bytes.Clone(b)
@@ -469,6 +475,8 @@ func TestBackupDamaged(t *testing.T) {
 
 // TestVerifyData finds what is missing or damaged.
 func TestVerifyData(t *testing.T) {
+	t.Parallel()
+
 	e := newBackupEnv(t)
 	f := e.f
 	verify := func() string {
@@ -524,6 +532,8 @@ func TestVerifyData(t *testing.T) {
 
 // TestReady: /readyz notices when the server can't work.
 func TestReady(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	h := &httpClient{e.srv, ""}
 	if code, b := h.do("GET", "/readyz", nil); code != 200 {

@@ -270,6 +270,8 @@ func (m *mockOIDC) signJWT(alg, kid string, claims map[string]any) string {
 }
 
 func TestWebOIDCLogin(t *testing.T) {
+	t.Parallel()
+
 	idp := newMockOIDC(t)
 	e := webEnv(t, func(c *config.Config) {
 		c.AnonymousRead = false
@@ -711,6 +713,8 @@ func extractEqFilter(flt *ldap.Packet, wantAttr string) string {
 }
 
 func TestWebLDAPLogin(t *testing.T) {
+	t.Parallel()
+
 	// Disabled by default: login page has no LDAP form, POST do=ldap returns 404
 	eOff := webEnv(t, nil)
 	bOff := eOff.browser(t)

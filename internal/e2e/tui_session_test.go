@@ -19,6 +19,8 @@ import (
 // at the next key press: lost admin rights apply at once, and a removed key
 // or deleted account ends the session.
 func TestTUISessionReauth(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -96,6 +98,8 @@ func TestTUISessionReauth(t *testing.T) {
 }
 
 func TestTUIRegisterEscRespectsAnonymousRead(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

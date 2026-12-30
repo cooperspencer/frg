@@ -12,6 +12,8 @@ import (
 // TestInterdiffGit: without jj change IDs, commits are matched across force
 // pushes by identical patches; changed commits show up as dropped + new.
 func TestInterdiffGit(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

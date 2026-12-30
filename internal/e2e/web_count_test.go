@@ -9,6 +9,8 @@ import (
 
 // TestWebRepoCounts: the numbers include only what the viewer may see.
 func TestWebRepoCounts(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	alice, _ := e.f.Store.CreateUser(ctx, "alice", false, false)
@@ -43,6 +45,8 @@ func TestWebRepoCounts(t *testing.T) {
 // TestWebRepoPagination covers multi-page repository lists and server-side
 // filtering on both the home page and owner profiles.
 func TestWebRepoPagination(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	alice, _ := e.f.Store.CreateUser(ctx, "alice", false, false)

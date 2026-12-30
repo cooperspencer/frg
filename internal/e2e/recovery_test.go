@@ -255,6 +255,8 @@ func crashData(t *testing.T) (dir, work string) {
 // then at a step of its recovery, too. In the end, everything must be as if it
 // had never stopped.
 func TestStopAndRecover(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	data, work := crashData(t)
 	for name, do := range map[string]func(c *crashEnv){
@@ -345,6 +347,8 @@ func without(s, part string) string {
 
 // TestStopDuringPush: the server is gone before git, or before the last hook.
 func TestStopDuringPush(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	data, work := crashData(t)
 	refs := []string{"feat", "feat:new", ":old", "v1"}

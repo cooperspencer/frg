@@ -17,6 +17,8 @@ import (
 // along with the user; old names stop resolving; permissions and name rules
 // are enforced.
 func TestUserRename(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

@@ -212,6 +212,8 @@ func TestContainerRegistry(t *testing.T) {
 }
 
 func TestGenericPackages(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	e.f.CreateRepo(ctx, e.admin, "admin", "app", "", false)
@@ -249,6 +251,8 @@ func TestGenericPackages(t *testing.T) {
 // TestJobTokenPackages: CI job tokens may push packages of their own
 // repository only, never from fork PRs, and only while the job runs.
 func TestJobTokenPackages(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -321,6 +325,8 @@ func TestJobTokenPackages(t *testing.T) {
 // TestRunnerLabels: labels an admin gives a runner survive it reconnecting
 // with its own labels, and jobs are matched against both.
 func TestRunnerLabels(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -388,6 +394,8 @@ func TestRunnerLabels(t *testing.T) {
 }
 
 func TestOCIConcurrentUploadAndManifestValidation(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -676,6 +684,8 @@ func TestOCIReferrersAPI(t *testing.T) {
 }
 
 func TestPackageQuotasAndUsageHTTP(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -784,6 +794,8 @@ func TestPackageQuotasAndUsageHTTP(t *testing.T) {
 }
 
 func TestPackageRepoLinking(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

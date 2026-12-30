@@ -17,6 +17,8 @@ import (
 // TestCherryPick: commits and merged pull requests are applied to other
 // branches, keeping the original author.
 func TestCherryPick(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

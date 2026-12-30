@@ -37,6 +37,8 @@ func shellRunner(t *testing.T, e *env, url string) {
 // TestServerRestartsDuringJob: a job goes on while the server is replaced by a
 // new one, and its result and whole output arrive there.
 func TestServerRestartsDuringJob(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	var cur atomic.Pointer[http.Handler]
 	use := func(h http.Handler) { cur.Store(&h) }
@@ -86,6 +88,8 @@ func TestServerRestartsDuringJob(t *testing.T) {
 // TestLostClaim: the server gave a job away, but the runner never heard of it.
 // The job must not stay "running" for ever, and the runner must go on.
 func TestLostClaim(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	var lost atomic.Bool

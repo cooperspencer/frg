@@ -17,6 +17,8 @@ import (
 // TestTagProtection: new repositories protect v*. Nobody moves or deletes such
 // a tag through git or any interface, until an admin changes the rule.
 func TestTagProtection(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

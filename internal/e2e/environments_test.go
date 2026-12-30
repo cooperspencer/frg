@@ -79,6 +79,8 @@ func waitJobStatus(t *testing.T, f *forge.Forge, runID int64, key, want string) 
 // after approval, binding approvals to exact commit & attempt, rejecting
 // deployments, and consistent CLI/API/Web views.
 func TestEnvironmentApprovalSecretsAndBinding(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	alice, err := e.f.Store.CreateUser(ctx, "alice", false, false)
@@ -241,6 +243,8 @@ jobs:
 // TestEnvironmentDisallowedBranchAndForkPR verifies that disallowed branches
 // and fork PRs fail closed and never receive environment secrets.
 func TestEnvironmentDisallowedBranchAndForkPR(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	outsider, err := e.f.Store.CreateUser(ctx, "outsider", false, false)
@@ -320,6 +324,8 @@ jobs:
 // TestEnvironmentSerializedDeployments verifies that only one deployment runs
 // at a time for an environment even when multiple concurrent runners exist.
 func TestEnvironmentSerializedDeployments(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	r, work, url := pushRepo(t, e)
@@ -411,6 +417,8 @@ jobs:
 // and rolling back an environment to a previous successful deployment with
 // full approval and self-approval enforcement.
 func TestEnvironmentHistoryAndRollback(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	alice, _ := e.f.Store.CreateUser(ctx, "alice", false, false)
@@ -523,6 +531,8 @@ jobs:
 // TestEnvironmentApprovalSurvivesRestart verifies that a deployment waiting
 // for approval survives a full server restart and runs cleanly once approved.
 func TestEnvironmentApprovalSurvivesRestart(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	newCfg := func() *config.Config {
@@ -631,6 +641,8 @@ func TestEnvironmentApprovalSurvivesRestart(t *testing.T) {
 // TestEnvironmentSecretsBackupRestoreAndRekey verifies that environment
 // secrets are included in backup, verification, restore, and key rotation.
 func TestEnvironmentSecretsBackupRestoreAndRekey(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	e := setup(t)
 	alice, _ := e.f.Store.CreateUser(ctx, "alice", false, false)
@@ -728,6 +740,8 @@ func TestEnvironmentSecretsBackupRestoreAndRekey(t *testing.T) {
 // TestEnvironmentWebUI exercises the Web UI environment settings, environment
 // secrets, run page approve/reject buttons, and deployments history + rollback.
 func TestEnvironmentWebUI(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	alice, err := e.f.Store.CreateUser(ctx, "alice", false, false)

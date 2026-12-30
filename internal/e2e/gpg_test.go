@@ -94,6 +94,8 @@ func writeGPGSignedCommit(t *testing.T, dir, filename, content, subject, authorE
 }
 
 func TestGPGAndSSHCommitVerification(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -333,6 +335,8 @@ func TestGPGAndSSHCommitVerification(t *testing.T) {
 // TestSignedCommitsOnNewBranch: a new branch that requires signatures doesn't
 // accept unsigned commits because they are on some other branch or tag.
 func TestSignedCommitsOnNewBranch(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

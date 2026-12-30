@@ -13,6 +13,8 @@ import (
 // TestSameRulesEverywhere: what the web UI refuses, the API and the SSH
 // commands refuse too, and access changes show up in the activity.
 func TestSameRulesEverywhere(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

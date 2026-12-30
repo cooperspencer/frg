@@ -127,6 +127,8 @@ type apiIssue struct {
 }
 
 func TestAPIIssues(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	issues := repoAPI + "/issues"
 	a.refused("POST", issues, `{"title":"x"}`)
@@ -200,6 +202,8 @@ func TestAPIIssues(t *testing.T) {
 }
 
 func TestAPIReviews(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	pulls := repoAPI + "/pulls"
 	a.refused("POST", pulls, `{"title":"two","head":"feat","base":"main"}`)
@@ -238,6 +242,8 @@ func TestAPIReviews(t *testing.T) {
 }
 
 func TestAPIReleases(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	releases := repoAPI + "/releases"
 	a.refused("GET", releases, "")
@@ -259,6 +265,8 @@ func TestAPIReleases(t *testing.T) {
 }
 
 func TestAPIBoardColumns(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	columns := repoAPI + "/board/columns"
 	type board struct {
@@ -298,6 +306,8 @@ func TestAPIBoardColumns(t *testing.T) {
 }
 
 func TestAPIMirrors(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	mirrors := repoAPI + "/mirrors"
 	const body = `{"url":"https://example.com/x.git","username":"bot","password":"hunter2","interval":"8h"}`
@@ -339,6 +349,8 @@ func TestAPIMirrors(t *testing.T) {
 // TestAPIArtifacts: also that ids of another repository's artifacts and logs
 // are of no use.
 func TestAPIArtifacts(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	ctx := context.Background()
 	run, err := a.f.Store.CreateRun(ctx, &store.Run{RepoID: a.r.ID, Pipeline: "ci", Trigger: "push"}, 0, []store.NewJob{{Key: "build", Name: "build", Spec: "{}"}})
@@ -407,6 +419,8 @@ func TestAPIArtifacts(t *testing.T) {
 }
 
 func TestAPIOrgsForksSecrets(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	a.call("", "POST", "/api/v1/orgs", `{"name":"acme"}`, 401, nil)
 	a.call("owner", "POST", "/api/v1/orgs", `{"name":"acme","full_name":"Acme Inc."}`, 201, nil)
@@ -475,6 +489,8 @@ func TestAPIOrgsForksSecrets(t *testing.T) {
 }
 
 func TestAPIManagement(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	a.call("reader", "POST", "/api/v1/users", `{"name":"new"}`, 403, nil)
 	a.call("root", "POST", "/api/v1/users", `{"name":"new"}`, 201, nil)

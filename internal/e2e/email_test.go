@@ -133,6 +133,8 @@ func (s *e2eMockSMTP) messages() []e2eSMTPMessage {
 }
 
 func TestEmailNotificationsE2E(t *testing.T) {
+	t.Parallel()
+
 	smtpSrv, host, port := startE2ESMTP(t)
 
 	cfg := config.Default()

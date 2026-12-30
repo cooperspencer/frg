@@ -18,6 +18,8 @@ import (
 // TestWiki: pages through the API, renames, concurrent edits, permissions,
 // and the wiki as a git repository (clone, push, no CI), over HTTP and SSH.
 func TestWiki(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

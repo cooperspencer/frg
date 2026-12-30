@@ -21,6 +21,8 @@ import (
 // TestFollowLogInterfaces: the API and the command line follow a log to its
 // end, and stop when the token or key is taken away.
 func TestFollowLogInterfaces(t *testing.T) {
+	t.Parallel()
+
 	a := newAPIEnv(t)
 	ctx, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()

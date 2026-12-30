@@ -98,6 +98,8 @@ func waitUntil(t *testing.T, what string, ok func() bool) {
 // API, SSH CLI, authorization rules, git pushes, pipelines, and manual
 // redelivery.
 func TestWebhooksAPIAndCLI(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	e.f.Cfg.Mirror.AllowLoopback = true
 	ctx := context.Background()
@@ -286,6 +288,8 @@ func TestWebhooksAPIAndCLI(t *testing.T) {
 
 // TestWebhooksWebUI exercises repository webhook management in the Web UI.
 func TestWebhooksWebUI(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.Mirror.AllowLoopback = true })
 	ctx := context.Background()
 	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)
@@ -347,6 +351,8 @@ func TestWebhooksWebUI(t *testing.T) {
 // secrets, and delivery logs survive backup and restore and can still sign
 // deliveries afterwards.
 func TestWebhooksBackupRestore(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	e.f.Cfg.Mirror.AllowLoopback = true
 	ctx := context.Background()

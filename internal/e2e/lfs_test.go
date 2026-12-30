@@ -48,6 +48,8 @@ func pointer(content []byte) string {
 // uploads and downloads, SSH authentication, permissions, forks, merged pull
 // requests and cleanup.
 func TestLFS(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -312,6 +314,8 @@ func TestLFS(t *testing.T) {
 // TestLFSLocks verifies Git LFS file locking across the standard Git LFS HTTP
 // Locking API, SSH git-lfs-authenticate tokens, REST API, SSH CLI and Web UI.
 func TestLFSLocks(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

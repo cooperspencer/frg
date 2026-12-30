@@ -209,6 +209,8 @@ func (e *env) stale(t *testing.T) {
 // ---------------------------------------------------------------- tests
 
 func TestWebAppCodes(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.AnonymousRead = false; c.SSH.PublicAddr = "ssh-host.example:6543" })
 	ctx := context.Background()
 	u, _ := e.f.Store.CreateUser(ctx, "alice", false, false)
@@ -333,6 +335,8 @@ func TestWebAppCodes(t *testing.T) {
 }
 
 func TestWebPasskeys(t *testing.T) {
+	t.Parallel()
+
 	e := mfaEnv(t, func(c *config.Config) { c.AnonymousRead = false; c.SSH.PublicAddr = "ssh-host.example:6543" })
 	ctx := context.Background()
 	origin := e.f.Cfg.HTTP.PublicURL
@@ -493,6 +497,8 @@ func TestWebPasskeys(t *testing.T) {
 }
 
 func TestMFAReset(t *testing.T) {
+	t.Parallel()
+
 	e := mfaEnv(t, nil)
 	ctx := context.Background()
 	alice, _ := e.f.Store.CreateUser(ctx, "alice", false, false)

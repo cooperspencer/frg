@@ -57,6 +57,8 @@ func runsPerRef(t *testing.T, f *forge.Forge, r *store.Repo) (n map[string]int, 
 // TestConcurrentPushes: a push only handles its own refs, not what other
 // pushes changed while it ran, and is attributed to its own user.
 func TestConcurrentPushes(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	r, work, adminURL := pushRepo(t, e)
@@ -119,6 +121,8 @@ func TestConcurrentPushes(t *testing.T) {
 // TestPushUpdates: what a push reports for several refs, tags, deletions,
 // no-ops and rejected pushes; a hook of the repository's own still runs.
 func TestPushUpdates(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	r, work, url := pushRepo(t, e)
 	ctx := context.Background()
@@ -169,6 +173,8 @@ func TestPushUpdates(t *testing.T) {
 // TestPushHangup: a client that disconnects as soon as it has the result,
 // before the post-receive hook has run, still starts its pipelines.
 func TestPushHangup(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.SSH.Listen = freePort(t)

@@ -15,6 +15,8 @@ import (
 // TestDisabledRunnerWaits: a disabled runner's claim is held open, gives it no
 // job, and gets one soon after the runner is enabled.
 func TestDisabledRunnerWaits(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.admin, "admin", "app", "", false)
@@ -88,6 +90,8 @@ func claim(t *testing.T, url, tok string, wait bool) int {
 // TestIdleRunnerWritesRarely checks that repeated claims from an idle runner
 // write last_seen only once within store.RunnerSeenEvery.
 func TestIdleRunnerWritesRarely(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	tok, err := e.f.Store.CreateRunner(ctx, "idle", nil)
@@ -122,6 +126,8 @@ func TestIdleRunnerWritesRarely(t *testing.T) {
 // TestWaitingRunnerWokenByNewJob checks that a waiting runner gets a matching
 // job immediately when queued instead of waiting for its next poll.
 func TestWaitingRunnerWokenByNewJob(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.admin, "admin", "app", "", false)

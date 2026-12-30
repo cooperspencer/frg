@@ -45,6 +45,8 @@ func newKey(t *testing.T, dir, name string) (gossh.Signer, string) {
 }
 
 func TestSSH(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not installed")
 	}

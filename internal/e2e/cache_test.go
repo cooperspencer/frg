@@ -51,6 +51,8 @@ func (e *env) readJobLog(t *testing.T, jobID int64) string {
 }
 
 func TestDependencyCacheE2E(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -173,6 +175,8 @@ jobs:
 }
 
 func TestCacheProtectionAndForkIsolationE2E(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -308,6 +312,8 @@ jobs:
 }
 
 func TestCacheFeatureRejectionOnOldRunnerAndLintE2E(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

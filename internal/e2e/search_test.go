@@ -15,6 +15,8 @@ import (
 // TestCodeSearch: search across repositories with permissions, filters,
 // smart case, regexes, limits and odd file names.
 func TestCodeSearch(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

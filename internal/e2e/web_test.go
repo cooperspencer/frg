@@ -74,6 +74,8 @@ func (e *env) push(t *testing.T, repo string, files map[string]string) string {
 }
 
 func TestWebOffByDefault(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	if _, body, _ := e.page("/"); !strings.Contains(body, "/api/v1/docs") {
 		t.Errorf("/ should stay plain text without web.enabled: %q", body)
@@ -84,6 +86,8 @@ func TestWebOffByDefault(t *testing.T) {
 }
 
 func TestWebPages(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	pub, err := e.f.CreateRepo(ctx, e.admin, "admin", "pub", "a public one", false)
@@ -214,6 +218,8 @@ func TestWebPages(t *testing.T) {
 // TestWebPrivate: signed out, the web UI never shows private content, and API
 // tokens don't change that.
 func TestWebPrivate(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	priv, err := e.f.CreateRepo(ctx, e.admin, "admin", "hidden", "topsecret", true)
@@ -257,6 +263,8 @@ func TestWebPrivate(t *testing.T) {
 }
 
 func TestTUIDisabled(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	known, _ := newKey(t, dir, "known")
 	unknown, _ := newKey(t, dir, "unknown")

@@ -101,6 +101,8 @@ func (b *browser) postFrom(origin, site, path string, kv ...string) (int, string
 }
 
 func TestWebLogin(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.AnonymousRead = false })
 	ctx := context.Background()
 	if _, err := e.f.CreateRepo(ctx, e.admin, "admin", "hidden", "topsecret", true); err != nil {
@@ -196,6 +198,8 @@ func TestWebLogin(t *testing.T) {
 }
 
 func TestWebActions(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	bob, err := e.f.Store.CreateUser(ctx, "bob", false, false)
@@ -354,6 +358,8 @@ func TestWebActions(t *testing.T) {
 }
 
 func TestWebLoginCommand(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	full, _ := newKey(t, dir, "full")
 	other, _ := newKey(t, dir, "other")

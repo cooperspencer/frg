@@ -17,6 +17,8 @@ import (
 // jj in PATH): change IDs, pull request revisions and interdiffs across jj
 // rewrites (amend, reword, rebase, abandon), and stacked pull requests.
 func TestJujutsu(t *testing.T) {
+	t.Parallel()
+
 	bin := os.Getenv("FRG_TEST_JJ")
 	if bin == "" {
 		var err error

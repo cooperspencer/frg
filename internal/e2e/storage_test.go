@@ -12,6 +12,8 @@ import (
 // (whose size is known at the start) and for a directory (sent as it is
 // packed).
 func TestArtifactTooLarge(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	e.f.Cfg.CI.MaxRepoArtifactsMB = 2
 	defer e.startRunner(t, "shell")()

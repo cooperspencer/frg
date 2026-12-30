@@ -53,6 +53,8 @@ func pubKey(t *testing.T, name string) string {
 }
 
 func TestWebRepoSettings(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.Mirror.AllowLoopback = true })
 	ctx := context.Background()
 	f := e.f
@@ -166,6 +168,8 @@ func TestWebRepoSettings(t *testing.T) {
 }
 
 func TestWebAccount(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -246,6 +250,8 @@ func TestWebAccount(t *testing.T) {
 }
 
 func TestWebOrgsAndAdmin(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -321,6 +327,8 @@ func TestWebOrgsAndAdmin(t *testing.T) {
 }
 
 func TestWebRefsReleasesWiki(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -452,6 +460,8 @@ func TestWebRefsReleasesWiki(t *testing.T) {
 }
 
 func TestWebPackages(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)
@@ -505,6 +515,8 @@ func TestWebPackages(t *testing.T) {
 // TestWebRefusals: every change to a repository is refused to people who may
 // only read it, and to everyone who isn't signed in.
 func TestWebRefusals(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f
@@ -588,6 +600,8 @@ func TestWebRefusals(t *testing.T) {
 // TestWebActivityGraph: the start page shows your own graph once you are
 // signed in, and profiles count only what the viewer may see.
 func TestWebActivityGraph(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	bob, _ := e.f.Store.CreateUser(ctx, "bob", false, false)

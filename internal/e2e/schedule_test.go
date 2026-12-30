@@ -19,6 +19,8 @@ import (
 // their cron time (and only then), receive secrets, skip forks, and pick up
 // changes to the schedule.
 func TestScheduledPipelines(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

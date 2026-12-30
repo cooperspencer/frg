@@ -19,6 +19,8 @@ import (
 // TestBranchProtection: pushes over HTTP and SSH go through the pre-receive
 // hook; merges and branch deletion check the same rules.
 func TestBranchProtection(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -228,6 +230,8 @@ func TestBranchProtection(t *testing.T) {
 // TestApproveAfterPush: over HTTP, a writer pushes to a pull request of the
 // admin, approves it and can't merge it.
 func TestApproveAfterPush(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

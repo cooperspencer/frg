@@ -13,6 +13,8 @@ import (
 )
 
 func TestResourceLimitsHTTP(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

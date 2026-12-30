@@ -14,6 +14,8 @@ import (
 // TestCLI runs SSH CLI commands in-process (as the SSH server does), in the
 // double-dash style and in the single-dash style of earlier versions.
 func TestCLI(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

@@ -72,6 +72,8 @@ func (e *env) waitPRMergeRun(repo string, prNum int64, headSHA, baseSHA string, 
 // independently against main cannot both merge if combining them breaks tests
 // (even without any git text conflict).
 func TestMergeResultPipelinesSemanticConflict(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -230,6 +232,8 @@ jobs:
 // retain every security boundary (no secrets, approval still required even
 // when a maintainer updates the base branch).
 func TestMergeResultConflictAndForkSecurity(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -391,6 +395,8 @@ jobs:
 // TestMergeResultInterfaces verifies enabling and inspecting merge-result
 // pipelines across Web UI settings and SSH CLI.
 func TestMergeResultInterfaces(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

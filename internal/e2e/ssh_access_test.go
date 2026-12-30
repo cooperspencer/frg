@@ -64,6 +64,8 @@ func sshRun(addr, cmd string, keys ...gossh.Signer) (string, error) {
 }
 
 func TestSSHUnknownKeys(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	known, _ := newKey(t, dir, "known")
 	unknown, _ := newKey(t, dir, "unknown")
@@ -178,6 +180,8 @@ func mustUser(t *testing.T, f *forge.Forge, name string) *store.User {
 // TestNoAnonymousHTTP: with anonymous_read off, nothing is served over HTTP
 // without credentials — git, API, container registry, generic packages.
 func TestNoAnonymousHTTP(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	e.f.Cfg.AnonymousRead = false
 	ctx := context.Background()
@@ -236,6 +240,8 @@ func sshShell(addr string, keys ...gossh.Signer) (string, error) {
 }
 
 func TestSSHKeyAccess(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("ssh"); err != nil {
 		t.Skip("ssh client not installed")
 	}

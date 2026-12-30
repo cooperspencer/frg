@@ -60,6 +60,8 @@ func lastRun(t *testing.T, e *env, r *store.Repo, ref string) *store.Run {
 // TestRunnerSurvivesServerErrors: output and result of a job arrive although
 // the server fails for a moment.
 func TestRunnerSurvivesServerErrors(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	var logs, finishes atomic.Int32
 	px := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
@@ -102,6 +104,8 @@ func TestRunnerSurvivesServerErrors(t *testing.T) {
 // TestRerunReplacesArtifacts: current jobs point to the newest artifacts while
 // earlier attempts' artifacts remain preserved and downloadable.
 func TestRerunReplacesArtifacts(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	defer e.startRunner(t, "shell")()
@@ -178,6 +182,8 @@ jobs:
 // TestDeletedRepoLeavesNothing: a deleted repository's logs and artifacts are
 // removed, and nothing of its jobs, tokens included, passes to later jobs.
 func TestDeletedRepoLeavesNothing(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	newJob := func(owner *store.User, name string) (*store.Repo, int64) {
@@ -263,6 +269,8 @@ func TestDeletedRepoLeavesNothing(t *testing.T) {
 // TestPullRequestPaths: `paths` of pull_request looks at the whole pull
 // request, not at the last push.
 func TestPullRequestPaths(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	r, work, url := pushRepo(t, e)
@@ -311,6 +319,8 @@ func TestPullRequestPaths(t *testing.T) {
 // TestArtifactFailureFailsJob: a job whose artifacts didn't all arrive isn't
 // shown as successful (here: two files of the same name).
 func TestArtifactFailureFailsJob(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	defer e.startRunner(t, "shell")()
 	r, work, url := pushRepo(t, e)
@@ -324,6 +334,8 @@ func TestArtifactFailureFailsJob(t *testing.T) {
 }
 
 func TestRunnerAttemptProtocol(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := t.Context()
 	f := e.f
@@ -400,6 +412,8 @@ func TestRunnerAttemptProtocol(t *testing.T) {
 // TestRetryCell verifies automatic retry:, single-job retry across API and
 // authorization, preserving earlier attempt logs & artifacts, and backup/restore.
 func TestRetryCell(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}} })
 	ctx := t.Context()
 	defer e.startRunner(t, "shell")()
@@ -563,6 +577,8 @@ jobs:
 }
 
 func TestManualAndDelayedJobsE2E(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, func(c *config.Config) { c.CI.RunnerRepos = map[string][]string{"test-shell": {"admin/app"}} })
 	ctx := t.Context()
 	defer e.startRunner(t, "shell")()

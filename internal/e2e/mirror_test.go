@@ -24,6 +24,8 @@ import (
 // copy a repository out after pushes; over HTTP with a token and over SSH
 // with a generated deploy key. The "remote" is this same forge.
 func TestMirrors(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -202,6 +204,8 @@ func TestMirrors(t *testing.T) {
 }
 
 func TestMirrorBlocksHTTPRedirects(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

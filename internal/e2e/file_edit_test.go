@@ -9,6 +9,8 @@ import (
 )
 
 func TestWebAndAPIFileEditor(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	b := e.signIn(t, e.admin)

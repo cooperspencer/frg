@@ -12,6 +12,8 @@ import (
 // TestActivityGraph: a user's contributions, counted only in repositories
 // the viewer can read, over the API and the CLI.
 func TestActivityGraph(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

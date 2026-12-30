@@ -39,6 +39,8 @@ func dbContains(t *testing.T, cfg *config.Config, b string) bool {
 // values never hit the disk in plaintext, a changed key is detected, and
 // rekey recovers.
 func TestSecretEncryption(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
@@ -99,6 +101,8 @@ func TestSecretEncryption(t *testing.T) {
 }
 
 func TestOwnerSecretPermissions(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

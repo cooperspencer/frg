@@ -154,6 +154,8 @@ type triggerRunAPI struct {
 }
 
 func TestChildPipelineDependPassFailRetryAndUI(t *testing.T) {
+	t.Parallel()
+
 	e := newTriggerEnv(t, []string{"owner/app"})
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.owner, "", "app", "", false)
@@ -415,6 +417,8 @@ jobs:
 }
 
 func TestChildPipelineFireAndForget(t *testing.T) {
+	t.Parallel()
+
 	e := newTriggerEnv(t, []string{"owner/app"})
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.owner, "", "app", "", false)
@@ -475,6 +479,8 @@ jobs:
 }
 
 func TestChildPipelineCancelCascadeAndReapSafety(t *testing.T) {
+	t.Parallel()
+
 	e := newTriggerEnv(t, []string{"owner/app"})
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.owner, "", "app", "", false)
@@ -541,6 +547,8 @@ jobs:
 }
 
 func TestTriggerDepthLimitAndCycleRejection(t *testing.T) {
+	t.Parallel()
+
 	e := newTriggerEnv(t, []string{"owner/app"})
 	ctx := context.Background()
 	repo, err := e.f.CreateRepo(ctx, e.owner, "", "app", "", false)
@@ -640,6 +648,8 @@ jobs:
 }
 
 func TestCrossProjectTriggersAuthForkAndSecrets(t *testing.T) {
+	t.Parallel()
+
 	e := newTriggerEnv(t, []string{"owner/upstream", "owner/downstream"})
 	ctx := context.Background()
 

@@ -145,6 +145,8 @@ func makeAPKBytes(t *testing.T, name, ver, arch string) ([]byte, string) {
 }
 
 func TestDebianRepository(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -266,6 +268,8 @@ func TestDebianRepository(t *testing.T) {
 }
 
 func TestRPMRepository(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -382,6 +386,8 @@ func TestRPMRepository(t *testing.T) {
 }
 
 func TestAlpineRepository(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
@@ -612,6 +618,8 @@ func TestLinuxPackagesCLIAPIGCRekeyAndCI(t *testing.T) {
 }
 
 func TestPackageReplaceAndCIPublish(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f

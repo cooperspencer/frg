@@ -12,6 +12,8 @@ import (
 // TestThemeCommand: ssh host theme lists the themes with yours marked, and
 // ssh host theme NAME picks one (unknown names are refused).
 func TestThemeCommand(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	run := func(args ...string) (string, int) {

@@ -37,6 +37,8 @@ jobs:
 // themselves, their jobs run without the protected secret and say why; runs
 // on protected branches and tags get it.
 func TestProtectedSecrets(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -193,6 +195,8 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 // protection, a new value alone never removes it, and only those who manage a
 // secret may change it.
 func TestProtectSecretsEverywhere(t *testing.T) {
+	t.Parallel()
+
 	e := webEnv(t, nil)
 	ctx := context.Background()
 	f := e.f

@@ -16,6 +16,8 @@ import (
 // run; only people with write access can approve; collaborators' fork PRs
 // run right away.
 func TestForkApproval(t *testing.T) {
+	t.Parallel()
+
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
