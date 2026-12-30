@@ -7,6 +7,8 @@ import (
 )
 
 func TestCacheParseAndExpand(t *testing.T) {
+	t.Parallel()
+
 	yml := `name: ci
 jobs:
   build:
@@ -56,6 +58,8 @@ jobs:
 }
 
 func TestCacheValidation(t *testing.T) {
+	t.Parallel()
+
 	job := func(cache string) string {
 		return "jobs:\n  a:\n    image: alpine:3\n    steps: [true]\n    cache:\n" + cache
 	}
@@ -163,6 +167,8 @@ func TestCacheValidation(t *testing.T) {
 }
 
 func TestCacheStrictValidation(t *testing.T) {
+	t.Parallel()
+
 	yml := `jobs:
   a:
     image: alpine:3
@@ -186,6 +192,8 @@ func TestCacheStrictValidation(t *testing.T) {
 }
 
 func TestValidCacheScope(t *testing.T) {
+	t.Parallel()
+
 	for _, ok := range []string{"0123456789abcdef:protected", "abc:unprotected", "abc:fork-42"} {
 		if !ValidCacheScope(ok) {
 			t.Errorf("ValidCacheScope(%q) = false", ok)

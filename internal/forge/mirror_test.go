@@ -38,6 +38,8 @@ func newTestMirrorForge(t *testing.T) *Forge {
 }
 
 func TestCheckMirrorIP(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 
 	alwaysBlocked := []string{
@@ -263,6 +265,8 @@ func TestMirrorGitEnvHardening(t *testing.T) {
 }
 
 func TestDialMirrorBlocksDNSRebindingAndWrongTarget(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := context.Background()
 
@@ -294,6 +298,8 @@ func TestDialMirrorBlocksDNSRebindingAndWrongTarget(t *testing.T) {
 // TestCreateMirrorSaveFails: a mirror whose settings can't be saved is an
 // error and leaves no repository behind.
 func TestCreateMirrorSaveFails(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	f.Cfg.Mirror.AllowLoopback = true
 	ctx := context.Background()
@@ -355,6 +361,8 @@ func proxyAuthHeader(t *testing.T, proxyURL string) (addr, auth string) {
 }
 
 func TestMirrorProxyConnectHTTPS(t *testing.T) {
+	t.Parallel()
+
 	f := &Forge{Cfg: config.Default()}
 	f.Cfg.Mirror.AllowLoopback = true
 	f.mirrors.lookup = func(ctx context.Context, host string) ([]net.IPAddr, error) {
@@ -426,6 +434,8 @@ func TestMirrorProxyConnectHTTPS(t *testing.T) {
 }
 
 func TestMirrorProxyConnectGitHTTPSPull(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -519,6 +529,8 @@ func TestMirrorProxyConnectGitHTTPSPull(t *testing.T) {
 }
 
 func TestMirrorProxyConnectBufferedData(t *testing.T) {
+	t.Parallel()
+
 	// Raw TCP echo server upstream to verify bidirectional piping and buffered bytes
 	// sent immediately after the CONNECT headers in a single TCP segment.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -604,6 +616,8 @@ func TestMirrorProxyConnectBufferedData(t *testing.T) {
 }
 
 func TestMirrorProxyConnectAuthAndSSRF(t *testing.T) {
+	t.Parallel()
+
 	f := &Forge{Cfg: config.Default()}
 
 	// Open and immediately close a listener to get a guaranteed unreachable port.
@@ -712,6 +726,8 @@ func TestMirrorProxyConnectAuthAndSSRF(t *testing.T) {
 }
 
 func TestMirrorProxyConnectNonHijacker(t *testing.T) {
+	t.Parallel()
+
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

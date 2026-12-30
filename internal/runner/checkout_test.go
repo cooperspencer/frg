@@ -76,6 +76,8 @@ func TestCheckoutGitEnvScopesAuthAndRestrictsProtocols(t *testing.T) {
 }
 
 func TestUsesLFSIgnoresSymlinks(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink test requires unix")
 	}
@@ -104,6 +106,8 @@ func TestUsesLFSIgnoresSymlinks(t *testing.T) {
 }
 
 func TestWorkDirPermissions(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("unix permissions test")
 	}

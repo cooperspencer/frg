@@ -11,6 +11,8 @@ import (
 )
 
 func TestConfirmName(t *testing.T) {
+	t.Parallel()
+
 	for in, want := range map[string]bool{
 		"webapp": true, "acme/webapp": true, " webapp ": true,
 		"": false, "web": false, "other/webapp": false, "acme": false,
@@ -22,6 +24,8 @@ func TestConfirmName(t *testing.T) {
 }
 
 func TestFormCheckbox(t *testing.T) {
+	t.Parallel()
+
 	ctx := &Ctx{St: stylesFor(colorprofile.TrueColor)}
 	var got map[string]string
 	f := NewForm(ctx, "x", []*Field{{Label: "Name", Value: "a"}, {Label: "LFS", Checkbox: true, Placeholder: "Use LFS"}},
@@ -47,6 +51,8 @@ func TestFormCheckbox(t *testing.T) {
 }
 
 func TestFormArrowNavigation(t *testing.T) {
+	t.Parallel()
+
 	ctx := &Ctx{St: stylesFor(colorprofile.TrueColor)}
 	defer ctx.St.Close()
 	f := NewForm(ctx, "Open pull request", []*Field{
@@ -93,6 +99,8 @@ var reverseVideo = regexp.MustCompile(`\x1b\[7[;m]`)
 // lipgloss's global renderer (what bubbles uses by default) sees no terminal
 // on the server, as in this test, and would drop the reverse video.
 func TestFormCursorVisible(t *testing.T) {
+	t.Parallel()
+
 	ctx := &Ctx{St: stylesFor(colorprofile.TrueColor)}
 	for _, fl := range []*Field{{Label: "Name", Value: "ab"}, {Label: "Body", Value: "ab", Multiline: true}} {
 		f := NewForm(ctx, "x", []*Field{fl}, func(map[string]string) (tea.Cmd, error) { return nil, nil })

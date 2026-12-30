@@ -54,6 +54,8 @@ func newUnpacker(t *testing.T, ws string, bytes int64, files int) *unpacker {
 }
 
 func TestUnpackRoundTrip(t *testing.T) {
+	t.Parallel()
+
 	src := t.TempDir()
 	os.MkdirAll(filepath.Join(src, "dist", "sub"), 0o755)
 	os.WriteFile(filepath.Join(src, "dist", "app"), []byte("binary"), 0o755)
@@ -88,6 +90,8 @@ func TestUnpackRoundTrip(t *testing.T) {
 }
 
 func TestUnpackRefusesEscapes(t *testing.T) {
+	t.Parallel()
+
 	base := t.TempDir()
 	ws := filepath.Join(base, "ws")
 	outside := filepath.Join(base, "outside")
@@ -133,6 +137,8 @@ func TestUnpackRefusesEscapes(t *testing.T) {
 }
 
 func TestUnpackLimits(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	u := newUnpacker(t, ws, 10, 100)
 	err := u.unpack(".", bytes.NewReader(tgz(t, entry{name: "big", body: strings.Repeat("x", 11)})))

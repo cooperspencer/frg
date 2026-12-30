@@ -17,6 +17,8 @@ import (
 )
 
 func TestRunSchedulesSkipsPullMirrorWithoutRunCI(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -183,6 +185,8 @@ func TestIdleSchedulesRunNoGit(t *testing.T) {
 // TestDefaultBranchChangeReadsSchedules checks that switching default branch
 // updates stored schedules and deleting the repository drops them.
 func TestDefaultBranchChangeReadsSchedules(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

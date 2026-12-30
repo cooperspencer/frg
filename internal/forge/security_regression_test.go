@@ -57,6 +57,8 @@ func genTestSSHKey(t *testing.T) (gossh.PublicKey, string) {
 }
 
 func TestSecurityAccountSuspensionAndRevocation(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -129,6 +131,8 @@ func TestSecurityAccountSuspensionAndRevocation(t *testing.T) {
 }
 
 func TestSecurityAccessTokenRotation(t *testing.T) {
+	t.Parallel()
+
 	f, _, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -166,6 +170,8 @@ func TestSecurityAccessTokenRotation(t *testing.T) {
 }
 
 func TestSecurityPersistentTicketsAndMFALockoutAcrossRestarts(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.HTTP.PublicURL = "https://frg.example"
@@ -213,6 +219,8 @@ func TestSecurityPersistentTicketsAndMFALockoutAcrossRestarts(t *testing.T) {
 }
 
 func TestSecurityRunnerScopeBypassBlocked(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -246,6 +254,8 @@ func TestSecurityRunnerScopeBypassBlocked(t *testing.T) {
 }
 
 func TestSecurityManualProtectedEnvInjectionBlocked(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -282,6 +292,8 @@ func TestSecurityManualProtectedEnvInjectionBlocked(t *testing.T) {
 }
 
 func TestSecurityPersistentEnvStopDoesNotBypassPolicyOrLeakSecrets(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -346,6 +358,8 @@ func TestSecurityPersistentEnvStopDoesNotBypassPolicyOrLeakSecrets(t *testing.T)
 }
 
 func TestSecurityCrossRepoPrivateArtifactIsolation(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -383,6 +397,8 @@ func TestSecurityCrossRepoPrivateArtifactIsolation(t *testing.T) {
 }
 
 func TestSecurityBrowseArtifactDecompressionBombRejected(t *testing.T) {
+	t.Parallel()
+
 	// Build a tiny gzip-compressed tar containing an invalid-path entry ("../bomb")
 	// declaring 520 MiB (exceeding maxBrowseBytes=512 MiB) so skipped-entry bypass is tested.
 	var gzBuf bytes.Buffer
@@ -446,6 +462,8 @@ func TestSecurityBrowseArtifactDecompressionBombRejected(t *testing.T) {
 }
 
 func TestSecurityPackageAccessScopeAndPreStaging(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newSecTestForge(t)
 	ctx := context.Background()
 
@@ -469,6 +487,8 @@ func TestSecurityPackageAccessScopeAndPreStaging(t *testing.T) {
 }
 
 func TestSecurityRestoreAllowlistAndMissingDB(t *testing.T) {
+	t.Parallel()
+
 	// Archive with disallowed entry pushes/evil.json
 	if allowedRestoreEntry("pushes/evil.json", true) {
 		t.Fatal("allowedRestoreEntry accepted pushes/evil.json")
@@ -485,6 +505,8 @@ func TestSecurityRestoreAllowlistAndMissingDB(t *testing.T) {
 }
 
 func TestSecurityReadyDraining(t *testing.T) {
+	t.Parallel()
+
 	f, _, _ := newSecTestForge(t)
 	f.MarkDraining()
 	if err := f.Ready(context.Background()); err == nil || !strings.Contains(err.Error(), "shutting down") {
@@ -493,6 +515,8 @@ func TestSecurityReadyDraining(t *testing.T) {
 }
 
 func TestSecurityRateLimiterBoundedAndEnforced(t *testing.T) {
+	t.Parallel()
+
 	f, _, _ := newSecTestForge(t)
 	allowed := 0
 	for range 30 {
@@ -506,6 +530,8 @@ func TestSecurityRateLimiterBoundedAndEnforced(t *testing.T) {
 }
 
 func TestSecurityOIDCClaimsValidation(t *testing.T) {
+	t.Parallel()
+
 	// Multi-audience without azp -> rejected; wrong azp -> rejected; email_verified: false -> email ignored
 	p := []byte(`{"iss":"https://idp.example","sub":"u1","aud":["c1","c2"],"email":"spoof@corp.test","email_verified":false,"exp":9999999999,"iat":1700000000,"nonce":"n1"}`)
 	c, err := parseOIDCClaims(p, "groups")

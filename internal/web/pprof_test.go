@@ -14,6 +14,8 @@ import (
 )
 
 func TestPprofDisabledByDefault(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -42,6 +44,8 @@ func TestPprofDisabledByDefault(t *testing.T) {
 }
 
 func TestPprofAuthAndEndpoints(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.Pprof.Enabled = true

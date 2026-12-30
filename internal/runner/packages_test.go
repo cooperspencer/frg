@@ -16,6 +16,8 @@ import (
 )
 
 func TestPublishPackages(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	dist := filepath.Join(ws, "dist")
 	if err := os.MkdirAll(dist, 0o755); err != nil {
@@ -111,6 +113,8 @@ func TestPublishPackages(t *testing.T) {
 }
 
 func TestPublishPackagesBlocksSymlinkEscapeAndUnmatched(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink test requires unix")
 	}

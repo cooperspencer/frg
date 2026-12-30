@@ -15,6 +15,8 @@ import (
 // TestActivityGraphView: the graph keeps its height whether or not it has
 // data, fits the width, and gives way on small terminals.
 func TestActivityGraphView(t *testing.T) {
+	t.Parallel()
+
 	a := &activityGraph{ctx: &Ctx{St: stylesFor(colorprofile.TrueColor)}}
 	now := time.Now()
 	var cs []store.Contribution

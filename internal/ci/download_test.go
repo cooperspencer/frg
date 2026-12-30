@@ -18,6 +18,8 @@ jobs:
 `
 
 func TestDownloadParse(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(downloadBase + `    matrix: {os: [linux, mac]}
     download:
       - build
@@ -53,6 +55,8 @@ func TestDownloadParse(t *testing.T) {
 }
 
 func TestDownloadValidation(t *testing.T) {
+	t.Parallel()
+
 	for want, yml := range map[string]string{
 		"not in needs":            "    download: [other]\n",
 		"no matrix key":           "    download: [{job: build, matrix: {arch: x}}]\n",
@@ -74,6 +78,8 @@ func TestDownloadValidation(t *testing.T) {
 }
 
 func TestValidWorkspacePath(t *testing.T) {
+	t.Parallel()
+
 	for p, ok := range map[string]bool{"": true, "a/b": true, "./a/../b": true, ".": true, "..": false, "a/../../b": false, "/a": false, `a\b`: false} {
 		if ValidWorkspacePath(p) != ok {
 			t.Errorf("%q: want %v", p, ok)

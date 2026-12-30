@@ -60,6 +60,8 @@ func makeTarArchive(t *testing.T, comp string, files map[string]string) []byte {
 }
 
 func TestArtifactChecksumsBrowseKeepExpireAndQuotas(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, ctx := e.f, t.Context()
 
@@ -163,6 +165,8 @@ func TestArtifactChecksumsBrowseKeepExpireAndQuotas(t *testing.T) {
 }
 
 func TestCrossProjectAndCrossPipelineArtifactAuthorization(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, ctx := e.f, t.Context()
 
@@ -271,6 +275,8 @@ func TestCrossProjectAndCrossPipelineArtifactAuthorization(t *testing.T) {
 }
 
 func TestSharedCacheIsolationArchConcurrencyEvictionAndS3(t *testing.T) {
+	t.Parallel()
+
 	srv := s3mock.New("frg-cache-bucket", "AKIAKEY")
 	defer srv.Close()
 

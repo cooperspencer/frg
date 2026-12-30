@@ -14,6 +14,8 @@ import (
 )
 
 func TestFuzzyScore(t *testing.T) {
+	t.Parallel()
+
 	cmd := func(label string) command { return command{Label: label, Kind: "Action"} }
 	if _, _, ok := fuzzyScore(cmd("New issue"), "nwis"); !ok {
 		t.Error("letters in order should match")
@@ -39,6 +41,8 @@ func TestFuzzyScore(t *testing.T) {
 // enter runs the choice (switching a tab, opening a repository, pressing a
 // screen's key), esc closes it, and keys don't reach the page meanwhile.
 func TestPalette(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())

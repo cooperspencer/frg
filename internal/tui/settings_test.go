@@ -15,6 +15,8 @@ import (
 // TestTagRuleForm: the settings show the rule for v* that new repositories
 // have; enter edits it, t adds another.
 func TestTagRuleForm(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -102,6 +104,8 @@ func TestTagRuleForm(t *testing.T) {
 }
 
 func TestWebhookSettingsTUI(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.Mirror.AllowLoopback = true

@@ -15,6 +15,8 @@ import (
 // TestJobDownloads: a job gets the artifacts that it selects from jobs that it
 // needs in the same run, and no others.
 func TestJobDownloads(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, ctx := e.f, context.Background()
 	spec := func(s ci.JobSpec) string { b, _ := json.Marshal(s); return string(b) }

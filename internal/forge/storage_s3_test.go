@@ -14,6 +14,8 @@ import (
 )
 
 func TestForgeS3BackendLFSAndPackageBlobs(t *testing.T) {
+	t.Parallel()
+
 	srv := s3mock.New("frg-objs", "AKIAFRG")
 	defer srv.Close()
 

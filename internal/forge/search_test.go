@@ -6,6 +6,8 @@ import (
 )
 
 func TestParseCodeQuery(t *testing.T) {
+	t.Parallel()
+
 	q, err := ParseCodeQuery(`  "hello world"  path:*.go path:docs/ repo:API owner:acme fork:yes`)
 	if err != nil {
 		t.Fatal(err)

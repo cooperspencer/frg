@@ -19,6 +19,8 @@ import (
 )
 
 func TestExpireJobFiles(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 	db, err := sql.Open("sqlite", dbPath(f.Cfg))
@@ -226,6 +228,8 @@ func (e *retention) kept(id int64) (log, artifact bool) {
 // TestLatestArtifactsStay: of each pipeline the latest successful run with
 // artifacts, on the default branch and of the tags. Not its logs.
 func TestLatestArtifactsStay(t *testing.T) {
+	t.Parallel()
+
 	e, _ := newRetention(t)
 	const main, spec, ok = "refs/heads/main", `{}`, store.StatusSuccess
 	type run struct {
@@ -260,6 +264,8 @@ func TestLatestArtifactsStay(t *testing.T) {
 // TestKeepDays: the server, the repository and the job each can only shorten
 // how long something is kept.
 func TestKeepDays(t *testing.T) {
+	t.Parallel()
+
 	e, admin := newRetention(t)
 	ctx := t.Context()
 	f := e.f
@@ -326,6 +332,8 @@ func TestKeepDays(t *testing.T) {
 // TestInterruptedUploads: what a stopped server leaves of an upload goes, but
 // nothing of one in progress.
 func TestInterruptedUploads(t *testing.T) {
+	t.Parallel()
+
 	e, _ := newRetention(t)
 	f := e.f
 	id := e.run("ci", "refs/heads/x", store.StatusSuccess, 1, `{}`)
@@ -377,6 +385,8 @@ func TestInterruptedUploads(t *testing.T) {
 // TestArtifactLimits: per file, job and repository, also if uploads that would
 // fit alone arrive together.
 func TestArtifactLimits(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, ctx := e.f, t.Context()
 	const mb = 1 << 20
@@ -448,6 +458,8 @@ func TestArtifactLimits(t *testing.T) {
 }
 
 func TestExpireOldAttemptArtifacts(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, r, ctx := e.f, e.r, t.Context()
 	f.Cfg.CI.KeepLogDays, f.Cfg.CI.KeepArtifactDays = 30, 7

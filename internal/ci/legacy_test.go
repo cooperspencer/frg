@@ -4,6 +4,8 @@ import "testing"
 
 // Repositories set up before the rename to frg keep their .forge pipelines.
 func TestLegacyNames(t *testing.T) {
+	t.Parallel()
+
 	for p, want := range map[string]bool{
 		".frg.yml": true, ".frg/pipelines/a.yml": true, ".frg/pipelines/b.yaml": true,
 		".forge.yml": true, ".forge/pipelines/a.yml": true,

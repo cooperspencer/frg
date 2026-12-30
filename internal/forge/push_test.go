@@ -44,6 +44,8 @@ func refChanged(t *testing.T, f *Forge, ctx context.Context, actor *store.User, 
 // TestMergeChecksCurrentHead: a merge requested from a page opened before the
 // last push is judged by the checks of the commit it would merge.
 func TestMergeChecksCurrentHead(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 	g, sig := f.Git(r), gitx.Signature{Name: "a", Email: "a@x"}
@@ -103,6 +105,8 @@ func TestMergeChecksCurrentHead(t *testing.T) {
 // TestLatePushKeepsPRHead: an older push that is handled after a newer one
 // doesn't set the pull request back.
 func TestLatePushKeepsPRHead(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 	g, sig := f.Git(r), gitx.Signature{Name: "a", Email: "a@x"}
@@ -124,6 +128,8 @@ func TestLatePushKeepsPRHead(t *testing.T) {
 }
 
 func TestParseUpdates(t *testing.T) {
+	t.Parallel()
+
 	ups := parseUpdates("1 2 refs/tags/v1\n1 2 refs/heads/b\n0 1 refs/notes/x\n3 3 refs/heads/same\nbroken\n\n")
 	if len(ups) != 2 || ups[0] != (RefUpdate{"refs/heads/b", "1", "2"}) || ups[1].Ref != "refs/tags/v1" {
 		t.Errorf("%+v", ups)
@@ -132,6 +138,8 @@ func TestParseUpdates(t *testing.T) {
 
 // TestPushWithoutHooks: where git can't run hooks, refs are compared instead.
 func TestPushWithoutHooks(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	if !f.hooksOK {
 		t.Fatal("hooks don't work here")

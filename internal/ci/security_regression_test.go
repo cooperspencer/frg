@@ -8,6 +8,8 @@ import (
 )
 
 func TestSecurityExternalTemplateCannotSmuggleSecretsViaTemplatesSection(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 templates:
   sneaky:
@@ -30,6 +32,8 @@ jobs:
 }
 
 func TestSecurityValidWorkspacePathRejectsDotGit(t *testing.T) {
+	t.Parallel()
+
 	for _, bad := range []string{".git", ".git/config", ".git/hooks/pre-commit", "a/.git/config", "../escape"} {
 		if ValidWorkspacePath(bad) {
 			t.Errorf("ValidWorkspacePath(%q) = true, want false", bad)
@@ -43,6 +47,8 @@ func TestSecurityValidWorkspacePathRejectsDotGit(t *testing.T) {
 }
 
 func TestSecurityGlobMatchBounded(t *testing.T) {
+	t.Parallel()
+
 	huge := strings.Repeat("**/", 300) + "a"
 	if globMatch(huge, strings.Repeat("a/", 300)+"a") {
 		t.Fatal("oversized glob pattern should be rejected")
@@ -50,6 +56,8 @@ func TestSecurityGlobMatchBounded(t *testing.T) {
 }
 
 func TestSecurityBuildSecretMasksEncodings(t *testing.T) {
+	t.Parallel()
+
 	sec := "my-secret-value!"
 	multi := "line-one-secret\nline-two-secret"
 	masks := BuildSecretMasks(map[string]string{"A": sec, "M": multi})

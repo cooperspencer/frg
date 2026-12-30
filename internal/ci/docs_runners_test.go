@@ -11,6 +11,8 @@ import (
 )
 
 func TestRunnersDocExamplesParse(t *testing.T) {
+	t.Parallel()
+
 	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "runners.md"))
 	if err != nil {
 		t.Fatalf("read docs/runners.md: %v", err)

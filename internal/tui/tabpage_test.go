@@ -18,6 +18,8 @@ import (
 // TestGuardKeys: a tab's listed actions check permission when pressed;
 // other keys fall through untouched.
 func TestGuardKeys(t *testing.T) {
+	t.Parallel()
+
 	ran := ""
 	allowed := true
 	tab := guardKeys(&Tab{Keys: []Key{{"d", "delete"}}, Handle: func(k string, _ *Row) (tea.Cmd, bool) {
@@ -42,6 +44,8 @@ func TestGuardKeys(t *testing.T) {
 // narrow ones in a line above it; every line fills the width exactly and
 // the sidebar scrolls to keep the active tab in view.
 func TestSidebar(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	var tabs []*Tab
@@ -105,6 +109,8 @@ func TestSidebar(t *testing.T) {
 // and right panes, arrow keys navigate the focused pane, left/right never
 // switch panes on a sidebar layout, and digits jump directly to a tab.
 func TestTabPagePaneNavigation(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	makeTab := func(name string, rows ...string) *Tab {
@@ -193,6 +199,8 @@ func TestTabPagePaneNavigation(t *testing.T) {
 // TestSearchPaneTabOut: on a multi-tab page, tab leaves the search box back to
 // the sidebar; on a standalone search page, tab stays inside search.
 func TestSearchPaneTabOut(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	sp := newSearchPane(&Ctx{St: st}, nil, false)
@@ -223,6 +231,8 @@ func TestSearchPaneTabOut(t *testing.T) {
 // focus indicator when tab switches between sidebar and content, and supports
 // home/end/ctrl+n/ctrl+p scrolling.
 func TestViewPaneFocusAndScroll(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	lines := make([]string, 40)
@@ -271,6 +281,8 @@ func TestViewPaneFocusAndScroll(t *testing.T) {
 // the log pane one-way on enter (tab toggles both ways), and updates follow on
 // home/end.
 func TestRunPageNavigationAndFilter(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -346,6 +358,8 @@ func TestRunPageNavigationAndFilter(t *testing.T) {
 // "/" filter, the first esc clears the filter without popping the page, and
 // the second esc pops as usual.
 func TestEscClearsConfirmedFilterWithoutPop(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -403,6 +417,8 @@ func TestEscClearsConfirmedFilterWithoutPop(t *testing.T) {
 // tab switch, revisiting a tab reuses cached content, tab focus changes do not
 // reload, and explicit refresh (r) invalidates the cache.
 func TestTabPageLazyLoadAndCaching(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	convLoads, filesLoads, focusRenders := 0, 0, 0

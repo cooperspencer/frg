@@ -7,6 +7,8 @@ import (
 )
 
 func TestMatchGlobRecursive(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		pat, path string
 		want      bool
@@ -30,6 +32,8 @@ func TestMatchGlobRecursive(t *testing.T) {
 }
 
 func TestParseExpireIn(t *testing.T) {
+	t.Parallel()
+
 	d, never, err := ParseExpireIn("never")
 	if err != nil || !never || d != 0 {
 		t.Fatalf("never: d=%v never=%v err=%v", d, never, err)
@@ -54,6 +58,8 @@ func TestParseExpireIn(t *testing.T) {
 }
 
 func TestStructuredArtifactsAndMultiCacheAndDownloads(t *testing.T) {
+	t.Parallel()
+
 	yml := `
 version: 1
 defaults:
@@ -159,6 +165,8 @@ jobs:
 }
 
 func TestStructuredArtifactValidationErrors(t *testing.T) {
+	t.Parallel()
+
 	badCases := map[string]string{
 		"bad when": `
 jobs:

@@ -218,6 +218,8 @@ esac
 }
 
 func TestDockerExecutorCapabilities(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("shell test harness requires unix sh")
 	}
@@ -288,6 +290,8 @@ esac
 }
 
 func TestDockerExecutorRejectsInvalidEnv(t *testing.T) {
+	t.Parallel()
+
 	d := &dockerExecutor{
 		bin:   "docker",
 		name:  "forge-bad",
@@ -306,6 +310,8 @@ func TestDockerExecutorRejectsInvalidEnv(t *testing.T) {
 }
 
 func TestExportScriptPreservesSpecialChars(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -322,6 +328,8 @@ func TestExportScriptPreservesSpecialChars(t *testing.T) {
 }
 
 func TestShellExecutorWorkspaceEnv(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("sh"); err != nil {
 		t.Skip("sh not available")
 	}
@@ -339,6 +347,8 @@ func TestShellExecutorWorkspaceEnv(t *testing.T) {
 }
 
 func TestSocketRequiresExplicitRequest(t *testing.T) {
+	t.Parallel()
+
 	r := &Runner{cfg: Config{DockerSocket: "/socket"}}
 	spec := ci.JobSpec{Labels: []string{"docker"}}
 	if r.socketForJob(spec) != "" {
@@ -357,6 +367,8 @@ func TestSocketRequiresExplicitRequest(t *testing.T) {
 // TestDockerCleanupLimits: the container that removes what the job's couldn't
 // runs the same image, so it gets the same limits, and no network.
 func TestDockerCleanupLimits(t *testing.T) {
+	t.Parallel()
+
 	if os.Getuid() == 0 {
 		t.Skip("root can remove everything")
 	}

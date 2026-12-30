@@ -11,6 +11,8 @@ import (
 // example in docs/artifacts-and-caches.md via ci.Parse so documentation never
 // drifts from the real parser.
 func TestDocsArtifactsAndCachesYAMLExamples(t *testing.T) {
+	t.Parallel()
+
 	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "artifacts-and-caches.md"))
 	if err != nil {
 		t.Fatalf("read docs/artifacts-and-caches.md: %v", err)

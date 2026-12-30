@@ -14,6 +14,8 @@ import (
 )
 
 func TestEnvironmentVariablesMultiApproverLockAndAudit(t *testing.T) {
+	t.Parallel()
+
 	f := newEnvTestForge(t)
 	ctx := context.Background()
 	admin, err := f.Store.UserByName(ctx, "admin")
@@ -151,6 +153,8 @@ func TestEnvironmentVariablesMultiApproverLockAndAudit(t *testing.T) {
 }
 
 func TestReviewEnvironmentLifecycleAndAutoStop(t *testing.T) {
+	t.Parallel()
+
 	f := newEnvTestForge(t)
 	ctx := context.Background()
 	admin, err := f.Store.UserByName(ctx, "admin")

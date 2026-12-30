@@ -44,6 +44,8 @@ func recoverForge(t *testing.T) (f *Forge, admin *store.User, r *store.Repo, one
 
 // TestRecoverLateGit: git went on for a moment after the server had stopped.
 func TestRecoverLateGit(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r, one, two := recoverForge(t)
 	ctx := context.Background()
 	p, err := f.BeginPush(ctx, admin, r, false)
@@ -75,6 +77,8 @@ func TestRecoverLateGit(t *testing.T) {
 // TestRecoverFromRefs: without a hook that tells what changed, as for mirrors,
 // the refs are compared with what they were.
 func TestRecoverFromRefs(t *testing.T) {
+	t.Parallel()
+
 	f, _, r, one, two := recoverForge(t)
 	ctx := context.Background()
 	before, err := f.Git(r).RefMap(ctx)
@@ -101,6 +105,8 @@ func TestRecoverFromRefs(t *testing.T) {
 // TestRecoverOddities: damaged and stray files, an account that is gone, a
 // change that stops the server each time, one of a deleted repository.
 func TestRecoverOddities(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r, one, two := recoverForge(t)
 	ctx := context.Background()
 	dev, err := f.Store.CreateUser(ctx, "dev", false, false)
@@ -156,6 +162,8 @@ func TestRecoverOddities(t *testing.T) {
 
 // TestFailedMoveIsForgotten: nothing follows from a change that git refused.
 func TestFailedMoveIsForgotten(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r, _, two := recoverForge(t)
 	ctx := context.Background()
 	before := eventLines(t, f, r)

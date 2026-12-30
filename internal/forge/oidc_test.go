@@ -22,6 +22,8 @@ import (
 )
 
 func TestSanitizeUsername(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		in   []string
 		want string
@@ -43,6 +45,8 @@ func TestSanitizeUsername(t *testing.T) {
 }
 
 func TestOIDCJWKSRotationAndAlgs(t *testing.T) {
+	t.Parallel()
+
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)

@@ -87,6 +87,8 @@ var wholeTable = regexp.MustCompile(`^SCAN (\w+)`)
 // TestNoTableScans: what frg looks up all the time doesn't get slower with
 // everything else that is in the database.
 func TestNoTableScans(t *testing.T) {
+	t.Parallel()
+
 	s := recordingStore(t)
 	ctx := context.Background()
 	lookups := map[string]func(){
@@ -252,6 +254,8 @@ func plan(t *testing.T, s *Store, q string) []string {
 // each, SQLite looks for rows that refer to it, which mustn't mean reading a
 // whole table. Query plans don't show that.
 func TestDeletingIsIndexed(t *testing.T) {
+	t.Parallel()
+
 	s := recordingStore(t)
 	many := []string{"events", "issues", "pipeline_runs", "jobs"}
 	list := func(q string, n int) [][]string {

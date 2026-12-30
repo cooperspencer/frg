@@ -10,6 +10,8 @@ import (
 )
 
 func TestClassifyFile(t *testing.T) {
+	t.Parallel()
+
 	for _, tc := range []struct {
 		path string
 		want string
@@ -51,6 +53,8 @@ func TestClassifyFile(t *testing.T) {
 }
 
 func TestComputeAndSummarizeLanguages(t *testing.T) {
+	t.Parallel()
+
 	files := []gitx.FileSize{
 		{Path: "main.go", Size: 600},
 		{Path: "util.go", Size: 200},
@@ -83,6 +87,8 @@ func TestComputeAndSummarizeLanguages(t *testing.T) {
 }
 
 func TestRepoLanguagesAuthAndEmpty(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := New(cfg, zerolog.Nop())

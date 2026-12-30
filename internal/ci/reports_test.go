@@ -8,6 +8,8 @@ import (
 )
 
 func TestParseReportsValid(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 jobs:
   test:
@@ -48,6 +50,8 @@ jobs:
 }
 
 func TestParseReportsValidation(t *testing.T) {
+	t.Parallel()
+
 	bad := []struct {
 		name string
 		yaml string
@@ -133,6 +137,8 @@ func TestParseReportsValidation(t *testing.T) {
 }
 
 func TestCleanTextAndSanitize(t *testing.T) {
+	t.Parallel()
+
 	// Strips ANSI CSI, OSC, bidi overrides, NULs, and collapses newlines/tabs.
 	hostile := "\x1b[31mFAIL\x1b[0m \x1b]0;pwned\x07\u202ereversed\x00line1\r\n\tline2"
 	got := CleanText(hostile, 256)
@@ -201,6 +207,8 @@ func TestCleanTextAndSanitize(t *testing.T) {
 }
 
 func TestSecurityReportSanitize(t *testing.T) {
+	t.Parallel()
+
 	sec := &SecurityReport{
 		Tools:    []string{"gosec\x1b[31m", "gosec", "", strings.Repeat("t", MaxSecurityToolName+20)},
 		Critical: -2,

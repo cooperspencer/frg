@@ -24,6 +24,8 @@ import (
 )
 
 func TestServiceSpecEnhanced(t *testing.T) {
+	t.Parallel()
+
 	raw := `
 jobs:
   integration:
@@ -137,6 +139,8 @@ jobs:
 }
 
 func TestPodmanRootlessAndSELinuxArgs(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	logFile := filepath.Join(dir, "podman.log")
 	fakeBin := filepath.Join(dir, "podman")
@@ -222,6 +226,8 @@ exit 0
 }
 
 func TestKubernetesExecutorManifest(t *testing.T) {
+	t.Parallel()
+
 	nonRoot := true
 	uid := int64(1000)
 	gid := int64(1000)
@@ -562,6 +568,8 @@ func readMockClientFrame(r *bufio.Reader) (byte, []byte, error) {
 }
 
 func TestKubernetesExecutorLifecycle(t *testing.T) {
+	t.Parallel()
+
 	mock := newMockK8sServer(t)
 	ws := t.TempDir()
 	if err := os.WriteFile(filepath.Join(ws, "README.md"), []byte("hello repo"), 0o644); err != nil {

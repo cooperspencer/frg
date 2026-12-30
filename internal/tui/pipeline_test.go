@@ -14,6 +14,8 @@ func job(key, status string, needs ...string) *store.Job {
 }
 
 func TestStages(t *testing.T) {
+	t.Parallel()
+
 	jobs := []*store.Job{
 		job("lint", store.StatusSuccess),
 		job("test", store.StatusSuccess, "lint"),
@@ -51,6 +53,8 @@ func TestStages(t *testing.T) {
 }
 
 func TestLogLineColours(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	for line, want := range map[string]string{
 		"error: linker failed":           "fail",
@@ -83,6 +87,8 @@ func TestLogLineColours(t *testing.T) {
 }
 
 func TestStatusBadge(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	for status, label := range map[string]string{store.StatusSuccess: "passed", store.StatusFailure: "failed", store.StatusApproval: "needs approval", "weird": "weird"} {
 		if got := ansi.Strip(st.StatusBadge(status)); !strings.Contains(got, label) {

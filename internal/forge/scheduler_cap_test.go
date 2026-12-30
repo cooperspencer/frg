@@ -11,6 +11,8 @@ import (
 )
 
 func TestCapabilityBasedRunnerScheduling(t *testing.T) {
+	t.Parallel()
+
 	f, u, repo := pushForge(t)
 	ctx := context.Background()
 	// Register one shell runner (no FeatureServices) and one docker runner (full features).

@@ -7,6 +7,8 @@ import (
 )
 
 func TestRepoPerfPipelineIsValid(t *testing.T) {
+	t.Parallel()
+
 	for _, rel := range []string{
 		"../../.frg.yml",
 		"../../.frg/pipelines/perf.yml",
@@ -29,6 +31,8 @@ func TestRepoPerfPipelineIsValid(t *testing.T) {
 }
 
 func TestLogStoreReadTail(t *testing.T) {
+	t.Parallel()
+
 	ls, err := NewLogStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

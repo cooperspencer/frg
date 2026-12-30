@@ -236,6 +236,8 @@ func (s *mockSMTPServer) messages() []capturedEmail {
 }
 
 func TestEmailDisabledZeroActivity(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := New(cfg, zerolog.New(io.Discard))
@@ -252,6 +254,8 @@ func TestEmailDisabledZeroActivity(t *testing.T) {
 }
 
 func TestEmailNotificationsDeliveryOptOutAndShutdown(t *testing.T) {
+	t.Parallel()
+
 	srv, host, port := startMockSMTP(t, false, false, nil, "", "")
 
 	cfg := config.Default()
@@ -356,6 +360,8 @@ func TestEmailNotificationsDeliveryOptOutAndShutdown(t *testing.T) {
 }
 
 func TestEmailHeaderInjectionSafety(t *testing.T) {
+	t.Parallel()
+
 	srv, host, port := startMockSMTP(t, false, false, nil, "", "")
 
 	cfg := config.Default()
@@ -404,6 +410,8 @@ func TestEmailHeaderInjectionSafety(t *testing.T) {
 }
 
 func TestEmailTLSModesAndAuth(t *testing.T) {
+	t.Parallel()
+
 	srvTLS, cliTLS := selfSignedTLS(t)
 
 	for _, tc := range []struct {

@@ -9,6 +9,8 @@ import (
 )
 
 func TestParseLCOV(t *testing.T) {
+	t.Parallel()
+
 	raw := `TN:unit
 SF:pkg/a.go
 DA:1,1
@@ -39,6 +41,8 @@ end_of_record
 }
 
 func TestParseTrivyAndSecretScrubbing(t *testing.T) {
+	t.Parallel()
+
 	rawSecret := "SYNTHETIC_DEMO_SECRET_VALUE_001"
 	raw := `{
   "SchemaVersion": 2,
@@ -122,6 +126,8 @@ func TestParseTrivyAndSecretScrubbing(t *testing.T) {
 }
 
 func TestParseCycloneDXJSONAndXML(t *testing.T) {
+	t.Parallel()
+
 	cdxJSON := `{
   "bomFormat": "CycloneDX",
   "specVersion": "1.5",
@@ -167,6 +173,8 @@ func TestParseCycloneDXJSONAndXML(t *testing.T) {
 }
 
 func TestParseSPDXJSONAndTagValue(t *testing.T) {
+	t.Parallel()
+
 	spdxJSON := `{
   "spdxVersion": "SPDX-2.3",
   "SPDXID": "SPDXRef-DOCUMENT",
@@ -203,6 +211,8 @@ ExternalRef: PACKAGE-MANAGER purl pkg:apk/alpine/zlib@1.3.1
 }
 
 func TestParseSecretReportsGitleaksAndTruffleHog(t *testing.T) {
+	t.Parallel()
+
 	leaked1 := "SYNTHETIC_DEMO_TOKEN_VALUE_002"
 	leaked2 := "SYNTHETIC_DEMO_API_KEY_003"
 
@@ -239,6 +249,8 @@ func TestParseSecretReportsGitleaksAndTruffleHog(t *testing.T) {
 }
 
 func TestJUnitFileLineAndSARIFFingerprint(t *testing.T) {
+	t.Parallel()
+
 	junit := `<testsuite name="pkg">
   <testcase classname="pkg" name="TestBoom" file="pkg/foo_test.go" line="27">
     <failure message="boom">stack</failure>

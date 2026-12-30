@@ -33,6 +33,8 @@ func controlFixture(t *testing.T) (*Orchestrator, *store.Repo) {
 }
 
 func TestConcurrencyGroup(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	create := func(ref string, cancel bool) *store.Run {
@@ -87,6 +89,8 @@ func TestConcurrencyGroup(t *testing.T) {
 }
 
 func TestMatrixControls(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 jobs:
   build:
@@ -143,6 +147,8 @@ jobs:
 }
 
 func TestInvalidControls(t *testing.T) {
+	t.Parallel()
+
 	for _, s := range []string{"if: never", "if: needs.b.result == 'success'", "if: event == 'psuh'", "if: always &&", "if: " + strings.Repeat("x", 513), "matrix: {os: [linux]}\n    exclude: [{os: linux}]", "include: [{os: mac}]"} {
 		if _, err := Parse([]byte("jobs:\n  a:\n    image: x\n    steps: [run]\n    " + s)); err == nil {
 			t.Errorf("accepted %q", s)

@@ -122,6 +122,8 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // arrive when it is back, also after the server restarted in between, signed
 // with the webhook's secret, each once.
 func TestWebhookOutageAndRestart(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	f := webhookForge(t, dir)
 	ctx := context.Background()
@@ -245,6 +247,8 @@ func TestWebhookOutageAndRestart(t *testing.T) {
 // TestWebhookGivesUp: a receiver that never recovers is given up on after the
 // retry window, and the history of a webhook is bounded.
 func TestWebhookGivesUp(t *testing.T) {
+	t.Parallel()
+
 	f := webhookForge(t, t.TempDir())
 	defer f.Close()
 	ctx := context.Background()
@@ -293,6 +297,8 @@ func TestWebhookGivesUp(t *testing.T) {
 
 // TestWebhookChecks: who may manage webhooks, and where they may send.
 func TestWebhookChecks(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := New(cfg, zerolog.Nop())
@@ -368,6 +374,8 @@ func TestWebhookChecks(t *testing.T) {
 }
 
 func TestRetryDelay(t *testing.T) {
+	t.Parallel()
+
 	st := &webhookSender{firstRetry: webhookFirstRetry}
 	want := []time.Duration{15 * time.Second, time.Minute, 4 * time.Minute, 16 * time.Minute, time.Hour, time.Hour}
 	for i, w := range want {
@@ -381,6 +389,8 @@ func TestRetryDelay(t *testing.T) {
 // private, or link-local addresses at delivery time is blocked, and HTTP
 // redirects are never followed.
 func TestWebhookSSRFRebindingAndRedirects(t *testing.T) {
+	t.Parallel()
+
 	// Part 1: DNS rebinding at delivery time
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
@@ -471,6 +481,8 @@ func TestWebhookSSRFRebindingAndRedirects(t *testing.T) {
 // TestWebhookBoundedSizes verifies that oversized response bodies and oversized
 // payloads are bounded.
 func TestWebhookBoundedSizes(t *testing.T) {
+	t.Parallel()
+
 	f := webhookForge(t, t.TempDir())
 	defer f.Close()
 	ctx := context.Background()
@@ -523,6 +535,8 @@ func TestWebhookBoundedSizes(t *testing.T) {
 // TestWebhookEventsAndRekey verifies tag, PR, comment, and pipeline events plus
 // secret re-encryption via Rekey.
 func TestWebhookEventsAndRekey(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	f := webhookForge(t, dir)
 	ctx := context.Background()

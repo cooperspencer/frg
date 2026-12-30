@@ -7,6 +7,8 @@ import (
 )
 
 func TestDryRunExecutionPlan(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 version: 1
 name: build-and-deploy

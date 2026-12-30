@@ -36,6 +36,8 @@ func (e *loopEnv) follow(j *store.Job, opt LogOptions) *LogStream {
 // TestFollowLogSlowly: whoever reads much slower than the job writes still gets
 // all of it.
 func TestFollowLogSlowly(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		_, j := e.start("build")
@@ -81,6 +83,8 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 // TestFollowLogChecks: a waiting reader asks the database only now and then,
 // but often enough to notice that they lost access.
 func TestFollowLogChecks(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx := t.Context()
@@ -140,6 +144,8 @@ func TestFollowLogChecks(t *testing.T) {
 
 // TestFollowLogEnds: how a stream ends.
 func TestFollowLogEnds(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx := t.Context()
@@ -235,6 +241,8 @@ func TestFollowLogEnds(t *testing.T) {
 // TestFollowLogLastLine: a reader who comes when the job has its final status,
 // but not yet its last line, waits for that line.
 func TestFollowLogLastLine(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	ctx := t.Context()
 	_, j := e.start("build")
@@ -266,6 +274,8 @@ func TestFollowLogLastLine(t *testing.T) {
 
 // TestFollowLogPolls: frg admin isn't told what the server writes.
 func TestFollowLogPolls(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		_, j := e.start("build")

@@ -15,6 +15,8 @@ func stylesFor(p colorprofile.Profile) *Styles {
 const goSrc = "package main\n\n// hello\nfunc main() {\n\tprintln(\"hi\", 42)\n}\n"
 
 func TestHighlightKeepsText(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	out := st.Highlight("main.go", goSrc)
 	if out == goSrc || !strings.Contains(out, "\x1b[") {
@@ -37,6 +39,8 @@ func TestHighlightKeepsText(t *testing.T) {
 }
 
 func TestHighlightDetection(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	for name, code := range map[string]string{
 		"Dockerfile":    "FROM alpine\nRUN echo hi\n",
@@ -60,6 +64,8 @@ func TestHighlightDetection(t *testing.T) {
 }
 
 func TestHighlightProfiles(t *testing.T) {
+	t.Parallel()
+
 	if out := stylesFor(colorprofile.Ascii).Highlight("main.go", goSrc); out != goSrc {
 		t.Error("colour codes sent to a terminal without colours")
 	}
@@ -72,6 +78,8 @@ func TestHighlightProfiles(t *testing.T) {
 const patch = "@@ -1,3 +1,3 @@\n package main\n-func old() {}\n+func new() { return }\n\\ No newline at end of file\n"
 
 func TestHighlightDiff(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	out := st.HighlightDiff("main.go", patch)
 	if got := ansi.Strip(out); got != patch {

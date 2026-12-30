@@ -9,6 +9,8 @@ import (
 )
 
 func TestWebSessions(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	s, err := Open(filepath.Join(t.TempDir(), "frg.db"))
 	if err != nil {

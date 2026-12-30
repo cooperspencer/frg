@@ -10,6 +10,8 @@ import (
 )
 
 func TestGzipMiddleware(t *testing.T) {
+	t.Parallel()
+
 	s := &Server{}
 	payload := strings.Repeat(`{"key":"value","nested":[1,2,3,4,5]}`, 50)
 	h := s.compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,6 +10,8 @@ import (
 
 // Data directories from before the rename to frg keep their forge.db.
 func TestDBPath(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	if got := dbPath(cfg); filepath.Base(got) != "frg.db" {

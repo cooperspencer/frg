@@ -12,6 +12,8 @@ import (
 )
 
 func TestParseAndExpand(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 name: ci
 env: {A: "1"}
@@ -57,6 +59,8 @@ jobs:
 }
 
 func TestValidation(t *testing.T) {
+	t.Parallel()
+
 	cases := map[string]string{
 		"no jobs":          `name: x`,
 		"no image":         "jobs:\n  a:\n    steps: [x]",
@@ -77,6 +81,8 @@ func TestValidation(t *testing.T) {
 }
 
 func TestTriggers(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 on:
   push:
@@ -118,6 +124,8 @@ jobs:
 }
 
 func TestMatrixAndResourceLimits(t *testing.T) {
+	t.Parallel()
+
 	// 10 x 10 x 10 = 1000 cells > MaxMatrixCells (128)
 	bomb := `
 jobs:
@@ -153,6 +161,8 @@ jobs:
 }
 
 func TestLogStoreMaxBytes(t *testing.T) {
+	t.Parallel()
+
 	ls, err := NewLogStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +189,8 @@ func TestLogStoreMaxBytes(t *testing.T) {
 }
 
 func TestGlobAnyDoubleStar(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		pat  string
 		name string
@@ -213,6 +225,8 @@ func TestGlobAnyDoubleStar(t *testing.T) {
 }
 
 func TestAdvanceDeepDAG(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	st, err := store.Open(filepath.Join(t.TempDir(), "forge.db"))
 	if err != nil {
@@ -267,6 +281,8 @@ func TestAdvanceDeepDAG(t *testing.T) {
 }
 
 func TestPackagesAndRunsOnMatrix(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 name: release
 jobs:
@@ -321,6 +337,8 @@ jobs:
 }
 
 func TestRetryValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, bad := range []string{
 		"retry: 4",
 		"retry: -1",
@@ -360,6 +378,8 @@ func TestRetryValidation(t *testing.T) {
 }
 
 func TestAutoRetry(t *testing.T) {
+	t.Parallel()
+
 	def := JobSpec{}
 	if !def.AutoRetry(store.StatusError, true, 0) {
 		t.Error("default should requeue once when runner is lost")
@@ -400,6 +420,8 @@ func TestAutoRetry(t *testing.T) {
 }
 
 func TestManualDelayValidation(t *testing.T) {
+	t.Parallel()
+
 	for _, bad := range []string{
 		"when: someday",
 		"when: manual, retry: 1",
@@ -447,6 +469,8 @@ func TestManualDelayValidation(t *testing.T) {
 }
 
 func TestEnvironmentSpecValidationAndDeploys(t *testing.T) {
+	t.Parallel()
+
 	for _, bad := range []string{
 		`environment: ""`,
 		`environment: "bad//name"`,

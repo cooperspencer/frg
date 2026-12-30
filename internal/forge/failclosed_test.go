@@ -17,6 +17,8 @@ import (
 // TestUnreadableRules: whatever branch protection covers is refused while its
 // rules, or the reviews they ask for, can't be read.
 func TestUnreadableRules(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 	g, sig := f.Git(r), gitx.Signature{Name: "a", Email: "a@x"}
@@ -76,6 +78,8 @@ func TestUnreadableRules(t *testing.T) {
 }
 
 func TestSecretKeyNotReplaced(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	path := filepath.Join(cfg.DataDir, "secret.key")

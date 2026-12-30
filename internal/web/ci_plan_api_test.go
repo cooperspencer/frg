@@ -14,6 +14,8 @@ import (
 )
 
 func TestCILintPlanSchedulesQueueAndCancelJobAPI(t *testing.T) {
+	t.Parallel()
+
 	srv, f := metricsServer(t, false)
 	ctx := context.Background()
 	u, err := f.Store.CreateUser(ctx, "admin", true, false)

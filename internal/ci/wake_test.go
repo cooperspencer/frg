@@ -34,6 +34,8 @@ func woken(ch <-chan struct{}) bool {
 }
 
 func TestBrokerDeliversByTopic(t *testing.T) {
+	t.Parallel()
+
 	b := NewBroker()
 	one, stop1 := b.Subscribe("run:1")
 	two, stop2 := b.Subscribe("run:2", "runs:5")
@@ -68,6 +70,8 @@ func TestBrokerDeliversByTopic(t *testing.T) {
 // TestReapIsQuietWhenNothingChanged verifies that sweeping unchanged active
 // runs publishes no broker events and performs no database writes.
 func TestReapIsQuietWhenNothingChanged(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	run, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Ref: "refs/heads/main"}, 0,
@@ -110,6 +114,8 @@ func TestReapIsQuietWhenNothingChanged(t *testing.T) {
 // TestQueuedJobWakesOnlyRunnersThatMayTakeIt checks that queuing a docker job
 // wakes a waiting docker runner without waking a waiting shell runner.
 func TestQueuedJobWakesOnlyRunnersThatMayTakeIt(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	labelled := func(l string) func(*store.QueuedJob) bool {
@@ -155,6 +161,8 @@ func TestQueuedJobWakesOnlyRunnersThatMayTakeIt(t *testing.T) {
 // TestGroupEndWakesNextRun verifies that ending a run in a concurrency group
 // wakes waiting runners for the next queued run in that group.
 func TestGroupEndWakesNextRun(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	create := func() *store.Run {
@@ -192,6 +200,8 @@ func TestGroupEndWakesNextRun(t *testing.T) {
 // TestRunLocksAreIndependent checks that distinct runs proceed concurrently
 // while transitions on the same run serialize and leave no leaked entries.
 func TestRunLocksAreIndependent(t *testing.T) {
+	t.Parallel()
+
 	var l runLocks
 	unlock := l.lock(1)
 

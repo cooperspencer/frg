@@ -13,6 +13,8 @@ import (
 )
 
 func TestReportSummariesDeltasAnnotationsPoliciesAndTrends(t *testing.T) {
+	t.Parallel()
+
 	f := newEnvTestForge(t)
 	ctx := context.Background()
 	admin, err := f.Store.UserByName(ctx, "admin")

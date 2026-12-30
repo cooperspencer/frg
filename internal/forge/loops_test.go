@@ -96,6 +96,8 @@ func (e *loopEnv) want(run *store.Run, want string) {
 // TestStaleJobs: a job whose runner vanished gets one new attempt, one whose
 // runner reports goes on, and the vanished runner can't change it any more.
 func TestStaleJobs(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		f := e.f
@@ -175,6 +177,8 @@ func TestStaleJobs(t *testing.T) {
 // TestHeartbeatBeatsReaping: a runner that reports between the look at old
 // jobs and their end keeps its job.
 func TestHeartbeatBeatsReaping(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx := context.Background()
@@ -197,6 +201,8 @@ func TestHeartbeatBeatsReaping(t *testing.T) {
 // TestServerDownForLong: runners get time to report after a start, however
 // long the server was away.
 func TestServerDownForLong(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx, stop := context.WithCancel(context.Background())
@@ -218,6 +224,8 @@ func TestServerDownForLong(t *testing.T) {
 // TestExpireLoop deletes at once what is old enough, looks again every hour,
 // and ends with its context.
 func TestExpireLoop(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		f := e.f
@@ -259,6 +267,8 @@ func TestExpireLoop(t *testing.T) {
 }
 
 func TestLostNonRetriableJobs(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx := t.Context()
@@ -287,6 +297,8 @@ func TestLostNonRetriableJobs(t *testing.T) {
 }
 
 func TestJobWait(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		f := e.f
@@ -417,6 +429,8 @@ func TestJobWait(t *testing.T) {
 }
 
 func TestManualDelayConditions(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		e := newLoopEnv(t)
 		ctx := t.Context()

@@ -29,6 +29,8 @@ func testBoard(cards int) *forge.Board {
 // TestBoardView: every line fills the width exactly, the height is kept, and
 // the selected card stays visible when the column scrolls.
 func TestBoardView(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	for _, w := range []int{60, 80, 130} {
 		p := newBoardPane(&Ctx{St: st}, nil)
@@ -76,6 +78,8 @@ func TestBoardView(t *testing.T) {
 }
 
 func TestTabsView(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	names := []string{"Code", "Commits", "Branches", "Tags", "Issues", "Board", "Pull requests", "Pipelines", "Releases", "Packages", "Activity", "Settings"}
 	tb := Tabs{Names: names}
@@ -99,6 +103,8 @@ func TestTabsView(t *testing.T) {
 // TestBoardTabAndArrows: ←/→ stay inside the board columns (never switching
 // tabs even at the edges), while tab switches focus between board and sidebar.
 func TestBoardTabAndArrows(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	bp := newBoardPane(&Ctx{St: st}, nil)

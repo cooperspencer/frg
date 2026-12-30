@@ -13,6 +13,8 @@ import (
 )
 
 func TestSecurityUntrackedArtifactsIgnoresGitConfigFSMonitor(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "pwned")
 
@@ -54,6 +56,8 @@ func TestSecurityUntrackedArtifactsIgnoresGitConfigFSMonitor(t *testing.T) {
 }
 
 func TestSecurityLocalPathBlocksDotGit(t *testing.T) {
+	t.Parallel()
+
 	for _, bad := range []string{".git", ".git/config", ".git/hooks/post-checkout", "sub/.git/config"} {
 		if _, err := localPath(".", bad); err == nil {
 			t.Errorf("localPath allowed dangerous path %q", bad)
@@ -65,6 +69,8 @@ func TestSecurityLocalPathBlocksDotGit(t *testing.T) {
 }
 
 func TestSecuritySafeSubmodulesBlocksSSRF(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	cases := []struct {
 		name    string
@@ -107,6 +113,8 @@ func TestSecurityShellHostEnvStripsCredentials(t *testing.T) {
 }
 
 func TestSecurityCacheChecksumMismatchLeavesWorkspaceUntouched(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	var buf bytes.Buffer
 	gw := gzip.NewWriter(&buf)
@@ -129,6 +137,8 @@ func TestSecurityCacheChecksumMismatchLeavesWorkspaceUntouched(t *testing.T) {
 }
 
 func TestSecurityLimitedSyncBufCapsMemory(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	lb := &limitedSyncBuf{max: 1024, cancel: cancel}

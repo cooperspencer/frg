@@ -7,6 +7,8 @@ import (
 )
 
 func TestTriggerSpecValid(t *testing.T) {
+	t.Parallel()
+
 	yaml := `
 jobs:
   build:
@@ -76,6 +78,8 @@ jobs:
 }
 
 func TestTriggerSpecValidationErrors(t *testing.T) {
+	t.Parallel()
+
 	tooManyInputs := strings.Builder{}
 	tooManyInputs.WriteString("jobs:\n  t:\n    trigger:\n      include: ci/child.yml\n      inputs:\n")
 	for i := 0; i <= MaxTriggerInputs; i++ {
@@ -233,6 +237,8 @@ func TestTriggerSpecValidationErrors(t *testing.T) {
 }
 
 func TestTriggerEventsAndConditions(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 on:
   push:

@@ -35,6 +35,8 @@ func names(t *testing.T, dir string) string {
 }
 
 func TestLeftovers(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	r, log := leftoverRunner(t, dir)
 	put := func(name, content string) {
@@ -107,6 +109,8 @@ func TestLeftovers(t *testing.T) {
 // TestPullImage: the registry is asked for a newer image, except for digests or
 // if the runner is told not to, and isn't needed if there is an image already.
 func TestPullImage(t *testing.T) {
+	t.Parallel()
+
 	const newID = "echo sha256:new"
 	for name, c := range map[string]struct {
 		image, pull  string

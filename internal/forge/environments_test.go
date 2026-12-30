@@ -30,6 +30,8 @@ func newEnvTestForge(t *testing.T) *Forge {
 }
 
 func TestEnvironmentAuthorizationAndBounds(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	f := newEnvTestForge(t)
 	admin, _ := f.Store.UserByName(ctx, "admin")
@@ -114,6 +116,8 @@ func TestEnvironmentAuthorizationAndBounds(t *testing.T) {
 }
 
 func TestEnvironmentPolicyChangeInvalidatesApprovalAndSelfApprovalRules(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	f := newEnvTestForge(t)
 	admin, _ := f.Store.UserByName(ctx, "admin")
@@ -235,6 +239,8 @@ func TestEnvironmentPolicyChangeInvalidatesApprovalAndSelfApprovalRules(t *testi
 }
 
 func TestEnvironmentWaitTimerAndRejectionAndProtectedOnly(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	f := newEnvTestForge(t)
 	admin, _ := f.Store.UserByName(ctx, "admin")

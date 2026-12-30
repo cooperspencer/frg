@@ -9,6 +9,8 @@ import (
 // TestDocsCICDYAMLExamples parses every full pipeline YAML example in
 // docs/ci-cd.md to guarantee documented examples stay valid under strict rules.
 func TestDocsCICDYAMLExamples(t *testing.T) {
+	t.Parallel()
+
 	raw, err := os.ReadFile("../../docs/ci-cd.md")
 	if err != nil {
 		t.Fatalf("read docs/ci-cd.md: %v", err)

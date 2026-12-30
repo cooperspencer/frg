@@ -52,6 +52,8 @@ func scrape(t *testing.T, h http.Handler, token string) (*http.Response, string)
 }
 
 func TestMetricsOff(t *testing.T) {
+	t.Parallel()
+
 	s, f := metricsServer(t, false)
 	if s.metrics != nil || s.srv.ConnState != nil {
 		t.Fatal("metrics structures were allocated while disabled")
@@ -65,6 +67,8 @@ func TestMetricsOff(t *testing.T) {
 }
 
 func TestMetricsAuthAndOutput(t *testing.T) {
+	t.Parallel()
+
 	s, f := metricsServer(t, true)
 	ctx := context.Background()
 	admin, err := f.Store.CreateUser(ctx, "admin", true, false)
@@ -175,6 +179,8 @@ func TestMetricsAuthAndOutput(t *testing.T) {
 }
 
 func TestMetricsRunnerClaims(t *testing.T) {
+	t.Parallel()
+
 	s, f := metricsServer(t, true)
 	ctx := context.Background()
 	admin, err := f.Store.CreateUser(ctx, "admin", true, false)
@@ -231,6 +237,8 @@ func TestMetricsRunnerClaims(t *testing.T) {
 }
 
 func TestMetricsConnections(t *testing.T) {
+	t.Parallel()
+
 	s, _ := metricsServer(t, true)
 	srv := httptest.NewUnstartedServer(s.Handler())
 	srv.Config.ConnState = s.srv.ConnState
@@ -253,6 +261,8 @@ func TestMetricsConnections(t *testing.T) {
 // TestIdleConnectionsClose verifies that kept-alive connections that send no
 // further request are closed once IdleTimeout elapses and removed from metrics.
 func TestIdleConnectionsClose(t *testing.T) {
+	t.Parallel()
+
 	s, _ := metricsServer(t, true)
 	if s.srv.IdleTimeout <= 0 || s.srv.IdleTimeout > 5*time.Minute {
 		t.Fatalf("idle timeout %v", s.srv.IdleTimeout)
@@ -292,6 +302,8 @@ func TestIdleConnectionsClose(t *testing.T) {
 }
 
 func TestLabelEscaping(t *testing.T) {
+	t.Parallel()
+
 	if got := labelEscaper.Replace("a\"b\\c\nd"); got != `a\"b\\c\nd` {
 		t.Error(got)
 	}

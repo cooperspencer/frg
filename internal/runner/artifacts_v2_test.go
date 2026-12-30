@@ -19,6 +19,8 @@ import (
 )
 
 func TestStructuredArtifactsGlobExcludeParallelZstdAndWhen(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	for rel, content := range map[string]string{
 		"dist/bin/app":       "binary-content",
@@ -123,6 +125,8 @@ func TestStructuredArtifactsGlobExcludeParallelZstdAndWhen(t *testing.T) {
 }
 
 func TestDownloadVerifiesSHA256AndGzipTrailer(t *testing.T) {
+	t.Parallel()
+
 	goodBody := []byte("verified artifact bytes")
 	sum := sha256.Sum256(goodBody)
 	goodHex := hex.EncodeToString(sum[:])
@@ -167,6 +171,8 @@ func TestDownloadVerifiesSHA256AndGzipTrailer(t *testing.T) {
 }
 
 func TestRunnerSharedCachePolicyAndArch(t *testing.T) {
+	t.Parallel()
+
 	var mu sync.Mutex
 	var stored []byte
 	var storedKey, storedComp, storedArch string

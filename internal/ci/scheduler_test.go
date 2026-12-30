@@ -11,6 +11,8 @@ import (
 )
 
 func TestStateMachineTransitions(t *testing.T) {
+	t.Parallel()
+
 	// Valid run transitions
 	for _, tc := range [][2]string{
 		{store.StatusApproval, store.StatusPending},
@@ -64,6 +66,8 @@ func TestStateMachineTransitions(t *testing.T) {
 }
 
 func TestResourceGroupExclusiveLock(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	if _, err := o.Store.CreateRunner(ctx, "w1", nil); err != nil {
@@ -115,6 +119,8 @@ func TestResourceGroupExclusiveLock(t *testing.T) {
 }
 
 func TestInterruptibleProtectsFromSupersede(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	if _, err := o.Store.CreateRunner(ctx, "w1", nil); err != nil {
@@ -161,6 +167,8 @@ func TestInterruptibleProtectsFromSupersede(t *testing.T) {
 }
 
 func TestPipelineTimeoutAndRetryBackoff(t *testing.T) {
+	t.Parallel()
+
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	o, repo := controlFixture(t)
@@ -240,6 +248,8 @@ func TestPipelineTimeoutAndRetryBackoff(t *testing.T) {
 }
 
 func TestSingleJobCancelAndConcurrentTransitions(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	o, repo := controlFixture(t)
 	if _, err := o.Store.CreateRunner(ctx, "w1", nil); err != nil {

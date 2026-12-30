@@ -8,6 +8,8 @@ import (
 )
 
 func TestSecurityIsFRGTokenPrefix(t *testing.T) {
+	t.Parallel()
+
 	for _, tok := range []string{"fgp_abc", "fgw_abc", "fgr_abc", "fgrreg_abc", "fgt_abc", "fg_abc"} {
 		if !isFRGTokenPrefix(tok) {
 			t.Errorf("isFRGTokenPrefix(%q) = false, want true", tok)
@@ -21,6 +23,8 @@ func TestSecurityIsFRGTokenPrefix(t *testing.T) {
 }
 
 func TestSecurityRunnerProtocolCrossChunkAndReportRedaction(t *testing.T) {
+	t.Parallel()
+
 	var rs runnerProtocolState
 	secret := "super-secret-token-12345"
 	rs.setMasks(42, 1, map[string]string{"API_KEY": secret})

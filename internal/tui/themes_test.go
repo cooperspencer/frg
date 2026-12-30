@@ -19,6 +19,8 @@ import (
 // TestThemes: names are unique, every colour of every theme is set and
 // fixed palettes are valid #RRGGBB (lipgloss ignores a bad one silently).
 func TestThemes(t *testing.T) {
+	t.Parallel()
+
 	hex := regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 	for _, p := range palettes {
 		v := reflect.ValueOf(p)
@@ -86,6 +88,8 @@ func TestThemes(t *testing.T) {
 // (closing the page) puts the old one back, enter keeps it and saves it for
 // the account, and the next session starts with it.
 func TestThemePage(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.Theme = "nord"
@@ -163,6 +167,8 @@ func TestThemePage(t *testing.T) {
 // frame, also after each styled piece's reset; the default theme and 16
 // colour terminals keep the terminal's own background.
 func TestPaintBackground(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -220,6 +226,8 @@ func TestPaintBackground(t *testing.T) {
 // TestKeepColors: a list with KeepColors draws its selected row with the
 // row's own colours on the selection background, all the way across.
 func TestKeepColors(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	red := lipgloss.NewStyle().Foreground(lipgloss.Color("#FF0000")).Render("●")
@@ -246,6 +254,8 @@ func TestKeepColors(t *testing.T) {
 // colours must stay in the dark neutral greyscale ramp rather than snapping to
 // vivid blue (17, #00005F) or teal (23, #005F5F).
 func TestANSI256Backgrounds(t *testing.T) {
+	t.Parallel()
+
 	for _, name := range []string{
 		"catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe",
 		"nord", "onedark", "monokai-pro-octagon", "dracula",
@@ -270,6 +280,8 @@ func TestANSI256Backgrounds(t *testing.T) {
 // TestColorProfileUpgrade: an ANSI256 session upgrades to TrueColor when a
 // known true-colour terminal answers XTVERSION, rebuilding bgOn with 24-bit RGB.
 func TestColorProfileUpgrade(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	cfg.Theme = "catppuccin-macchiato"

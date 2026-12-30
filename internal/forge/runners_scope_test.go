@@ -10,6 +10,8 @@ import (
 )
 
 func TestScopedRunnersDrainingRotationAndRegTokens(t *testing.T) {
+	t.Parallel()
+
 	e := newLoopEnv(t)
 	f, ctx := e.f, t.Context()
 

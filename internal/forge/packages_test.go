@@ -59,6 +59,8 @@ func sha256Digest(b []byte) string {
 }
 
 func TestPackageQuotasAndParallelUploads(t *testing.T) {
+	t.Parallel()
+
 	f, admin, bob := newTestPkgForge(t)
 	ctx := context.Background()
 

@@ -97,6 +97,8 @@ func (e *runnerEnv) claims(what string, rn *store.Runner, want *store.Run) {
 // apply, a list never turns into "every repository" by itself, and shell and
 // Docker socket runners get nothing without one.
 func TestRunnerRepos(t *testing.T) {
+	t.Parallel()
+
 	e := newRunnerEnv(t)
 	f, conf := e.f, e.f.Cfg.CI.RunnerRepos
 	other, app := e.queue(e.other, store.Run{}), e.queue(e.app, store.Run{})
@@ -161,6 +163,8 @@ func TestRunnerRepos(t *testing.T) {
 // TestProtectedRunner: only runs that started on a protected branch and are
 // still on one get the runner, and the others say what they wait for.
 func TestProtectedRunner(t *testing.T) {
+	t.Parallel()
+
 	e := newRunnerEnv(t)
 	f := e.f
 	rn := e.runner("deploy", RunnerAccess{Protected: true}, "deploy")
@@ -220,6 +224,8 @@ func TestProtectedRunner(t *testing.T) {
 // TestWaitForJobFiltering verifies that waiting runners are only woken for
 // queued jobs matching their labels, repository scope, and protected scope.
 func TestWaitForJobFiltering(t *testing.T) {
+	t.Parallel()
+
 	e := newRunnerEnv(t)
 	rn := e.runner("worker", RunnerAccess{Repos: []string{e.app.FullName()}, Protected: true}, "arm")
 	wake, stop, err := e.f.WaitForJob(e.ctx, rn.ID, nil)

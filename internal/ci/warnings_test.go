@@ -9,6 +9,8 @@ import (
 )
 
 func TestStrictValidation(t *testing.T) {
+	t.Parallel()
+
 	job := func(s string) string { return "jobs:\n  a:\n    image: x\n    steps: [x]\n" + s }
 	for name, c := range map[string]struct {
 		yaml string
@@ -66,6 +68,8 @@ func TestStrictValidation(t *testing.T) {
 }
 
 func TestValidationErrorsAreBounded(t *testing.T) {
+	t.Parallel()
+
 	var b strings.Builder
 	b.WriteString("jobs:\n  a:\n    image: x\n    steps: [x]\n")
 	for i := range 5000 {
@@ -86,6 +90,8 @@ func TestValidationErrorsAreBounded(t *testing.T) {
 
 // Without values, a matrix would drop its job and run the ones that need it.
 func TestEmptyMatrix(t *testing.T) {
+	t.Parallel()
+
 	_, err := Parse([]byte("jobs:\n  test:\n    image: x\n    matrix: {v: []}\n    steps: [x]\n  deploy:\n    image: x\n    needs: test\n    steps: [x]\n"))
 	if err == nil || !strings.Contains(err.Error(), `matrix "v" has no values`) {
 		t.Errorf("empty matrix: %v", err)
@@ -94,6 +100,8 @@ func TestEmptyMatrix(t *testing.T) {
 
 // The documented examples and frg's own pipeline parse cleanly with zero errors.
 func TestExamplesHaveNoWarnings(t *testing.T) {
+	t.Parallel()
+
 	own, err := os.ReadFile("../../.frg.yml")
 	if err != nil {
 		t.Fatal(err)

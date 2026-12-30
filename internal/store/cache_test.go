@@ -3,6 +3,8 @@ package store
 import "testing"
 
 func TestCacheScope(t *testing.T) {
+	t.Parallel()
+
 	s, _ := tempStore(t)
 	ctx := t.Context()
 	u, err := s.CreateUser(ctx, "alice", false, false)

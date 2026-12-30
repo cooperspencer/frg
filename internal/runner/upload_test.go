@@ -17,6 +17,8 @@ import (
 // TestArtifactUploadTimeoutAndResult: a slow upload isn't cut off by the
 // timeout for other requests, and a failed one is reported.
 func TestArtifactUploadTimeoutAndResult(t *testing.T) {
+	t.Parallel()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		io.Copy(io.Discard, q.Body)
 		time.Sleep(300 * time.Millisecond)

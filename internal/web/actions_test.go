@@ -14,6 +14,8 @@ import (
 // Verify both route registration and the other frontends named in the
 // action table. No network or running forge is needed.
 func TestActionTable(t *testing.T) {
+	t.Parallel()
+
 	mux := http.NewServeMux()
 	(&Server{F: &forge.Forge{}}).apiRoutes(mux)
 	sources := map[string]string{}

@@ -59,6 +59,8 @@ func lines(from, to int) []byte {
 // TestRunPageLog: a page keeps the end of a log, stays where the reader
 // scrolled to, and shows a new attempt.
 func TestRunPageLog(t *testing.T) {
+	t.Parallel()
+
 	f, u, p, j := runPage(t)
 	ctx := context.Background()
 	view := func() string { return ansi.Strip(p.log.View()) }
@@ -154,6 +156,8 @@ func BenchmarkRunPageLog(b *testing.B) {
 }
 
 func TestRunPageStartManualJob(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
@@ -205,6 +209,8 @@ func TestRunPageStartManualJob(t *testing.T) {
 }
 
 func TestRunPageDeploymentApprovalAndRejection(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())

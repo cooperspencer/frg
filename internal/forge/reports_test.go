@@ -16,6 +16,8 @@ import (
 )
 
 func TestSaveAndAuthorizeReports(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 
@@ -106,6 +108,8 @@ func TestSaveAndAuthorizeReports(t *testing.T) {
 }
 
 func TestSecurityReportsPersistenceDeltaAndArchivedAttempts(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 
@@ -232,6 +236,8 @@ func TestSecurityReportsPersistenceDeltaAndArchivedAttempts(t *testing.T) {
 }
 
 func TestExpireJobReportsAndBackupRestore(t *testing.T) {
+	t.Parallel()
+
 	f, admin, r := pushForge(t)
 	ctx := context.Background()
 	f.Cfg.CI.KeepArtifactDays = 30

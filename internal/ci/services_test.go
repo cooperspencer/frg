@@ -7,6 +7,8 @@ import (
 )
 
 func TestServices(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 jobs:
   test:

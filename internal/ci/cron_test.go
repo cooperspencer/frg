@@ -6,6 +6,8 @@ import (
 )
 
 func TestCron(t *testing.T) {
+	t.Parallel()
+
 	at := func(s string) time.Time {
 		tm, err := time.Parse("2006-01-02 15:04 Mon", s)
 		if err != nil {
@@ -55,6 +57,8 @@ func TestCron(t *testing.T) {
 }
 
 func TestSchedulePipeline(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 on:
   push: {branches: [main]}
@@ -99,6 +103,8 @@ jobs:
 // TestCronNext compares Next against minute-by-minute matching across daylight
 // saving changes, fractional-hour offsets, leap-year gaps, and impossible dates.
 func TestCronNext(t *testing.T) {
+	t.Parallel()
+
 	exprs := []string{"* * * * *", "*/15 * * * *", "0 18 * * *", "30 2 * * *", "0 0 29 2 *", "0 9 * * mon-fri",
 		"5 4 13 * fri", "0 0 1 * *", "59 23 31 12 *", "0 */6 * * 0", "@hourly"}
 	zones := []string{"UTC", "Europe/Vienna", "America/New_York", "Asia/Kolkata", "Asia/Kathmandu"}

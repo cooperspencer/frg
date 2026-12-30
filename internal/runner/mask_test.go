@@ -6,6 +6,8 @@ import (
 )
 
 func TestStreamingSecretMasking(t *testing.T) {
+	t.Parallel()
+
 	secrets := map[string]string{
 		"API_KEY": "SUPER_SECRET_TOKEN_9876",
 		"PEM_KEY": "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\nSECOND_SECRET_LINE_XYZ\n-----END PRIVATE KEY-----\n",

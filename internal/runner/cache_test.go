@@ -96,6 +96,8 @@ func makeRawTarGz(t *testing.T, path string, entries []struct {
 }
 
 func TestCacheHitFallbackAndCorruptEviction(t *testing.T) {
+	t.Parallel()
+
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	r := cacheTestRunner(t, cacheDir, 0, 0)
 
@@ -224,6 +226,8 @@ func TestCacheHitFallbackAndCorruptEviction(t *testing.T) {
 }
 
 func TestCachePrefixFallbackPicksNewestAndRespectsOrder(t *testing.T) {
+	t.Parallel()
+
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	r := cacheTestRunner(t, cacheDir, 0, 0)
 	c := &ci.Cache{
@@ -271,6 +275,8 @@ func TestCachePrefixFallbackPicksNewestAndRespectsOrder(t *testing.T) {
 }
 
 func TestCacheResolveFilesKey(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	writeWorkspaceFiles(t, ws, map[string]string{
 		"go.sum": "mod a v1.0.0\n",
@@ -297,6 +303,8 @@ func TestCacheResolveFilesKey(t *testing.T) {
 }
 
 func TestCacheEvictionBySizeAndCountLRU(t *testing.T) {
+	t.Parallel()
+
 	t.Run("evict by byte limit respects LRU touch", func(t *testing.T) {
 		cacheDir := filepath.Join(t.TempDir(), "cache")
 		// Small limit so at most 2 archives fit (~150 bytes each).
@@ -381,6 +389,8 @@ func TestCacheEvictionBySizeAndCountLRU(t *testing.T) {
 }
 
 func TestCachePathTraversalAndSymlinkSafety(t *testing.T) {
+	t.Parallel()
+
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink/fifo test requires unix")
 	}
@@ -566,6 +576,8 @@ func TestCachePathTraversalAndSymlinkSafety(t *testing.T) {
 }
 
 func TestCacheDisabledOnRunner(t *testing.T) {
+	t.Parallel()
+
 	cacheDir := filepath.Join(t.TempDir(), "cache")
 	r := cacheTestRunner(t, cacheDir, -1, 0)
 	p := &ci.JobPayload{

@@ -9,6 +9,8 @@ import (
 )
 
 func TestQueuedJobsNoStarvationPast100(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "forge.db"))
 	if err != nil {
@@ -67,6 +69,8 @@ func TestQueuedJobsNoStarvationPast100(t *testing.T) {
 }
 
 func TestAssignAndStaleUpdates(t *testing.T) {
+	t.Parallel()
+
 	ctx := t.Context()
 	st, err := Open(filepath.Join(t.TempDir(), "frg.db"))
 	if err != nil {
@@ -144,6 +148,8 @@ func TestAssignAndStaleUpdates(t *testing.T) {
 }
 
 func TestJobAttemptHistoryAndBounds(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "frg.db"))
 	if err != nil {

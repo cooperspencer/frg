@@ -12,6 +12,8 @@ import (
 )
 
 func TestPickReadme(t *testing.T) {
+	t.Parallel()
+
 	ents := func(names ...string) []gitx.TreeEntry {
 		var out []gitx.TreeEntry
 		for _, n := range names {
@@ -39,6 +41,8 @@ func TestPickReadme(t *testing.T) {
 // TestTabBelow: a tab with content below its list shrinks the list to its
 // rows, keeps the page height, and cuts long content with a hint.
 func TestTabBelow(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	ctx := &Ctx{St: st}
 	readme := ""
@@ -93,6 +97,8 @@ func TestTabBelow(t *testing.T) {
 // TestListFilterMessages: a filter that hides every row says so (not the
 // list's "nothing here" text), and ClearFilter brings the rows back.
 func TestListFilterMessages(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	l := NewList(st, Column{Title: "NAME", Flex: 1})
 	l.Empty = "Nothing here yet."

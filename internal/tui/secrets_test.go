@@ -14,6 +14,8 @@ import (
 // TestSecretProtection: the form protects a secret and a new value keeps
 // that; P switches it; the list shows it.
 func TestSecretProtection(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())

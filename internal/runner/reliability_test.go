@@ -21,6 +21,8 @@ import (
 )
 
 func TestSecretMaskingIncludesBase64AndURLEncoded(t *testing.T) {
+	t.Parallel()
+
 	sec := "s3cr3t+val/ue=99"
 	masks := buildMaskPatterns(map[string]string{"API_KEY": sec})
 	raw := "raw=" + sec + " b64=" + base64.StdEncoding.EncodeToString([]byte(sec)) +
@@ -42,6 +44,8 @@ func TestSecretMaskingIncludesBase64AndURLEncoded(t *testing.T) {
 }
 
 func TestRunnerConfigFileTokenFileAndRegister(t *testing.T) {
+	t.Parallel()
+
 	dir := t.TempDir()
 	tokPath := filepath.Join(dir, "runner.token")
 	if err := os.WriteFile(tokPath, []byte("fgr_filetoken123\n"), 0o600); err != nil {
@@ -100,6 +104,8 @@ labels: [linux, fast]
 }
 
 func TestLogShipperIdempotentSeqOnRetry(t *testing.T) {
+	t.Parallel()
+
 	var mu sync.Mutex
 	var seenSeqs []string
 	var attemptCount atomic.Int32
@@ -136,6 +142,8 @@ func TestLogShipperIdempotentSeqOnRetry(t *testing.T) {
 }
 
 func TestRunnerGracefulDrainCompletesInFlightJob(t *testing.T) {
+	t.Parallel()
+
 	var claimed atomic.Int32
 	var finishedStatus atomic.Value
 	jobStarted := make(chan struct{})

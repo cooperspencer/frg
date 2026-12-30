@@ -10,6 +10,8 @@ import (
 )
 
 func TestPipelineVersionAndTimeout(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 version: 1
 timeout: 2h
@@ -33,6 +35,8 @@ jobs:
 }
 
 func TestStagesAndNeedsBypass(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 stages: [build, test, deploy]
 jobs:
@@ -93,6 +97,8 @@ jobs:
 }
 
 func TestTemplatesExtendsAndDefaults(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 stages: [test, deploy]
 variables:
@@ -167,6 +173,8 @@ jobs:
 }
 
 func TestParallelShardingAndTypedInputs(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 inputs:
   target:
@@ -217,6 +225,8 @@ jobs:
 }
 
 func TestRichConditionsWhenAndPaths(t *testing.T) {
+	t.Parallel()
+
 	p, err := Parse([]byte(`
 inputs:
   deploy:

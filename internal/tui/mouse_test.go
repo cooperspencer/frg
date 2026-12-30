@@ -54,6 +54,8 @@ func (s *screen) at(text string) tea.MouseClickMsg {
 }
 
 func TestKeyMsg(t *testing.T) {
+	t.Parallel()
+
 	for key, want := range map[string]string{"enter": "enter", "ctrl+s": "ctrl+s", "shift+tab": "shift+tab", "esc": "esc",
 		"y": "y", "L": "L", "?": "?", "space": "space", "up": "up"} {
 		k, ok := keyMsg(key)
@@ -69,6 +71,8 @@ func TestKeyMsg(t *testing.T) {
 }
 
 func TestClickTabsAndRows(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	var opened string
@@ -125,6 +129,8 @@ func TestClickTabsAndRows(t *testing.T) {
 }
 
 func TestClickForm(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	defer st.Close()
 	f := NewForm(&Ctx{St: st}, "x", []*Field{{Label: "Name", Value: "hello"}, {Label: "Kind", Options: []string{"one", "two"}},
@@ -152,6 +158,8 @@ func TestClickForm(t *testing.T) {
 // TestClickFrame: footer hints act as their keys, breadcrumbs go back and
 // the wheel moves the selection.
 func TestClickFrame(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())

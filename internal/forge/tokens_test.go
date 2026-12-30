@@ -14,6 +14,8 @@ import (
 )
 
 func TestGrantFrom(t *testing.T) {
+	t.Parallel()
+
 	for _, c := range []struct{ scopes, repos, want string }{
 		{"*", "", "*"},
 		{"code:read,issues:write", "", "code:read issues:write"},
@@ -66,6 +68,8 @@ func TestGrantFrom(t *testing.T) {
 }
 
 func TestParseExpiry(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	for in, want := range map[string]time.Time{
 		"never":      {},
@@ -90,6 +94,8 @@ func TestParseExpiry(t *testing.T) {
 }
 
 func TestRepoScopedTokenIsolation(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

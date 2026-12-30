@@ -8,6 +8,8 @@ import (
 )
 
 func TestDebugFrameRoundTrip(t *testing.T) {
+	t.Parallel()
+
 	var buf bytes.Buffer
 	if err := WriteDebugData(&buf, []byte("hello world")); err != nil {
 		t.Fatal(err)
@@ -56,6 +58,8 @@ func TestDebugFrameRoundTrip(t *testing.T) {
 }
 
 func TestDebugFrameSizeBounds(t *testing.T) {
+	t.Parallel()
+
 	oversized := make([]byte, MaxDebugFrameSize+1)
 	if err := WriteDebugFrame(&bytes.Buffer{}, DebugFrameData, oversized); !errors.Is(err, ErrDebugFrameTooLarge) {
 		t.Fatalf("expected ErrDebugFrameTooLarge on write, got %v", err)

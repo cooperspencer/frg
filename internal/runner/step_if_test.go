@@ -18,6 +18,8 @@ func (b *bufStepOut) Printf(format string, args ...any) {
 }
 
 func TestRunnerStepIfAlwaysAndOnFailure(t *testing.T) {
+	t.Parallel()
+
 	work := t.TempDir()
 	markerAlways := filepath.Join(work, "always.txt")
 	markerFailure := filepath.Join(work, "failure.txt")

@@ -10,6 +10,8 @@ import (
 )
 
 func TestLFSLocksService(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := context.Background()
 

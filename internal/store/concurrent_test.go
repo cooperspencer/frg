@@ -27,6 +27,8 @@ func tempStore(t testing.TB) (*Store, string) {
 // TestReadersCantWrite: a statement that is sent to the wrong connection fails
 // instead of competing with the writer.
 func TestReadersCantWrite(t *testing.T) {
+	t.Parallel()
+
 	s, _ := tempStore(t)
 	if _, err := s.read.Exec(`INSERT INTO settings(name,value) VALUES ('x',1)`); err == nil || !strings.Contains(err.Error(), "readonly") {
 		t.Errorf("a reader wrote: %v", err)
@@ -36,6 +38,8 @@ func TestReadersCantWrite(t *testing.T) {
 // TestReadsDontWait: a read is answered while something is being written, with
 // what was there before, and sees the change as soon as it is committed.
 func TestReadsDontWait(t *testing.T) {
+	t.Parallel()
+
 	s, _ := tempStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -67,6 +71,8 @@ func TestReadsDontWait(t *testing.T) {
 // that was taken away is gone for every read that starts afterwards, and the
 // write-ahead log doesn't grow without end.
 func TestMixedLoad(t *testing.T) {
+	t.Parallel()
+
 	s, path := tempStore(t)
 	other, err := Open(path)
 	if err != nil {
@@ -162,6 +168,8 @@ func TestMixedLoad(t *testing.T) {
 // TestLongRead: while something reads for very long, writing goes on, and the
 // log is emptied later.
 func TestLongRead(t *testing.T) {
+	t.Parallel()
+
 	s, path := tempStore(t)
 	fill := func() {
 		t.Helper()
@@ -215,6 +223,8 @@ func TestLongRead(t *testing.T) {
 // TestOverlappingReads: the log is emptied although at every moment somebody
 // reads, which is why SQLite can't do it by itself.
 func TestOverlappingReads(t *testing.T) {
+	t.Parallel()
+
 	s, path := tempStore(t)
 	if _, err := s.CreateUser(t.Context(), "alice", false, false); err != nil {
 		t.Fatal(err)
@@ -376,6 +386,8 @@ func BenchmarkMixedReadWriteContention(b *testing.B) {
 }
 
 func TestIdleRunnerWrites(t *testing.T) {
+	t.Parallel()
+
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := tempStore(t)
 		ctx := t.Context()

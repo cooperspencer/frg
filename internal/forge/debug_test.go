@@ -124,6 +124,8 @@ func createJobForDebugTest(t *testing.T, f *Forge, repo *store.Repo, actor *stor
 }
 
 func TestAuthorizeJobDebugMatrix(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 
 	// 1. Disabled config rejects everyone (even repo admin).
@@ -194,6 +196,8 @@ func TestAuthorizeJobDebugMatrix(t *testing.T) {
 }
 
 func TestDebugHubLimitsAndCleanup(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	f, owner, _, _, repo := setupDebugForge(t, true)
 	f.Cfg.CI.DebugMaxSessions = 1

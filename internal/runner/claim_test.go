@@ -14,6 +14,8 @@ import (
 // TestClaimPause: a server that says "no work" without waiting, as older ones
 // do to a disabled runner, isn't asked again right away.
 func TestClaimPause(t *testing.T) {
+	t.Parallel()
+
 	var claims atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		claims.Add(1)

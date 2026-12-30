@@ -15,6 +15,8 @@ import (
 )
 
 func TestParseJUnit(t *testing.T) {
+	t.Parallel()
+
 	xmlData := `<?xml version="1.0" encoding="UTF-8"?>
 <testsuites>
   <testsuite name="pkg/auth">
@@ -54,6 +56,8 @@ expected valid=true, got false</failure>
 }
 
 func TestParseJUnitBoundsAndSanitization(t *testing.T) {
+	t.Parallel()
+
 	var b strings.Builder
 	b.WriteString("<testsuite name=\"s\">")
 	for range ci.MaxReportFailures + 25 {
@@ -81,6 +85,8 @@ func TestParseJUnitBoundsAndSanitization(t *testing.T) {
 }
 
 func TestParseCobertura(t *testing.T) {
+	t.Parallel()
+
 	// Standard Cobertura with external SYSTEM DOCTYPE and root attributes
 	withAttrs := `<?xml version="1.0" ?>
 <!DOCTYPE coverage SYSTEM "http://cobertura.sourceforge.net/xml/coverage-04.dtd">
@@ -115,6 +121,8 @@ func TestParseCobertura(t *testing.T) {
 }
 
 func TestParseGoCoverage(t *testing.T) {
+	t.Parallel()
+
 	// Includes duplicate block (as emitted by go test -coverpkg=./...)
 	profile := strings.Join([]string{
 		"mode: atomic",
@@ -135,6 +143,8 @@ func TestParseGoCoverage(t *testing.T) {
 }
 
 func TestHostileReportsRejected(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name  string
 		parse func(*ci.TestReport, string) error
@@ -228,6 +238,8 @@ func TestHostileReportsRejected(t *testing.T) {
 }
 
 func TestParseSARIF(t *testing.T) {
+	t.Parallel()
+
 	// Includes UTF-8 BOM, string & numeric CVSS security-severity on rule & result,
 	// level fallback, ruleIndex lookup, extensions rule, suppressed result, pass result,
 	// and file:// URI normalization.
@@ -350,6 +362,8 @@ func TestParseSARIF(t *testing.T) {
 }
 
 func TestParseSARIFPriorityAndBounds(t *testing.T) {
+	t.Parallel()
+
 	// 120 low findings followed by 4 critical findings: critical findings must NOT be dropped.
 	var results []string
 	for range 120 {
@@ -382,6 +396,8 @@ func TestParseSARIFPriorityAndBounds(t *testing.T) {
 }
 
 func TestCollectReportsWorkspaceConfinementAndUpload(t *testing.T) {
+	t.Parallel()
+
 	ws := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret.xml")
 	if err := os.WriteFile(outside, []byte(`<testsuite><testcase name="leaked"/></testsuite>`), 0o600); err != nil {

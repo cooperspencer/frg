@@ -7,6 +7,8 @@ import (
 )
 
 func TestJobReportsStore(t *testing.T) {
+	t.Parallel()
+
 	s, err := Open(filepath.Join(t.TempDir(), "frg.db"))
 	if err != nil {
 		t.Fatal(err)

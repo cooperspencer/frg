@@ -9,6 +9,8 @@ import (
 )
 
 func TestSanitizeText(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		in   string
@@ -35,6 +37,8 @@ func TestSanitizeText(t *testing.T) {
 }
 
 func TestSanitizeSGR(t *testing.T) {
+	t.Parallel()
+
 	cases := []struct {
 		name string
 		in   string
@@ -69,6 +73,8 @@ func TestSanitizeSGR(t *testing.T) {
 }
 
 func TestTUIRenderersStripDangerousEscapes(t *testing.T) {
+	t.Parallel()
+
 	st := NewStyles(colorprofile.TrueColor, true)
 
 	// CI log: keeps SGR color, strips OSC 52 and CSI clear screen.

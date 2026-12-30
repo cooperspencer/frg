@@ -15,6 +15,8 @@ import (
 )
 
 func TestBranchProtectionReviewHardening(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -130,6 +132,8 @@ func TestBranchProtectionReviewHardening(t *testing.T) {
 // TestApprovalOfOwnCommits: a writer who pushes to somebody else's pull
 // request can't be the one who approves it, until others push again.
 func TestApprovalOfOwnCommits(t *testing.T) {
+	t.Parallel()
+
 	ctx := context.Background()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
@@ -228,6 +232,8 @@ func TestApprovalOfOwnCommits(t *testing.T) {
 // for an older base commit does not satisfy required checks once the target
 // branch moves, even before a new run is dispatched or completed.
 func TestMergeResultStaleBaseBlocksMerge(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}
@@ -314,6 +320,8 @@ func TestMergeResultStaleBaseBlocksMerge(t *testing.T) {
 }
 
 func TestManualDelayRequiredChecks(t *testing.T) {
+	t.Parallel()
+
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
 	}

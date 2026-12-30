@@ -13,6 +13,8 @@ import (
 )
 
 func TestParseCodeQueryLimits(t *testing.T) {
+	t.Parallel()
+
 	if _, err := ParseCodeQuery(strings.Repeat("a", maxSearchQueryBytes+1)); err == nil {
 		t.Error("oversized search query was accepted")
 	}
@@ -33,6 +35,8 @@ func TestParseCodeQueryLimits(t *testing.T) {
 }
 
 func TestPackageStageBlobLimitAndNonBlockingGC(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := context.Background()
 	f.Cfg.Packages.MaxBlobMB = 1 // 1 MiB

@@ -11,6 +11,8 @@ import (
 const mdSample = "# Getting started\n\nWelcome to **frg**, a _small_ forge with `ssh` and ~~no~~ web UI.\nSee [[Installation]] or [the docs](https://example.com/docs).\n\n## Steps\n\n1. Install it\n2. Run `frg serve`\n   - nested item\n- [ ] todo\n- [x] done\n\n> Quote line one\n> line two\n\n```go\nfunc main() {}\n```\n\n| Key | Meaning |\n|-----|---------|\n| `n` | new page |\n\n---\nsnake_case_name stays.\n"
 
 func TestMarkdown(t *testing.T) {
+	t.Parallel()
+
 	st := stylesFor(colorprofile.TrueColor)
 	out := st.Markdown(mdSample, 60)
 	plain := ansi.Strip(out)
@@ -44,6 +46,8 @@ func TestMarkdown(t *testing.T) {
 }
 
 func TestWikiLinks(t *testing.T) {
+	t.Parallel()
+
 	got := wikiLinks("See [[Install Guide]], [[Setup|the setup]], [docs](Usage.md#top), [ext](https://x.y), ![img](pic.png)\n```\n[[Not A Link]]\n```\n[[install guide]] again")
 	var s []string
 	for _, l := range got {

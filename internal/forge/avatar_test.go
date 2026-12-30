@@ -73,6 +73,8 @@ func withExif(jpg []byte, bo binary.AppendByteOrder, orientation uint16) []byte 
 }
 
 func TestMakeAvatar(t *testing.T) {
+	t.Parallel()
+
 	var j, p, g bytes.Buffer
 	if err := jpeg.Encode(&j, quarters(600, 600), nil); err != nil {
 		t.Fatal(err)

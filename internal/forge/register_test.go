@@ -27,6 +27,8 @@ func genPubKey(t *testing.T) gossh.PublicKey {
 }
 
 func TestRegisterAtomicFirstUserAdmin(t *testing.T) {
+	t.Parallel()
+
 	t.Run("closed registration allows only one first admin under concurrency", func(t *testing.T) {
 		f := newTestMirrorForge(t)
 		f.Cfg.AllowFirstAdmin = true
@@ -102,6 +104,8 @@ func TestRegisterAtomicFirstUserAdmin(t *testing.T) {
 }
 
 func TestDeleteUserWithIssuesCommentsReleasesAndMergedPR(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := context.Background()
 
@@ -187,6 +191,8 @@ func TestDeleteUserWithIssuesCommentsReleasesAndMergedPR(t *testing.T) {
 }
 
 func TestRenameRepoRollbackAndCaseOnly(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := context.Background()
 
@@ -237,6 +243,8 @@ func TestRenameRepoRollbackAndCaseOnly(t *testing.T) {
 }
 
 func TestBootstrapRequiresConsentAndRollsBack(t *testing.T) {
+	t.Parallel()
+
 	f := newTestMirrorForge(t)
 	ctx := t.Context()
 	pk := genPubKey(t)
@@ -282,6 +290,8 @@ func TestBootstrapRequiresConsentAndRollsBack(t *testing.T) {
 }
 
 func TestRefuseOrphanedRepositoryPaths(t *testing.T) {
+	t.Parallel()
+
 	f, u, r := pushForge(t)
 	ctx := t.Context()
 	orphan := &store.Repo{Owner: u.Name, Name: "old"}

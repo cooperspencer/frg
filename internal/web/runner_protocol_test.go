@@ -18,6 +18,8 @@ import (
 )
 
 func TestRunnerProtocolIdempotencyRedactionAndRegistration(t *testing.T) {
+	t.Parallel()
+
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
 	f, err := forge.New(cfg, zerolog.Nop())
