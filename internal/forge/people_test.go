@@ -106,7 +106,7 @@ func TestPeople(t *testing.T) {
 		t.Errorf("refused changes had an effect: %+v, log %s", u, log.String())
 	}
 	ok("a second admin", f.SetAdmin(ctx, root, bob, true))
-	logged("a second admin", `"by":"root"`, `"user":"bob"`, `"admin":true`)
+	logged("a second admin", `"by":"root"`, `"action":"user.set_admin"`, `"target":"bob"`, `"detail":"admin=true"`)
 	ok("the first steps back", f.SetAdmin(ctx, bob, root, false))
 	ok("and returns", f.SetAdmin(ctx, bob, root, true))
 	ok("bob steps back", f.SetAdmin(ctx, root, bob, false))
@@ -128,13 +128,13 @@ func TestPeople(t *testing.T) {
 	ok("still an owner", f.SetOrgMember(ctx, eve, org, "eve", "owner"))
 	log.Reset()
 	ok("a member", f.SetOrgMember(ctx, eve, org, "bob", "member"))
-	logged("a member", `"org":"acme"`, `"user":"bob"`, `"role":"member"`)
+	logged("a member", `"action":"org.member.set"`, `"target":"acme"`, `"detail":"user=bob role=member"`)
 	refused("one owner and a member", "needs an owner", f.RemoveOrgMember(ctx, eve, org, eve.ID))
 	refused("a member manages", forbidden, f.SetOrgMember(ctx, bob, org, "bob", "owner"))
 	ok("promoted", f.SetOrgMember(ctx, eve, org, "bob", "owner"))
 	ok("now eve can step down", f.SetOrgMember(ctx, eve, org, "eve", "member"))
 	ok("and leave", f.RemoveOrgMember(ctx, bob, org, eve.ID))
-	logged("leaving", `"message":"organization member removed"`, `"user":"eve"`)
+	logged("leaving", `"action":"org.member.remove"`, `"target":"acme"`, `"detail":"user=eve"`)
 	ok("not a member", f.RemoveOrgMember(ctx, bob, org, eve.ID))
 
 	// keys
@@ -143,7 +143,7 @@ func TestPeople(t *testing.T) {
 	refused("a key for an organization", "no keys", f.AddKeyWithAccess(ctx, root, org, key, "full"))
 	log.Reset()
 	ok("an admin adds a key", f.AddKeyWithAccess(ctx, root, bob, key, "git"))
-	logged("an admin adds a key", `"by":"root"`, `"user":"bob"`, "SHA256:", `"access":"git"`)
+	logged("an admin adds a key", `"by":"root"`, `"action":"ssh_key.add"`, `"target":"bob"`, "SHA256:", `access=git`)
 	if _, err := f.AddGPGKey(ctx, eve, bob, "x"); err == nil || err.Error() != forbidden {
 		t.Errorf("someone else's GPG key: %v", err)
 	}
@@ -156,7 +156,7 @@ func TestPeople(t *testing.T) {
 	if strings.Contains(log.String(), tok) {
 		t.Error("the runner's token is in the log")
 	}
-	logged("a runner", `"runner":"r1"`, `"by":"root"`)
+	logged("a runner", `"action":"runner.create"`, `"target":"r1"`, `"by":"root"`)
 	rn, _ := f.Store.RunnerByToken(ctx, tok)
 	refused("a user enables", forbidden, f.SetRunnerEnabled(ctx, eve, rn.ID, true))
 	refused("a user labels", forbidden, f.SetRunnerLabels(ctx, eve, rn.ID, []string{"x"}))
@@ -166,7 +166,7 @@ func TestPeople(t *testing.T) {
 		t.Errorf("a bad label: %v, log %s", err, log.String())
 	}
 	ok("disable", f.SetRunnerEnabled(ctx, root, rn.ID, false))
-	logged("disable", `"runner":"r1"`, `"enabled":false`)
+	logged("disable", `"action":"runner.change"`, `"target":"r1"`, `"detail":"enabled=false"`)
 	ok("delete", f.DeleteRunner(ctx, root, rn.ID))
 	refused("no such runner", store.ErrNotFound.Error(), f.DeleteRunner(ctx, root, rn.ID))
 }

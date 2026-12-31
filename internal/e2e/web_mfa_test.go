@@ -308,6 +308,15 @@ func TestWebAppCodes(t *testing.T) {
 	if ks, _ := e.f.Store.SSHKeys(ctx, u.ID); len(ks) != 1 {
 		t.Errorf("a key was added: %d", len(ks))
 	}
+	// a push mirror sends all code of a private repository elsewhere
+	r, err := e.f.CreateRepo(ctx, u, "alice", "private", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.post("/alice/private/settings/mirrors", "do", "add", "url", "https://example.com/x/y.git")
+	if ms, _ := e.f.Store.RepoMirrors(ctx, r.ID); len(ms) != 0 {
+		t.Error("a mirror was added without confirming")
+	}
 	if m, _ := e.f.MFA(ctx, u.ID); !m.App || m.Recovery != 10 {
 		t.Errorf("changed without confirming: %+v", m)
 	}

@@ -125,6 +125,7 @@ type issueState struct {
 	repo     *store.Repo
 	issue    *store.Issue
 	prs      *forge.PRStatus
+	prsErr   error // prs is incomplete
 	conv     *viewPane
 	loaded   bool
 	comments []store.Comment
@@ -262,7 +263,7 @@ func (s *issueState) reload() {
 	}
 	s.comments, _ = s.ctx.F.Store.Comments(s.ctx.Ctx, s.issue.ID)
 	if s.issue.IsPR {
-		s.prs, _ = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
+		s.prs, s.prsErr = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
 		s.revs, _ = s.ctx.F.Store.PRRevisions(s.ctx.Ctx, s.issue.ID)
 		s.below, s.above = s.ctx.F.PRStack(s.ctx.Ctx, s.repo, s.issue)
 		s.rule, s.hasRule, _ = s.ctx.F.BranchRule(s.ctx.Ctx, s.repo, s.issue.PR.BaseBranch)
@@ -457,6 +458,9 @@ func (s *issueState) renderFiles(w int) string {
 		return ""
 	}
 	st := s.ctx.St
+	if s.prsErr != nil {
+		return st.Error.Render("the changes can't be shown: " + SanitizeLine(s.prsErr.Error()))
+	}
 	if s.diffPRS == s.prs && s.diffTheme == st.Theme() && s.diffProf == st.Profile() {
 		return s.diffCache
 	}
@@ -472,9 +476,17 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	if u == nil && strings.Contains("cexLACmvRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
+	// Approve and merge what is shown here, not what is pushed meanwhile.
+	head := ""
+	if s.prs != nil && s.prsErr == nil {
+		head = s.prs.HeadSHA
+	}
+	noHead := func() tea.Cmd {
+		return toastErr(fmt.Errorf("the state of the pull request couldn't be loaded: open it again"))
+	}
 	commentForm := func(title, review string) tea.Cmd {
 		return push(NewForm(s.ctx, title, []*Field{{Label: "Comment", Multiline: true}}, func(v map[string]string) (tea.Cmd, error) {
-			if err := f.Comment(c, u, r, i, &store.Comment{Body: v["Comment"], Review: review}); err != nil {
+			if err := f.Comment(c, u, r, i, &store.Comment{Body: v["Comment"], Review: review, CommitSHA: head}); err != nil {
 				return nil, err
 			}
 			return tea.Sequence(pop, toast("posted")), nil
@@ -486,6 +498,9 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	case "A":
 		if !i.IsPR {
 			return nil, false
+		}
+		if head == "" {
+			return noHead(), true
 		}
 		return commentForm("Approve pull request", "approve"), true
 	case "C":
@@ -570,6 +585,9 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		if i.State != "open" {
 			return toastErr(fmt.Errorf("pull request is %s", i.State)), true
 		}
+		if head == "" {
+			return noHead(), true
+		}
 		warn := ""
 		if s.prs != nil && !s.prs.ChecksOK && len(s.prs.Checks) > 0 {
 			warn = "checks have not all passed"
@@ -577,7 +595,7 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		return push(NewForm(s.ctx, fmt.Sprintf("Merge #%d into %s", i.Number, i.PR.BaseBranch), []*Field{
 			{Label: "Method", Options: []string{"merge", "squash", "ff"}, Hint: warn},
 		}, func(v map[string]string) (tea.Cmd, error) {
-			sha, err := f.MergePR(c, u, r, i, v["Method"])
+			sha, err := f.MergePRHead(c, u, r, i, v["Method"], head)
 			if err != nil {
 				return nil, err
 			}

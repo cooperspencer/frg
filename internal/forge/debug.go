@@ -296,7 +296,7 @@ func (s *DebugSession) Close() error {
 			err = s.conn.Close()
 		}
 		dur := time.Since(s.startedAt)
-		s.f.recordDebugEnd(s.actor, s.repo, s.run, s.job, s.ID, dur, s.reason())
+		s.f.recordDebugEnd(s.ctx, s.actor, s.repo, s.run, s.job, s.ID, dur, s.reason())
 	})
 	return err
 }
@@ -630,7 +630,7 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 	}
 
 	startedAt := time.Now()
-	f.recordDebugStart(actor, r, run, j, req.ID)
+	f.recordDebugStart(ctx, actor, r, run, j, req.ID)
 
 	timer := time.NewTimer(rendezvous)
 	defer timer.Stop()
@@ -653,7 +653,7 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 	case <-timer.C:
 		f.debug.remove(req.ID)
 		cancel()
-		f.recordDebugEnd(actor, r, run, j, req.ID, time.Since(startedAt), "rendezvous-timeout")
+		f.recordDebugEnd(ctx, actor, r, run, j, req.ID, time.Since(startedAt), "rendezvous-timeout")
 		return nil, ErrDebugTimeout
 	case <-sessCtx.Done():
 		f.debug.remove(req.ID)
@@ -662,7 +662,7 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 		if errors.Is(sessCtx.Err(), context.DeadlineExceeded) {
 			reason = "timeout"
 		}
-		f.recordDebugEnd(actor, r, run, j, req.ID, time.Since(startedAt), reason)
+		f.recordDebugEnd(ctx, actor, r, run, j, req.ID, time.Since(startedAt), reason)
 		return nil, sessCtx.Err()
 	}
 }
@@ -730,32 +730,18 @@ func (f *Forge) debugRendezvousTimeout() time.Duration {
 	return defaultDebugRendezvousTimeout
 }
 
-func (f *Forge) recordDebugStart(actor *store.User, r *store.Repo, run *store.Run, j *store.Job, sessionID string) {
+func (f *Forge) recordDebugStart(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, j *store.Job, sessionID string) {
 	msg := fmt.Sprintf("%s started debug session on job %s (#%d, attempt %d) of pipeline %s #%d",
 		actor.Name, j.Name, j.ID, j.Attempt, run.Pipeline, run.Number)
-	_ = f.Store.RecordEvent(context.Background(), r.ID, actor.ID, "pipeline", msg)
-	f.audit(actor).
-		Str("repo", r.FullName()).
-		Int64("run", run.Number).
-		Int64("job", j.ID).
-		Int("attempt", j.Attempt).
-		Str("session", sessionID).
-		Msg("job debug session started")
+	_ = f.Store.RecordEvent(context.WithoutCancel(ctx), r.ID, actor.ID, "pipeline", msg)
+	f.audited(ctx, actor, "ci.debug.start", r.FullName(), "run=%d job=%d attempt=%d session=%s", run.Number, j.ID, j.Attempt, sessionID)
 }
 
-func (f *Forge) recordDebugEnd(actor *store.User, r *store.Repo, run *store.Run, j *store.Job, sessionID string, dur time.Duration, reason string) {
+func (f *Forge) recordDebugEnd(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, j *store.Job, sessionID string, dur time.Duration, reason string) {
 	msg := fmt.Sprintf("%s ended debug session on job %s (#%d, attempt %d) of pipeline %s #%d (%s)",
 		actor.Name, j.Name, j.ID, j.Attempt, run.Pipeline, run.Number, dur.Round(time.Millisecond))
-	_ = f.Store.RecordEvent(context.Background(), r.ID, actor.ID, "pipeline", msg)
-	f.audit(actor).
-		Str("repo", r.FullName()).
-		Int64("run", run.Number).
-		Int64("job", j.ID).
-		Int("attempt", j.Attempt).
-		Str("session", sessionID).
-		Dur("duration_ms", dur).
-		Str("reason", reason).
-		Msg("job debug session ended")
+	_ = f.Store.RecordEvent(context.WithoutCancel(ctx), r.ID, actor.ID, "pipeline", msg)
+	f.audited(ctx, actor, "ci.debug.end", r.FullName(), "run=%d job=%d attempt=%d session=%s duration=%s reason=%s", run.Number, j.ID, j.Attempt, sessionID, dur.Round(time.Millisecond), reason)
 }
 
 func randomDebugID() string {

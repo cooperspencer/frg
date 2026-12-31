@@ -1487,16 +1487,12 @@ func (r *Runner) uploadOneArtifact(ctx context.Context, p *ci.JobPayload, root *
 		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
 		return true
 	}
-	f, err := root.Open(rel)
+	f, _, err := openRegular(root, rel)
 	if err != nil {
 		fmt.Fprintf(out, "%scannot read %s: %v%s\n", cRed, name, err, cReset)
 		return false
 	}
 	defer f.Close()
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
-		fmt.Fprintf(out, "%sskipping non-regular file %s%s\n", cYellow, rel, cReset)
-		return true
-	}
 	if err := r.uploadArtifact(ctx, p, name, false, f); err != nil {
 		fmt.Fprintf(out, "%supload of %s failed: %v%s\n", cRed, name, err, cReset)
 		return false
@@ -1542,18 +1538,11 @@ func tarDir(w io.Writer, root *os.Root, relDir string) error {
 		if !typ.IsRegular() {
 			return nil
 		}
-		f, err := root.Open(p)
+		f, fi, err := openRegular(root, p)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
-		fi, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if !fi.Mode().IsRegular() {
-			return nil
-		}
 		hdr, err := tar.FileInfoHeader(fi, "")
 		if err != nil {
 			return err
@@ -1613,6 +1602,9 @@ func (r *Runner) registryHost() string {
 	return strings.TrimRight(h, "/")
 }
 
+// maxGitattributes is how much of .gitattributes is searched for LFS.
+const maxGitattributes = 4 << 20
+
 // usesLFS reports whether the checkout's .gitattributes routes files through
 // the LFS filter, without following symlinks outside ws.
 func usesLFS(ws string) bool {
@@ -1621,10 +1613,14 @@ func usesLFS(ws string) bool {
 		return false
 	}
 	defer root.Close()
-	fi, err := root.Lstat(".gitattributes")
-	if err != nil || !fi.Mode().IsRegular() {
+	if fi, err := root.Lstat(".gitattributes"); err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
-	b, err := root.ReadFile(".gitattributes")
+	f, _, err := openRegular(root, ".gitattributes")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxGitattributes))
 	return err == nil && bytes.Contains(b, []byte("filter=lfs"))
 }

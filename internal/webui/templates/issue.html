@@ -26,7 +26,7 @@
   {{range .Rows}}{{if eq .Status "rewritten"}}<h2>What changed in “{{.Now.Subject}}”</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{template "diff" .Diff}}{{end}}{{end}}
   <h2>The whole pull request</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{if .Diff}}{{template "diff" .Diff}}{{else}}<p class="empty">The contents are the same. Only the history changed.</p>{{end}}{{end}}
 {{else if .View}}
-  {{if not .Status}}<p class="empty">The commits of this pull request are no longer available.</p>
+  {{if not .Status}}<p class="empty">The changes of this pull request can't be shown: the commits are gone, or there are too many files.</p>
   {{else if eq .View "commits"}}{{template "commits" .}}
   {{else}}
   {{if .Me}}<details class="edit"><summary class="btn primary">Review changes</summary>

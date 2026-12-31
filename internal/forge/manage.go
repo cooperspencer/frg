@@ -109,8 +109,7 @@ func (f *Forge) SetOrgMember(ctx context.Context, actor, org *store.User, name, 
 	if err := f.Store.SetOrgMember(ctx, org.ID, u.ID, role); err != nil {
 		return err
 	}
-	f.audit(actor).Str("org", org.Name).Str("user", u.Name).Str("role", role).Msg("organization member set")
-	f.recordAuditDB(ctx, actor, "org.member.set", org.Name, "ok", "", fmt.Sprintf("user=%s role=%s", u.Name, role))
+	f.audited(ctx, actor, "org.member.set", org.Name, "user=%s role=%s", u.Name, role)
 	return nil
 }
 
@@ -126,8 +125,7 @@ func (f *Forge) RemoveOrgMember(ctx context.Context, actor, org *store.User, use
 	if u, err := f.Store.UserByID(ctx, userID); err == nil {
 		name = u.Name
 	}
-	f.audit(actor).Str("org", org.Name).Str("user", name).Msg("organization member removed")
-	f.recordAuditDB(ctx, actor, "org.member.remove", org.Name, "ok", "", "user="+name)
+	f.audited(ctx, actor, "org.member.remove", org.Name, "user=%s", name)
 	return nil
 }
 

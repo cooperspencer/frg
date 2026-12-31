@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -31,6 +32,12 @@ import (
 const (
 	maxSSHConns      = 512
 	maxSSHConnsPerIP = 32
+	// maxSSHSessions per connection, like OpenSSH's MaxSessions: without it one
+	// connection could open any number of terminal UIs.
+	maxSSHSessions = 10
+	// sshHandshakeTimeout is for a client to authenticate, like OpenSSH's
+	// LoginGraceTime: connections that never do don't keep others out.
+	sshHandshakeTimeout = 2 * time.Minute
 )
 
 type sshSessMeta struct {
@@ -77,12 +84,34 @@ func New(f *forge.Forge) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	srv.HandshakeTimeout = sshHandshakeTimeout
+	srv.ChannelHandlers = map[string]ssh.ChannelHandler{"session": limitSessions(maxSSHSessions, ssh.DefaultSessionHandler)}
 	s.srv = srv
 	// Wire immediate session revocation hooks into Forge so suspending/deleting
 	// a user or revoking/downgrading an SSH key closes active SSH sessions.
 	f.OnRevokeUser = s.CloseUserSessions
 	f.OnRevokeKey = s.CloseKeySessions
 	return s, nil
+}
+
+// limitSessions refuses further sessions of a connection that has max open.
+func limitSessions(max int, next ssh.ChannelHandler) ssh.ChannelHandler {
+	type key struct{}
+	return func(srv *ssh.Server, conn *gossh.ServerConn, ch gossh.NewChannel, ctx ssh.Context) {
+		ctx.Lock()
+		n, _ := ctx.Value(key{}).(*atomic.Int32)
+		if n == nil {
+			n = new(atomic.Int32)
+			ctx.SetValue(key{}, n)
+		}
+		ctx.Unlock()
+		defer n.Add(-1)
+		if int(n.Add(1)) > max {
+			_ = ch.Reject(gossh.ResourceShortage, "too many sessions on this connection")
+			return
+		}
+		next(srv, conn, ch, ctx)
+	}
 }
 
 func (s *Server) trackSession(sess ssh.Session, u *store.User, key *store.SSHKey) func() {
@@ -250,6 +279,12 @@ func (s *Server) auth(sess ssh.Session) (*store.User, *store.SSHKey) {
 	return u, k
 }
 
+// withRemote returns the session's context, which names the client in audit
+// events.
+func withRemote(sess ssh.Session) context.Context {
+	return forge.WithRemote(sess.Context(), func() string { return forge.ClientIP(sess.RemoteAddr().String()) })
+}
+
 func (s *Server) handle(next ssh.Handler) ssh.Handler {
 	return func(sess ssh.Session) {
 		defer next(sess)
@@ -275,7 +310,7 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 				return
 			}
 			s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("remote", sess.RemoteAddr().String()).Msg("cli")
-			cli := &CLI{F: s.F, User: u, PubKey: sess.PublicKey(), In: sess, Out: sess, Err: sess.Stderr(), Ctx: sess.Context()}
+			cli := &CLI{F: s.F, User: u, PubKey: sess.PublicKey(), In: sess, Out: sess, Err: sess.Stderr(), Ctx: withRemote(sess)}
 			if pty, winCh, ok := sess.Pty(); ok {
 				cli.PTY = true
 				cli.Term = pty.Term
@@ -321,7 +356,7 @@ func (s *Server) tui(sess ssh.Session, u *store.User) {
 	}
 	s.F.Log.Info().Str("user", nameOf(u)).Str("remote", sess.RemoteAddr().String()).Msg("tui session")
 	prof, dark := sessionProfile(sess)
-	ctx := &tui.Ctx{F: s.F, User: u, PubKey: sess.PublicKey(), St: tui.NewStyles(prof, dark), Ctx: sess.Context()}
+	ctx := &tui.Ctx{F: s.F, User: u, PubKey: sess.PublicKey(), St: tui.NewStyles(prof, dark), Ctx: withRemote(sess)}
 	var first tui.Page
 	if u == nil && sess.PublicKey() != nil {
 		if n, err := s.F.Store.CountUsers(sess.Context()); err == nil && s.F.CanRegister(n) {
@@ -436,6 +471,11 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 			return fail("the wiki of %s has no pages yet", r.FullName())
 		}
 	}
+	release, err := s.F.AcquireGitSlot(ctx, forge.GitClient(u, 0, forge.ClientIP(sess.RemoteAddr().String())))
+	if err != nil {
+		return fail("%v", err)
+	}
+	defer release()
 	args := []string{}
 	var hookEnv []string
 	var pu *forge.Push
@@ -463,11 +503,6 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		gitCtx, cancelGit = context.WithTimeout(gitCtx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
 		defer cancelGit()
 	}
-	release, serr := s.F.AcquireGitSlot(ctx)
-	if serr != nil {
-		return fail("%v", serr)
-	}
-	defer release()
 	args = append(args, strings.TrimPrefix(service, "git-"), path)
 	c := exec.CommandContext(gitCtx, "git", args...)
 	c.Stdin, c.Stdout, c.Stderr = sess, sess, stderr

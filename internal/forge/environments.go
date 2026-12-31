@@ -175,7 +175,7 @@ func (f *Forge) SetEnvironment(ctx context.Context, actor *store.User, r *store.
 		Detail: fmt.Sprintf("approvers=%d required=%d protected=%v locked=%v wait=%ds", len(saved.Approvers), saved.RequiredApprovals, saved.ProtectedOnly, saved.Locked, saved.WaitSeconds),
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s configured environment %s", actor.Name, saved.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", saved.Name).Msg("configured deployment environment")
+	f.audited(ctx, actor, "environment.configure", r.FullName(), "environment=%s", saved.Name)
 	return saved, nil
 }
 
@@ -208,7 +208,7 @@ func (f *Forge) SetEnvironmentLocked(ctx context.Context, actor *store.User, r *
 		Action: act, Actor: actor.Name, ActorID: actor.ID,
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s %s environment %s", actor.Name, act, saved.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", saved.Name).Bool("locked", locked).Msg("updated environment lock")
+	f.audited(ctx, actor, "environment.lock", r.FullName(), "environment=%s locked=%v", saved.Name, locked)
 	return saved, nil
 }
 
@@ -224,7 +224,7 @@ func (f *Forge) DeleteEnvironment(ctx context.Context, actor *store.User, r *sto
 		RepoID: r.ID, Environment: name, Action: "deleted", Actor: actor.Name, ActorID: actor.ID,
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s deleted environment %s", actor.Name, name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", name).Msg("deleted deployment environment")
+	f.audited(ctx, actor, "environment.delete", r.FullName(), "environment=%s", name)
 	return nil
 }
 
@@ -272,7 +272,7 @@ func (f *Forge) SetEnvironmentVariable(ctx context.Context, actor *store.User, r
 		Action: "variable_set", Actor: actor.Name, ActorID: actor.ID, Detail: norm,
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s set variable %s on environment %s", actor.Name, norm, e.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Str("variable", norm).Msg("set environment variable")
+	f.audited(ctx, actor, "environment.variable.set", r.FullName(), "environment=%s name=%s", e.Name, norm)
 	return nil
 }
 
@@ -297,7 +297,7 @@ func (f *Forge) DeleteEnvironmentVariable(ctx context.Context, actor *store.User
 		Action: "variable_deleted", Actor: actor.Name, ActorID: actor.ID, Detail: norm,
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed variable %s from environment %s", actor.Name, norm, e.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Str("variable", norm).Msg("deleted environment variable")
+	f.audited(ctx, actor, "environment.variable.delete", r.FullName(), "environment=%s name=%s", e.Name, norm)
 	return nil
 }
 
@@ -339,7 +339,7 @@ func (f *Forge) SetEnvironmentSecret(ctx context.Context, actor *store.User, r *
 		Action: "secret_set", Actor: actor.Name, ActorID: actor.ID, Detail: secretName(key),
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s set secret %s on environment %s", actor.Name, secretName(key), e.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Str("secret", secretName(key)).Msg("set environment secret")
+	f.audited(ctx, actor, "environment.secret.set", r.FullName(), "environment=%s name=%s", e.Name, secretName(key))
 	return nil
 }
 
@@ -360,7 +360,7 @@ func (f *Forge) DeleteEnvironmentSecret(ctx context.Context, actor *store.User, 
 		Action: "secret_deleted", Actor: actor.Name, ActorID: actor.ID, Detail: secretName(key),
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed secret %s from environment %s", actor.Name, secretName(key), e.Name))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Str("secret", secretName(key)).Msg("deleted environment secret")
+	f.audited(ctx, actor, "environment.secret.delete", r.FullName(), "environment=%s name=%s", e.Name, secretName(key))
 	return nil
 }
 
@@ -587,7 +587,7 @@ func (f *Forge) ApproveDeployment(ctx context.Context, actor *store.User, r *sto
 		return nil, err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s approved deployment of %s #%d to %s (%s)", actor.Name, run.Pipeline, run.Number, e.Name, shortSHA(run.SHA)))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Int64("job", j.ID).Str("sha", run.SHA).Msg("approved deployment")
+	f.audited(ctx, actor, "deployment.approve", r.FullName(), "environment=%s job=%d sha=%s", e.Name, j.ID, run.SHA)
 	return f.Store.JobByID(ctx, jobID)
 }
 
@@ -641,7 +641,7 @@ func (f *Forge) RejectDeployment(ctx context.Context, actor *store.User, r *stor
 		return nil, err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s rejected deployment of %s #%d to %s (%s)", actor.Name, run.Pipeline, run.Number, j.Environment, shortSHA(run.SHA)))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", j.Environment).Int64("job", j.ID).Str("sha", run.SHA).Msg("rejected deployment")
+	f.audited(ctx, actor, "deployment.reject", r.FullName(), "environment=%s job=%d sha=%s", j.Environment, j.ID, run.SHA)
 	return f.Store.JobByID(ctx, jobID)
 }
 
@@ -925,6 +925,6 @@ func (f *Forge) RollbackDeployment(ctx context.Context, actor *store.User, r *st
 		Detail: fmt.Sprintf("rollback to deployment #%d (%s)", target.ID, shortSHA(target.SHA)),
 	})
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "pipeline", fmt.Sprintf("%s triggered rollback of %s to deployment #%d (%s)", actor.Name, e.Name, target.ID, shortSHA(target.SHA)))
-	f.audit(actor).Str("repo", r.FullName()).Str("environment", e.Name).Int64("target_deployment", target.ID).Int64("deployment", dep.ID).Str("sha", target.SHA).Msg("triggered deployment rollback")
+	f.audited(ctx, actor, "deployment.rollback", r.FullName(), "environment=%s deployment=%d to=%d sha=%s", e.Name, dep.ID, target.ID, target.SHA)
 	return dep, nil
 }

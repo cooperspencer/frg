@@ -203,11 +203,12 @@ func (d *dockerExecutor) waitService(ctx context.Context, s ci.Service) error {
 	for {
 		c := d.cmd(rctx, "exec", name, "sh", "-c", probeCmd)
 		c.WaitDelay = 5 * time.Second
-		b, err := c.CombinedOutput()
-		if err == nil {
+		var b tail // it says what it wants
+		c.Stdout, c.Stderr = &b, &b
+		if c.Run() == nil {
 			return nil
 		}
-		if msg := strings.TrimSpace(string(b)); msg != "" {
+		if msg := strings.TrimSpace(b.String()); msg != "" {
 			last = msg
 		}
 		if ctx.Err() != nil {
@@ -248,11 +249,13 @@ func (d *dockerExecutor) CollectServiceLogs(status string, out io.Writer) {
 func (d *dockerExecutor) serviceLog(s ci.Service, out io.Writer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	b, err := d.cmd(ctx, "logs", "--tail", "50", d.serviceName(s)).CombinedOutput()
-	if err != nil || len(b) == 0 {
+	var b tail // lines can be of any length
+	c := d.cmd(ctx, "logs", "--tail", "50", d.serviceName(s))
+	c.Stdout, c.Stderr = &b, &b
+	if c.Run() != nil || len(b.b) == 0 {
 		return
 	}
-	fmt.Fprintf(out, "%s[frg] the last output of service %s:%s\n%s\n", cDim, s.Name, cReset, clipOutput(string(b)))
+	fmt.Fprintf(out, "%s[frg] the last output of service %s:%s\n%s\n", cDim, s.Name, cReset, clipOutput(b.String()))
 }
 
 // clipOutput keeps the end of long command output.

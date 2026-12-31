@@ -364,7 +364,15 @@ func ts(t time.Time) string {
 
 func printDiffs(w io.Writer, ds []gitx.FileDiff) {
 	for _, d := range ds {
-		fmt.Fprintf(w, "\n--- %s\n+++ %s\n%s", d.OldPath, d.NewPath, d.Patch)
+		fmt.Fprintf(w, "\n--- %s\n+++ %s\n%s", tui.SanitizeLine(d.OldPath), tui.SanitizeLine(d.NewPath), d.Patch)
+		printTruncated(w, d)
+	}
+}
+
+// printTruncated says it if d isn't the whole change of its file.
+func printTruncated(w io.Writer, d gitx.FileDiff) {
+	if d.Truncated {
+		fmt.Fprintf(w, "warning: not all changes of %s are shown: it is too large; fetch the branch to review it\n", tui.SanitizeLine(d.NewPath))
 	}
 }
 

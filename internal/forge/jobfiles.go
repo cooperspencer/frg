@@ -80,11 +80,7 @@ func ParseKeepDays(s string) (int, error) {
 }
 
 // checkKeepDays refuses numbers of days that would have no effect.
-func (f *Forge) checkKeepDays(ctx context.Context, r *store.Repo) error {
-	old, err := f.Store.RepoByID(ctx, r.ID)
-	if err != nil {
-		return err
-	}
+func (f *Forge) checkKeepDays(r, old *store.Repo) error {
 	for _, c := range []struct {
 		what             string
 		new, old, server int

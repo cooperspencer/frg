@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,22 +125,9 @@ func evictOldestBuckets(m map[string]rateBucket, maxSize int, now time.Time) {
 		return
 	}
 	// Evict strictly the oldest (earliest windowTo) 25% of entries.
-	target := maxSize * 3 / 4
-	for len(m) > target {
-		var oldestKey string
-		var oldestTime time.Time
-		first := true
-		for k, b := range m {
-			if first || b.windowTo.Before(oldestTime) {
-				oldestKey = k
-				oldestTime = b.windowTo
-				first = false
-			}
-		}
-		if first {
-			break
-		}
-		delete(m, oldestKey)
+	keys := slices.SortedFunc(maps.Keys(m), func(a, b string) int { return m[a].windowTo.Compare(m[b].windowTo) })
+	for _, k := range keys[:len(m)-maxSize*3/4] {
+		delete(m, k)
 	}
 }
 
@@ -305,9 +294,26 @@ func (f *Forge) AllowAuthRequest(scope, key string) bool {
 
 // ------------------------------------------------------------------ structured persistent audit logs
 
+type remoteKey struct{}
+
+// WithRemote returns a context whose audit events name the client's address.
+// ip is only called when there is something to record.
+func WithRemote(ctx context.Context, ip func() string) context.Context {
+	return context.WithValue(ctx, remoteKey{}, ip)
+}
+
+// audited is AuditEvent for a change that succeeded.
+func (f *Forge) audited(ctx context.Context, actor *store.User, action, target, format string, a ...any) {
+	f.AuditEvent(ctx, actor, action, target, "ok", "", fmt.Sprintf(format, a...))
+}
+
 // AuditEvent logs a structured security audit event (always emitted regardless
 // of application log level) and persists it in the SQLite audit_logs table.
+// Without a remoteIP it takes the one of the context (see WithRemote).
 func (f *Forge) AuditEvent(ctx context.Context, actor *store.User, action, target, outcome, remoteIP, detail string) {
+	if ip, ok := ctx.Value(remoteKey{}).(func() string); ok && remoteIP == "" {
+		remoteIP = ip()
+	}
 	if outcome == "" {
 		outcome = "ok"
 	}
@@ -339,20 +345,13 @@ func (f *Forge) recordAuditDB(ctx context.Context, actor *store.User, action, ta
 	if f.Store == nil {
 		return
 	}
-	if outcome == "" {
-		outcome = "ok"
-	}
 	by := "system"
 	var actorID int64
 	if actor != nil {
 		by = actor.Name
 		actorID = actor.ID
 	}
-	dbCtx := context.WithoutCancel(ctx)
-	if dbCtx == nil {
-		dbCtx = context.Background()
-	}
-	_ = f.Store.RecordAuditLog(dbCtx, store.AuditEntry{
+	err := f.Store.RecordAuditLog(context.WithoutCancel(ctx), store.AuditEntry{
 		ActorID:  actorID,
 		Actor:    by,
 		Action:   action,
@@ -361,6 +360,9 @@ func (f *Forge) recordAuditDB(ctx context.Context, actor *store.User, action, ta
 		RemoteIP: remoteIP,
 		Detail:   detail,
 	})
+	if err != nil { // the event is in the log, at least
+		f.Log.Error().Err(err).Str("action", action).Msg("the audit event couldn't be stored")
+	}
 }
 
 // ListAuditLogs returns recent security audit entries (site admin only).
@@ -483,6 +485,7 @@ func (f *Forge) RevokeAccessToken(ctx context.Context, actor, target *store.User
 	if err := f.Store.DeleteAccessToken(ctx, target.ID, tokenID); err != nil {
 		return err
 	}
+	f.CloseUserDebugSessions(target.ID) // the token may have started them
 	f.AuditEvent(ctx, actor, "token.revoke", target.Name, "ok", "", fmt.Sprintf("token_id=%d", tokenID))
 	return nil
 }
@@ -498,6 +501,7 @@ func (f *Forge) RotateAccessToken(ctx context.Context, actor *store.User, tokenI
 	if err != nil {
 		return "", err
 	}
+	f.CloseUserDebugSessions(actor.ID) // the old secret may have started them
 	f.AuditEvent(ctx, actor, "token.rotate", actor.Name, "ok", "", fmt.Sprintf("token_id=%d", tokenID))
 	return tok, nil
 }

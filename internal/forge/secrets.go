@@ -252,6 +252,7 @@ func (f *Forge) ProtectRepoSecret(ctx context.Context, actor *store.User, r *sto
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s changed secret %s%s", actor.Name, secretName(name), protection(&on)))
+	f.audited(ctx, actor, "secret.repo.protect", r.FullName(), "name=%s protected=%v", secretName(name), on)
 	return nil
 }
 

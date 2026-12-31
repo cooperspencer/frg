@@ -621,7 +621,7 @@ func (f *Forge) authorizeCrossArtifactRepo(ctx context.Context, curRepo *store.R
 	}
 	// Always verify that the run's triggering actor has explicit read access to
 	// targetRepo; never grant blanket access across an organization's private repos.
-	if curRun.ActorID > 0 {
+	if curRun.ActorID > 0 && curRun.ActorCovers(targetRepo) {
 		if u, err := f.Store.UserByID(ctx, curRun.ActorID); err == nil && !u.Suspended {
 			if f.AccessLevel(ctx, u, targetRepo) >= store.AccessRead {
 				return nil
@@ -643,7 +643,7 @@ func (f *Forge) canAccessProtectedArtifact(curRepo *store.Repo, curRun *store.Ru
 	if !targetRepo.Private {
 		return true
 	}
-	if curRun.PRNumber != 0 || !curRun.Protected || curRun.ActorID == 0 {
+	if curRun.PRNumber != 0 || !curRun.Protected || curRun.ActorID == 0 || !curRun.ActorCovers(targetRepo) {
 		return false
 	}
 	u, err := f.Store.UserByID(context.Background(), curRun.ActorID)

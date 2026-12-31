@@ -37,7 +37,8 @@ type Push struct {
 
 type pushInfo struct {
 	Repo, Actor int64
-	Who         string // see store.RefChange
+	Repos       []string `json:",omitempty"` // see store.RefChange
+	Who         string
 	NoCI, Wiki  bool
 	Before      map[string]string // the refs, if no hook tells which ones change
 }
@@ -104,7 +105,7 @@ func (f *Forge) HooksReady() bool {
 func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, wiki bool) (*Push, error) {
 	info := pushInfo{Wiki: wiki}
 	if actor != nil {
-		info.Actor = actor.ID
+		info.Actor, info.Repos = actor.ID, actor.OnlyRepos()
 	}
 	var env []string
 	var err error
@@ -178,7 +179,7 @@ func (i pushInfo) changes(id string, ups []RefUpdate) []store.RefChange {
 	}
 	var cs []store.RefChange
 	for _, u := range ups {
-		cs = append(cs, store.RefChange{RepoID: i.Repo, ActorID: i.Actor, Who: i.Who, NoCI: i.NoCI, Wiki: i.Wiki,
+		cs = append(cs, store.RefChange{RepoID: i.Repo, ActorID: i.Actor, Repos: i.Repos, Who: i.Who, NoCI: i.NoCI, Wiki: i.Wiki,
 			Ref: u.Ref, Old: u.Old, New: u.New, Push: id})
 	}
 	return cs

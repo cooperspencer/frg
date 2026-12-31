@@ -726,6 +726,7 @@ type Run struct {
 	PRNumber     int64
 	ActorID      int64
 	Actor        string
+	ActorRepos   []string // the only repositories the token that started it is for; none = no such limit
 	Status       string
 	Error        string
 	Warnings     []string  // parts of the pipeline file that have no effect
@@ -742,6 +743,12 @@ type Run struct {
 	CreatedAt    time.Time
 	StartedAt    time.Time
 	FinishedAt   time.Time
+}
+
+// ActorCovers reports whether what started the run may act for its user in
+// repository t: a token for some repositories may not in others.
+func (r *Run) ActorCovers(t *Repo) bool {
+	return (&Grant{Repos: r.ActorRepos}).Covers(t.Owner, t.Name)
 }
 
 func (r *Run) IsMergeResult() bool { return r.HeadSHA != "" && r.BaseSHA != "" }
@@ -827,16 +834,17 @@ func (j *Job) Duration() time.Duration {
 }
 
 const runSelect = `SELECT r.id, r.repo_id, r.number, r.pipeline, r.file, r.trigger, r.ref, r.sha, r.head_sha, r.base_sha, r.pr_number, COALESCE(r.actor_id,0), COALESCE(u.name,''),
-	r.status, r.error, r.warnings, r.protected, r.is_fork, r.concurrency_group, r.supersede, COALESCE(r.parent_run_id,0), COALESCE(r.parent_job_id,0), r.depth, r.inputs_json, r.timeout_at, r.cancel_reason, r.cancelled_by, r.created_at, r.started_at, r.finished_at FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
+	r.status, r.error, r.warnings, r.protected, r.is_fork, r.concurrency_group, r.supersede, COALESCE(r.parent_run_id,0), COALESCE(r.parent_job_id,0), r.depth, r.inputs_json, r.timeout_at, r.cancel_reason, r.cancelled_by, r.created_at, r.started_at, r.finished_at, r.actor_repos FROM pipeline_runs r LEFT JOIN users u ON u.id=r.actor_id`
 
 func scanRun(sc interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
-	var warn string
+	var warn, repos string
 	var timeoutAt, c, st, f int64
 	if err := sc.Scan(&r.ID, &r.RepoID, &r.Number, &r.Pipeline, &r.File, &r.Trigger, &r.Ref, &r.SHA, &r.HeadSHA, &r.BaseSHA, &r.PRNumber, &r.ActorID, &r.Actor,
-		&r.Status, &r.Error, &warn, &r.Protected, &r.IsFork, &r.Group, &r.Supersede, &r.ParentRunID, &r.ParentJobID, &r.Depth, &r.InputsJSON, &timeoutAt, &r.CancelReason, &r.CancelledBy, &c, &st, &f); err != nil {
+		&r.Status, &r.Error, &warn, &r.Protected, &r.IsFork, &r.Group, &r.Supersede, &r.ParentRunID, &r.ParentJobID, &r.Depth, &r.InputsJSON, &timeoutAt, &r.CancelReason, &r.CancelledBy, &c, &st, &f, &repos); err != nil {
 		return nil, notFound(err)
 	}
+	r.ActorRepos = strings.Fields(repos)
 	if warn != "" {
 		r.Warnings = strings.Split(warn, "\n")
 	}
@@ -909,8 +917,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run, actorID int64, jobs []New
 	if !r.TimeoutAt.IsZero() {
 		timeoutAt = r.TimeoutAt.UnixNano()
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,is_fork,created_at,change_id,concurrency_group,supersede,parent_run_id,parent_job_id,depth,inputs_json,timeout_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, r.IsFork, now(), orNull(r.ChangeID), r.Group, r.Supersede, orNull(r.ParentRunID), orNull(r.ParentJobID), r.Depth, r.InputsJSON, timeoutAt)
+	res, err := tx.ExecContext(ctx, `INSERT INTO pipeline_runs(repo_id,number,pipeline,file,trigger,ref,sha,head_sha,base_sha,pr_number,actor_id,status,error,warnings,protected,is_fork,created_at,change_id,concurrency_group,supersede,parent_run_id,parent_job_id,depth,inputs_json,timeout_at,actor_repos)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.RepoID, n, r.Pipeline, r.File, r.Trigger, r.Ref, r.SHA, r.HeadSHA, r.BaseSHA, r.PRNumber, actor, status, r.Error, strings.Join(r.Warnings, "\n"), r.Protected, r.IsFork, now(), orNull(r.ChangeID), r.Group, r.Supersede, orNull(r.ParentRunID), orNull(r.ParentJobID), r.Depth, r.InputsJSON, timeoutAt, strings.Join(r.ActorRepos, " "))
 	if err != nil {
 		return nil, err
 	}

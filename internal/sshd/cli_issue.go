@@ -1,12 +1,14 @@
 package sshd
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
+	"github.com/cooperspencer/frg/internal/tui"
 )
 
 type issueCmds struct {
@@ -56,7 +58,7 @@ func (x *issueListCmd) Run(c *CLI) error {
 	if st == "all" {
 		st = ""
 	}
-	is, err := c.F.Store.ListIssues(c.Ctx, r.ID, store.IssueFilter{PRs: x.prs, State: st})
+	is, err := c.F.Store.ListIssues(c.Ctx, r.ID, store.IssueFilter{PRs: x.prs, State: st, NoBody: true})
 	if err != nil {
 		return err
 	}
@@ -116,6 +118,7 @@ func (x *issueViewCmd) Run(c *CLI) error {
 	if i.IsPR {
 		fmt.Fprintf(c.Out, "%s:%s → %s\n", i.PR.HeadRepo, i.PR.HeadBranch, i.PR.BaseBranch)
 		if st, err := c.F.PRStatus(c.Ctx, r, i); err == nil {
+			fmt.Fprintf(c.Out, "head: %s\n", st.HeadSHA)
 			fmt.Fprintf(c.Out, "%d commit(s), %d file(s) changed", len(st.Commits), len(st.Files))
 			if i.State == "open" {
 				if st.Mergeable {
@@ -182,6 +185,7 @@ type issueCommentCmd struct {
 	Body   string `short:"b" help:"Comment (- reads stdin)."`
 	File   string `help:"Path, for a review comment on a line."`
 	Line   int    `help:"Line, for a review comment."`
+	Head   string `placeholder:"SHA" help:"For pr approve: the full commit you reviewed (pr view shows it). Fails if there is a newer one."`
 	Repo   string `arg:"" help:"owner/name"`
 	Number string `arg:""`
 }
@@ -195,11 +199,14 @@ func (x *issueCommentCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	if x.Head != "" && x.review != "approve" {
+		return errors.New("--head is only for pr approve")
+	}
 	rv := x.review
 	if rv == "" && x.File != "" {
 		rv = "comment"
 	}
-	if err := c.F.Comment(c.Ctx, c.User, r, i, &store.Comment{Body: b, Review: rv, Path: x.File, Line: x.Line}); err != nil {
+	if err := c.F.Comment(c.Ctx, c.User, r, i, &store.Comment{Body: b, Review: rv, Path: x.File, Line: x.Line, CommitSHA: strings.ToLower(x.Head)}); err != nil {
 		return err
 	}
 	fmt.Fprintln(c.Out, "ok")
@@ -299,12 +306,14 @@ func (x *prDiffCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	fmt.Fprintf(c.Out, "pull request #%d at %s\n", i.Number, st.HeadSHA)
 	printDiffs(c.Out, st.Files)
 	return nil
 }
 
 type prMergeCmd struct {
 	Method string `default:"merge" enum:"merge,squash,ff" help:"merge, squash or ff."`
+	Head   string `placeholder:"SHA" help:"Merge only this full commit (pr view shows it). Fails if there is a newer one."`
 	Repo   string `arg:"" help:"owner/name"`
 	Number string `arg:""`
 }
@@ -314,7 +323,7 @@ func (x *prMergeCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	sha, err := c.F.MergePR(c.Ctx, c.User, r, i, x.Method)
+	sha, err := c.F.MergePRHead(c.Ctx, c.User, r, i, x.Method, strings.ToLower(x.Head))
 	if err != nil {
 		return err
 	}
@@ -423,7 +432,8 @@ func (x *prInterdiffCmd) Run(c *CLI) error {
 			fmt.Fprintln(c.Out, "  no differences in content")
 		}
 		for _, f := range files {
-			fmt.Fprintf(c.Out, "  %s %s +%d -%d\n", f.Status, f.NewPath, f.Additions, f.Deletions)
+			fmt.Fprintf(c.Out, "  %s %s +%d -%d\n", f.Status, tui.SanitizeLine(f.NewPath), f.Additions, f.Deletions)
+			printTruncated(c.Out, f)
 		}
 		if x.Patch {
 			for _, f := range files {

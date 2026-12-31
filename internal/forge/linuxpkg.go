@@ -176,6 +176,7 @@ func (f *Forge) RotateSigningKey(ctx context.Context, actor, owner *store.User, 
 	if err != nil {
 		return nil, err
 	}
+	f.audited(ctx, actor, "package.signing_key.rotate", owner.Name, "kind=%s", kind)
 	cp := *k
 	cp.PrivateKey = ""
 	return &cp, nil
@@ -505,6 +506,11 @@ type DebianDistData struct {
 // to packages readable by actor. When sign is true, InRelease and Release.gpg
 // are signed with owner's PGP signing key.
 func (f *Forge) DebianDistMetadata(ctx context.Context, actor PkgActor, owner *store.User, dist string, sign bool) (*DebianDistData, bool, error) {
+	release, err := f.heavySlot(ctx, actor.User, actor.JobRepo)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
 	all, err := f.Store.LinuxFilesByOwnerDist(ctx, owner.ID, store.PkgDebian, dist)
 	if err != nil {
 		return nil, false, err
@@ -603,6 +609,11 @@ type RPMGroupData struct {
 // RPMGroupMetadata builds YUM/DNF repodata for owner's RPM group, filtered to
 // packages readable by actor. When sign is true, repomd.xml.asc is generated.
 func (f *Forge) RPMGroupMetadata(ctx context.Context, actor PkgActor, owner *store.User, group string, sign bool) (*RPMGroupData, bool, error) {
+	release, err := f.heavySlot(ctx, actor.User, actor.JobRepo)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
 	all, err := f.Store.LinuxFilesByOwnerDist(ctx, owner.ID, store.PkgRPM, group)
 	if err != nil {
 		return nil, false, err
@@ -656,6 +667,11 @@ func (f *Forge) RPMGroupMetadata(ctx context.Context, actor PkgActor, owner *sto
 // AlpineRepoIndex builds a signed APKINDEX.tar.gz for owner/branch/repo/arch,
 // filtered to packages readable by actor.
 func (f *Forge) AlpineRepoIndex(ctx context.Context, actor PkgActor, owner *store.User, branch, repo, arch string) ([]byte, bool, error) {
+	release, err := f.heavySlot(ctx, actor.User, actor.JobRepo)
+	if err != nil {
+		return nil, false, err
+	}
+	defer release()
 	all, err := f.Store.LinuxFilesByOwnerAlpine(ctx, owner.ID, branch, repo, arch)
 	if err != nil {
 		return nil, false, err

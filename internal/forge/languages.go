@@ -505,16 +505,13 @@ func (f *Forge) RepoLanguages(ctx context.Context, actor *store.User, r *store.R
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
-	if ref == "" {
-		ref = r.DefaultBranch
-	}
 	if isFullSHA(ref) {
 		if cached, ok := f.langs.get(langCacheKey{repoID: r.ID, sha: ref}); ok {
 			return cached, nil
 		}
 	}
 	g := f.Git(r)
-	sha, err := g.ResolveRef(ctx, ref)
+	_, sha, err := f.FindRef(ctx, r, ref)
 	if err != nil {
 		if errors.Is(err, gitx.ErrNotFound) || g.IsEmpty(ctx) {
 			return nil, nil

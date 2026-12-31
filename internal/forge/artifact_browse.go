@@ -91,6 +91,11 @@ func (f *Forge) BrowseArtifact(ctx context.Context, actor *store.User, r *store.
 	if !a.Archive {
 		return a, []ArtifactEntry{{Path: a.Name, Size: a.Size, Mode: "-rw-r--r--", IsDir: false}}, nil
 	}
+	release, err := f.heavySlot(ctx, actor, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
 	rc, _, err := f.OpenArtifact(ctx, a)
 	if err != nil {
 		return nil, nil, err
@@ -175,6 +180,11 @@ func (f *Forge) OpenArtifactEntry(ctx context.Context, actor *store.User, r *sto
 		rc, sz, err := f.OpenArtifact(ctx, a)
 		return a, rc, sz, err
 	}
+	release, err := f.heavySlot(ctx, actor, nil)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer release() // when the file is found: its reader sets the pace then
 	rc, _, err := f.OpenArtifact(ctx, a)
 	if err != nil {
 		return nil, nil, 0, err

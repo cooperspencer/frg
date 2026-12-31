@@ -11,19 +11,31 @@ import (
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-// refTarget resolves where a new branch or tag points: a branch, tag or
-// commit, by default the default branch.
-func (f *Forge) refTarget(ctx context.Context, r *store.Repo, from string) (string, error) {
-	g := f.Git(r)
-	if from == "" {
-		from = r.DefaultBranch
+// FindRef resolves what people call a branch, a tag or a commit, by default the
+// default branch. full is the full name of a branch or tag.
+//
+// Git alone prefers tags: whoever may create a tag called like a branch would
+// decide what others get for the name of the branch.
+func (f *Forge) FindRef(ctx context.Context, r *store.Repo, name string) (full, sha string, err error) {
+	if name == "" {
+		name = r.DefaultBranch
 	}
-	for _, cand := range []string{"refs/heads/" + from, "refs/tags/" + from, from} {
-		if sha, err := g.ResolveRef(ctx, cand); err == nil {
-			return sha, nil
+	cands := []string{"refs/heads/" + name, "refs/tags/" + name, name}
+	if strings.HasPrefix(name, "refs/") {
+		cands = []string{name}
+	}
+	for _, full := range cands {
+		if sha, err := f.Git(r).ResolveRef(ctx, full); err == nil {
+			return full, sha, nil
 		}
 	}
-	return "", fmt.Errorf("unknown branch, tag or commit %q", from)
+	return "", "", fmt.Errorf("unknown branch, tag or commit %q: %w", name, gitx.ErrNotFound)
+}
+
+// refTarget resolves where a new branch or tag points, see FindRef.
+func (f *Forge) refTarget(ctx context.Context, r *store.Repo, from string) (string, error) {
+	_, sha, err := f.FindRef(ctx, r, from)
+	return sha, err
 }
 
 func (f *Forge) newRef(ctx context.Context, actor *store.User, r *store.Repo, full string) error {
@@ -59,7 +71,7 @@ func (f *Forge) CreateBranch(ctx context.Context, actor *store.User, r *store.Re
 		return err
 	}
 	access, u := f.protectAccess(ctx, actor, r), protect.Update{Old: protect.ZeroSHA, New: sha, Ref: full}
-	if err := protect.CheckPush(rules, access, u, nil); err != nil {
+	if err := protect.CheckPushFold(rules, access, u, nil, f.caseFold(r)); err != nil {
 		return err
 	}
 	if err := f.checkSigned(ctx, r, rules, access, u); err != nil {

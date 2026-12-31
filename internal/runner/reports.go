@@ -151,18 +151,11 @@ func parseWorkspaceReportLimit(root *os.Root, rel string, maxFile, remaining int
 	if info.Size() > limit {
 		return 0, fmt.Errorf("file exceeds size limit (%d bytes)", limit)
 	}
-	f, err := root.Open(rel)
+	f, _, err := openRegular(root, rel)
 	if err != nil {
 		return 0, err
 	}
 	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return 0, err
-	}
-	if !st.Mode().IsRegular() {
-		return 0, errors.New("not a regular file")
-	}
 	lr := &limitReader{r: f, limit: limit}
 	err = fn(dst, lr)
 	if lr.exceeded {

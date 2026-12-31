@@ -224,7 +224,7 @@ func (s *Server) lintPipelines(w http.ResponseWriter, r *http.Request, u *store.
 		return err
 	}
 	g := s.F.Git(repo)
-	sha, err := g.ResolveRef(r.Context(), cmp.Or(r.URL.Query().Get("ref"), repo.DefaultBranch))
+	_, sha, err := s.F.FindRef(r.Context(), repo, r.URL.Query().Get("ref"))
 	if err != nil {
 		return err
 	}

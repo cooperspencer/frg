@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -107,4 +108,22 @@ func (r *Repo) CopyObjects(ctx context.Context, done map[string]bool, add func(n
 		}
 	}
 	return fmt.Errorf("%s: there is always another pack, or an index without its pack", r.Path)
+}
+
+// ParseConfig returns the settings in a git config file as git reads them,
+// without following includes. A setting without a value has an empty one.
+func ParseConfig(ctx context.Context, b []byte) ([][2]string, error) {
+	c := exec.CommandContext(ctx, "git", "config", "--file", "-", "--no-includes", "--list", "-z")
+	c.Env, c.Stdin = CleanEnv(), bytes.NewReader(b)
+	out, err := Output(c)
+	if err != nil {
+		return nil, fmt.Errorf("git config: %w", err)
+	}
+	var settings [][2]string
+	for _, s := range strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if k, v, _ := strings.Cut(s, "\n"); k != "" {
+			settings = append(settings, [2]string{k, v})
+		}
+	}
+	return settings, nil
 }

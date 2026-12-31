@@ -196,6 +196,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../issues/{n}/comments              {body}
     POST   .../issues/{n}/move                  {column: "name" | "2", index?}  move on the board
 
+    Titles have at most 1 KiB, descriptions and comments 64 KiB, release notes 1 MiB.
+    A discussion ends at 2000 comments or 4 MiB for people without write access.
+
 ## Wiki
     GET    .../wiki                             pages (name, path, last author, updated_at)
     GET    .../wiki/{page}?rev=                 one page with its Markdown; rev = an older commit
@@ -209,7 +212,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 
 ## Board (kanban)
     GET    .../board                            columns with their issues; the last
-                                                column ("done": true) holds closed ones
+                                                column ("done": true) holds closed ones. "body" is
+                                                empty here: get the issue for its text
     POST   .../board/columns                    {name}  added before the last column
     PATCH  .../board/columns/{id}               {name?, position?}  (1-based)
     DELETE .../board/columns/{id}               its cards go back to the first column
@@ -225,8 +229,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}
-    POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body}
-    POST   .../pulls/{n}/merge                  {method: merge|squash|ff}
+    POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body, head_sha?}
+    POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?}
+                                                head_sha = the head you looked at: 409 if there is a
+                                                newer one. Files with "truncated": true aren't shown in full
     GET    .../pulls/{n}/revisions              every head the PR has had (pushes, force pushes, jj rewrites)
     GET    .../pulls/{n}/interdiff?from=&to=    what changed between two revisions (default: the last push):
                                                 per change (matched by jj change ID or identical patch):

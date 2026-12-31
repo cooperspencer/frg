@@ -203,6 +203,15 @@ func (g *Grant) Cap() Access {
 	return c
 }
 
+// OnlyRepos lists the repositories that the user's token is for, if it isn't
+// for all.
+func (u *User) OnlyRepos() []string {
+	if u == nil || u.Grant == nil || u.Grant.Full {
+		return nil
+	}
+	return u.Grant.Repos
+}
+
 // SiteAdmin: the user is a site admin and (for tokens) may act as one.
 func (u *User) SiteAdmin() bool {
 	return u != nil && u.IsAdmin && u.Grant.Allows(ScopeSite, AccessAdmin)

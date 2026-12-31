@@ -26,6 +26,7 @@ type Issue struct {
 	BoardColumn int64
 	BoardPos    int
 	UpdatedAt   time.Time
+	Partial     bool // read without its body, see IssueFilter.NoBody
 
 	PR *PullRequest // populated for pull requests
 }
@@ -128,6 +129,7 @@ type IssueFilter struct {
 	PRs           bool   // list pull requests instead of issues
 	State         string // "" = all, open, closed (closed includes merged)
 	Query         string
+	NoBody        bool // leave Issue.Body empty: lists don't show it, and it can be large
 }
 
 func (f IssueFilter) where(repoID int64) (string, []any) {
@@ -161,7 +163,11 @@ func (s *Store) CountIssues(ctx context.Context, repoID int64, f IssueFilter) (i
 
 func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]*Issue, error) {
 	where, args := f.where(repoID)
-	q := issueSelect + where + ` ORDER BY i.number DESC`
+	sel := issueSelect
+	if f.NoBody {
+		sel = strings.Replace(sel, "i.body", "''", 1)
+	}
+	q := sel + where + ` ORDER BY i.number DESC`
 	if f.Limit > 0 {
 		q += ` LIMIT ? OFFSET ?`
 		args = append(args, f.Limit, f.Offset)
@@ -177,6 +183,7 @@ func (s *Store) ListIssues(ctx context.Context, repoID int64, f IssueFilter) ([]
 		if err != nil {
 			return nil, err
 		}
+		i.Partial = f.NoBody
 		out = append(out, i)
 	}
 	return out, rows.Err()
@@ -200,10 +207,26 @@ func (s *Store) OpenPRsForHead(ctx context.Context, headRepoID int64, branch str
 	return out, rows.Err()
 }
 
+// UpdateIssue saves the title, body and labels. The state has its own
+// functions, so that an edit of an issue read earlier can't undo a merge.
 func (s *Store) UpdateIssue(ctx context.Context, i *Issue) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE issues SET title=?, body=?, state=?, labels=?, updated_at=? WHERE id=?`,
-		i.Title, i.Body, i.State, strings.Join(i.Labels, ","), now(), i.ID)
+	if i.Partial {
+		return fmt.Errorf("issue #%d was read without its description", i.Number)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE issues SET title=?, body=?, labels=?, updated_at=? WHERE id=?`,
+		i.Title, i.Body, strings.Join(i.Labels, ","), now(), i.ID)
 	return err
+}
+
+// SetIssueState opens or closes an issue. It reports false, and changes
+// nothing, if the issue is gone or is a merged pull request.
+func (s *Store) SetIssueState(ctx context.Context, id int64, state string) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE issues SET state=?, updated_at=? WHERE id=? AND state<>'merged'`, state, now(), id)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 func (s *Store) SetPRHead(ctx context.Context, issueID int64, sha string) error {
@@ -256,6 +279,12 @@ func (s *Store) AddComment(ctx context.Context, c *Comment) error {
 	c.ID, _ = res.LastInsertId()
 	s.db.ExecContext(ctx, `UPDATE issues SET updated_at=? WHERE id=?`, now(), c.IssueID)
 	return nil
+}
+
+// ThreadSize is how many comments an issue has, and their size in bytes.
+func (s *Store) ThreadSize(ctx context.Context, issueID int64) (n int, size int64, err error) {
+	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(octet_length(body)),0) FROM comments WHERE issue_id=?`, issueID).Scan(&n, &size)
+	return n, size, err
 }
 
 func (s *Store) Comments(ctx context.Context, issueID int64) ([]Comment, error) {

@@ -379,7 +379,7 @@ func listUntrackedFilesSafe(ctx context.Context, ws string, wsRoot *os.Root) ([]
 	}
 	// Copy .git/index if present as a regular file inside wsRoot (bounded to 64 MiB).
 	if idxFi, err := wsRoot.Lstat(".git/index"); err == nil && idxFi.Mode().IsRegular() && idxFi.Size() <= 64<<20 {
-		if src, err := wsRoot.Open(".git/index"); err == nil {
+		if src, _, err := openRegular(wsRoot, ".git/index"); err == nil {
 			dst, derr := os.OpenFile(filepath.Join(safeGit, "index"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 			if derr == nil {
 				_, _ = io.Copy(dst, io.LimitReader(src, 64<<20))
@@ -442,16 +442,11 @@ func packArtifactFiles(ctx context.Context, w io.Writer, root *os.Root, files []
 		if sym, err := hasSymlinkComponent(root, rel); err != nil || sym {
 			continue
 		}
-		f, err := root.Open(rel)
+		f, fi, err := openRegular(root, rel)
 		if err != nil {
 			_ = tw.Close()
 			_ = cw.Close()
 			return err
-		}
-		fi, err := f.Stat()
-		if err != nil || !fi.Mode().IsRegular() {
-			f.Close()
-			continue
 		}
 		hdr, err := tar.FileInfoHeader(fi, "")
 		if err != nil {

@@ -76,11 +76,11 @@ func (f *Forge) Board(ctx context.Context, actor *store.User, r *store.Repo) (*B
 	if err != nil {
 		return nil, err
 	}
-	open, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{State: "open"})
+	open, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{State: "open", NoBody: true})
 	if err != nil {
 		return nil, err
 	}
-	closed, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{State: "closed"})
+	closed, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{State: "closed", NoBody: true})
 	if err != nil {
 		return nil, err
 	}

@@ -762,11 +762,8 @@ func (x *ciLintCmd) Run(c *CLI) error {
 		c.printWarnings(p.Warnings)
 		return nil
 	}
-	if ref == "" {
-		ref = r.DefaultBranch
-	}
 	g := c.F.Git(r)
-	sha, err := g.ResolveRef(c.Ctx, ref)
+	_, sha, err := c.F.FindRef(c.Ctx, r, ref)
 	if err != nil {
 		return err
 	}

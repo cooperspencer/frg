@@ -305,7 +305,7 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.Store.DeleteTOTP(ctx, me.ID); err != nil {
 			return err
 		}
-		u.F.AuditEvent(ctx, me, "mfa.totp_removed", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
+		u.F.AuditEvent(ctx, me, "mfa.totp_removed", me.Name, "ok", u.F.RequestIP(r), "")
 	case "passkey-options":
 		c, err := u.F.NewPasskey(ctx, me)
 		return challenge(w, c, err)
@@ -313,7 +313,7 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.AddPasskey(ctx, me, line(r, "name"), r.PostFormValue("ticket"), r.PostFormValue("credential")); err != nil {
 			return err
 		}
-		u.F.AuditEvent(ctx, me, "mfa.passkey_added", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
+		u.F.AuditEvent(ctx, me, "mfa.passkey_added", me.Name, "ok", u.F.RequestIP(r), "")
 		return u.factorAdded(w, r, before)
 	case "passkey-remove":
 		id, err := formID(r)
@@ -323,12 +323,12 @@ func (u *UI) saveSecurity(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.Store.DeletePasskey(ctx, me.ID, id); err != nil {
 			return err
 		}
-		u.F.AuditEvent(ctx, me, "mfa.passkey_removed", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
+		u.F.AuditEvent(ctx, me, "mfa.passkey_removed", me.Name, "ok", u.F.RequestIP(r), "")
 	case "codes":
 		if !before.On() {
 			return errors.New("set up a passkey or an authenticator app first")
 		}
-		u.F.AuditEvent(ctx, me, "mfa.recovery_codes_rotated", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
+		u.F.AuditEvent(ctx, me, "mfa.recovery_codes_rotated", me.Name, "ok", u.F.RequestIP(r), "")
 		return u.showCodes(w, r)
 	default:
 		return store.ErrNotFound

@@ -9,6 +9,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/store"
@@ -30,7 +31,7 @@ type repoState struct {
 }
 
 func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
-	s := &repoState{ctx: ctx, repo: r, git: ctx.F.Git(r), ref: r.DefaultBranch, issueState: "open", prState: "open"}
+	s := &repoState{ctx: ctx, repo: r, git: ctx.F.Git(r), ref: "refs/heads/" + r.DefaultBranch, issueState: "open", prState: "open"}
 	tabs := []*Tab{s.codeTab(), s.commitsTab(), s.branchesTab(), s.tagsTab(), s.issuesTab(false), s.boardTab(), s.issuesTab(true), s.wikiTab(), s.pipelinesTab(), s.releasesTab()}
 	if ctx.F.Cfg.Packages.Enabled {
 		tabs = append(tabs, packagesTab(ctx, "No packages. Images pushed to "+ctx.F.Cfg.RegistryHost()+"/"+strings.ToLower(r.FullName())+" show up here.",
@@ -552,7 +553,7 @@ func renderDiffs(st *Styles, diffs []gitx.FileDiff) string {
 	}
 	b.WriteString(st.Subtle.Render(fmt.Sprintf("%d file(s) changed, ", len(diffs))) + st.Add.Render(fmt.Sprintf("+%d", add)) + " " + st.Del.Render(fmt.Sprintf("-%d", del)) + "\n")
 	for _, d := range diffs {
-		b.WriteString(fmt.Sprintf("  %s %s %s\n", st.Faint.Render(d.Status), d.NewPath, st.Add.Render(fmt.Sprintf("+%d", d.Additions))+st.Del.Render(fmt.Sprintf(" -%d", d.Deletions))))
+		b.WriteString(fmt.Sprintf("  %s %s %s\n", st.Faint.Render(d.Status), SanitizeLine(d.NewPath), st.Add.Render(fmt.Sprintf("+%d", d.Additions))+st.Del.Render(fmt.Sprintf(" -%d", d.Deletions))))
 	}
 	budget := maxHighlight
 	for _, d := range diffs {
@@ -560,7 +561,10 @@ func renderDiffs(st *Styles, diffs []gitx.FileDiff) string {
 		if d.Status == "R" {
 			name = d.OldPath + " → " + d.NewPath
 		}
-		b.WriteString("\n" + st.FileHdr.Render("━━ "+d.Status+" "+name) + "\n")
+		b.WriteString("\n" + st.FileHdr.Render("━━ "+d.Status+" "+SanitizeLine(name)) + "\n")
+		if d.Truncated {
+			b.WriteString(st.Error.Render("not all changes of this file are shown: it is too large; fetch the branch to review it") + "\n")
+		}
 		if d.Binary {
 			b.WriteString(st.Faint.Render("binary file") + "\n")
 			continue
@@ -749,7 +753,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 		if fs == "all" {
 			fs = ""
 		}
-		is, _ := f.Store.ListIssues(c, s.repo.ID, store.IssueFilter{PRs: prs, State: fs})
+		is, _ := f.Store.ListIssues(c, s.repo.ID, store.IssueFilter{PRs: prs, State: fs, NoBody: true})
 		var rows []Row
 		for _, i := range is {
 			cols := []string{st.StatusIcon(i.State), st.Faint.Render(fmt.Sprint(i.Number)), st.Bold.Render(SanitizeLine(i.Title)) + labelsView(st, i.Labels)}
@@ -1034,7 +1038,7 @@ func mirrorStatus(st *Styles, ctx *Ctx, r *store.Repo) string {
 	if err != nil {
 		return ""
 	}
-	out := st.Accent.Render("⇣ mirror of "+m.URL) + st.Faint.Render(" · read-only")
+	out := st.Accent.Render("⇣ mirror of "+logging.RedactURL(m.URL)) + st.Faint.Render(" · read-only")
 	switch {
 	case m.LastError != "":
 		out += "  " + st.StatusFail.Render("✗ sync failed "+ago(m.LastTry)+": "+m.LastError)

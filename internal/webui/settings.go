@@ -13,6 +13,7 @@ import (
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/protect"
 	"github.com/cooperspencer/frg/internal/store"
 )
@@ -253,7 +254,7 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	at := p.Repo.Path() + "/settings"
 	section, do := r.PathValue("section"), r.PostFormValue("do")
-	if section == "secrets" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || (section == "" && do == "delete") {
+	if section == "secrets" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || section == "mirrors" || (section == "" && do == "delete") {
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -636,5 +637,6 @@ func (u *UI) mirrorOf(ctx context.Context, rp *store.Repo) *store.Mirror {
 	if err != nil {
 		return nil
 	}
+	m.URL = logging.RedactURL(m.URL) // every reader sees it
 	return m
 }

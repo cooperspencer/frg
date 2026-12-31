@@ -42,7 +42,7 @@ func (f *Forge) step(name string) {
 func (f *Forge) moveRef(ctx context.Context, actor *store.User, r *store.Repo, c store.RefChange, move func(context.Context) error) (apply func(), err error) {
 	c.RepoID = r.ID
 	if actor != nil {
-		c.ActorID = actor.ID
+		c.ActorID, c.Repos = actor.ID, actor.OnlyRepos()
 	}
 	cs := []store.RefChange{c}
 	if err := f.Store.AddRefChanges(ctx, cs); err != nil {
@@ -87,7 +87,7 @@ func (f *Forge) applyChanges(ctx context.Context, r *store.Repo, cs []store.RefC
 					if strings.HasPrefix(c.Ref, "refs/heads/") && c.New != gitx.ZeroSHA {
 						r.DefaultBranch = strings.TrimPrefix(c.Ref, "refs/heads/")
 						g.SetHead(ctx, r.DefaultBranch)
-						f.Store.UpdateRepo(ctx, r)
+						f.Store.SetDefaultBranch(ctx, r.ID, r.DefaultBranch)
 						break
 					}
 				}
@@ -190,7 +190,7 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 	}
 	var cierr error
 	if !c.NoCI { // mirrored commits don't run pipelines unless the mirror says so
-		_, cierr = f.CI.Dispatch(ctx, r, ci.Trigger{Kind: kind, Ref: c.Ref, SHA: c.New, ActorID: c.ActorID, ChangedFiles: changed,
+		_, cierr = f.CI.Dispatch(ctx, r, ci.Trigger{Kind: kind, Ref: c.Ref, SHA: c.New, ActorID: c.ActorID, ActorRepos: c.Repos, ChangedFiles: changed,
 			Protected: f.onProtected(ctx, r, c.Ref, c.New), ChangeID: c.ID})
 	}
 	f.step("push dispatched")

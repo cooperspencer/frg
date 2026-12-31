@@ -55,7 +55,7 @@ func (r *Repo) WriteFiles(ctx context.Context, branch string, files map[string][
 		}
 		var stderr bytes.Buffer
 		c.Stderr = &stderr
-		out, err := c.Output()
+		out, err := Output(c)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
 		}
@@ -146,7 +146,7 @@ func (r *Repo) BuildFilesTree(ctx context.Context, base string, files map[string
 		}
 		var stderr bytes.Buffer
 		c.Stderr = &stderr
-		out, err := c.Output()
+		out, err := Output(c)
 		if err != nil {
 			return "", fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(stderr.String()))
 		}

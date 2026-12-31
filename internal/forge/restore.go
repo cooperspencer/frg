@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -132,6 +133,12 @@ type RestoreOptions struct {
 	WithoutKey bool   // do without
 }
 
+// restorableRepoFile are the files of a repository that a backup has. Others
+// could be hooks, or lead git to other files (objects/info/alternates,
+// commondir, or CONFIG where the file system ignores case).
+var restorableRepoFile = regexp.MustCompile(`^repos/[^/]+/[^/]+\.git/(HEAD|config|packed-refs|` +
+	`objects/[0-9a-f]{2}/[0-9a-f]{38,62}|objects/pack/pack-[0-9a-f]+\.(pack|rev|mtimes|idx))$`)
+
 // allowedRestoreEntry enforces a strict allowlist of normalized paths permitted
 // in a backup archive, preventing internal ".." traversal bypasses (e.g.
 // repos/../secret.key), injection of pushes/*.json, hooks/*, bare-repo
@@ -148,11 +155,7 @@ func allowedRestoreEntry(name string, allowKeys bool) bool {
 		return true
 	}
 	if strings.HasPrefix(name, "repos/") {
-		// Reject repository-local hooks and object alternates on restore.
-		if strings.Contains(name, ".git/hooks/") || strings.HasSuffix(name, ".git/objects/info/alternates") {
-			return false
-		}
-		return true
+		return restorableRepoFile.MatchString(name)
 	}
 	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/", "logs/", "avatars/"} {
 		if strings.HasPrefix(name, prefix) {
@@ -162,41 +165,32 @@ func allowedRestoreEntry(name string, allowKeys bool) bool {
 	return false
 }
 
-// validateRestoredGitConfig rejects bare-repository git config files containing
-// command-execution or external-include directives that git could execute
-// automatically during verification or normal operations.
-func validateRestoredGitConfig(b []byte) error {
+// restorableGitConfig are the settings of a bare repository that a backup may
+// have: what git writes itself, and tuning. Many others run commands.
+var restorableGitConfig = regexp.MustCompile(`^(` + strings.Join([]string{
+	`core\.(repositoryformatversion|filemode|bare|ignorecase|precomposeunicode|symlinks|logallrefupdates|sharedrepository|` +
+		`compression|loosecompression|bigfilethreshold|packedgit[a-z]+|deltabasecachelimit|commitgraph|multipackindex|fsync[a-z]*|abbrev)`,
+	`extensions\.objectformat`,
+	`remote\..+\.(url|fetch|mirror|tagopt)`,
+	`(gc|pack|repack|receive|transfer|uploadpack|fetch|maintenance|feature|index|user|i18n)\..+`,
+}, "|") + `)$`)
+
+// validateRestoredGitConfig refuses the config of a bare repository if it has
+// settings that aren't known to be harmless. Git reads it, as nothing else
+// understands the format like git does ("[core] fsmonitor = x" is one line).
+func validateRestoredGitConfig(ctx context.Context, b []byte) error {
 	if len(b) > 256<<10 {
 		return errors.New("restored git config exceeds 256 KiB")
 	}
-	var section string
-	for _, rawLine := range strings.Split(string(b), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
-			continue
-		}
-		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
-			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
-			if idx := strings.IndexAny(section, " \t\""); idx >= 0 {
-				section = section[:idx]
-			}
-			switch section {
-			case "include", "includeif", "alias", "filter", "credential", "diff", "merge", "gpg", "url":
-				return fmt.Errorf("disallowed git config section [%s] in backup archive", section)
-			}
-			continue
-		}
-		k, _, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(k))
-		switch key {
-		case "fsmonitor", "sshcommand", "alternaterefscommand", "hookspath",
-			"askpass", "editor", "pager", "textconv", "command", "driver",
-			"smudge", "clean", "process", "uploadpack", "receivepack",
-			"proxy", "helper", "program", "external":
-			return fmt.Errorf("disallowed git config key %q in backup archive", key)
+	settings, err := gitx.ParseConfig(ctx, b)
+	if err != nil {
+		return err
+	}
+	for _, kv := range settings {
+		key := strings.ToLower(kv[0])
+		if !restorableGitConfig.MatchString(key) || strings.Contains(key, "hook") || strings.Contains(key, "command") ||
+			strings.HasSuffix(key, ".url") && strings.Contains(kv[1], "::") {
+			return fmt.Errorf("disallowed git config setting %q in backup archive", kv[0])
 		}
 	}
 	return nil
@@ -284,7 +278,7 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 				f.Close()
 				return rerr
 			}
-			if verr := validateRestoredGitConfig(cfgBytes); verr != nil {
+			if verr := validateRestoredGitConfig(ctx, cfgBytes); verr != nil {
 				f.Close()
 				return verr
 			}

@@ -9,23 +9,12 @@ import (
 	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
-	"github.com/rs/zerolog"
 )
 
 // Accounts, site admins and runners. Interfaces only call these methods, never
 // the store, so that the same checks apply everywhere (people_test.go sees to
 // it). Changes to who may do what are logged with who made them; those to a
 // single repository show up in its activity instead.
-
-// audit starts the log entry for a change made by actor. It always emits via
-// the dedicated audit logger (tagged "audit": true) regardless of log.level.
-func (f *Forge) audit(actor *store.User) *zerolog.Event {
-	by := "system"
-	if actor != nil {
-		by = actor.Name
-	}
-	return f.auditLog.Info().Str("by", by)
-}
 
 // UpdateProfile changes the full name and email address of a user (by
 // themselves or a site admin) or an organization (by its owners or a site
@@ -73,13 +62,13 @@ func (f *Forge) UpdateAccount(ctx context.Context, actor, u *store.User, fullNam
 			return err
 		}
 		if nextNotif != u.EmailNotifications {
-			f.audit(actor).Str("user", u.Name).Bool("email_notifications", nextNotif).Msg("email notifications changed")
+			f.audited(ctx, actor, "user.email_notifications", u.Name, "enabled=%v", nextNotif)
 		}
 		u.EmailNotifications = nextNotif
 	}
 	// commits signed by an address are attributed to whoever claims it
 	if email != u.Email {
-		f.audit(actor).Str("user", u.Name).Str("old", u.Email).Str("new", email).Msg("email address changed")
+		f.audited(ctx, actor, "user.email", u.Name, "old=%q new=%q", u.Email, email)
 	}
 	u.FullName, u.Email = fullName, email
 	return nil
@@ -106,8 +95,7 @@ func (f *Forge) SetAdmin(ctx context.Context, actor, u *store.User, on bool) err
 		return err
 	}
 	u.IsAdmin = on
-	f.audit(actor).Str("user", u.Name).Bool("admin", on).Msg("site admin changed")
-	f.recordAuditDB(ctx, actor, "user.set_admin", u.Name, "ok", "", fmt.Sprintf("admin=%v", on))
+	f.audited(ctx, actor, "user.set_admin", u.Name, "admin=%v", on)
 	return nil
 }
 
@@ -178,7 +166,7 @@ func (f *Forge) CreateRunner(ctx context.Context, actor *store.User, name string
 		f.Store.DeleteRunner(ctx, r.ID)
 		return "", err
 	}
-	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeInstance).Strs("labels", labels).Strs("repos", access.Repos).Bool("protected", access.Protected).Msg("runner created")
+	f.audited(ctx, actor, "runner.create", name, "scope=%s labels=%q repos=%q protected=%v", store.RunnerScopeInstance, labels, access.Repos, access.Protected)
 	return tok, nil
 }
 
@@ -204,7 +192,7 @@ func (f *Forge) CreateOrgRunner(ctx context.Context, actor, org *store.User, nam
 			return "", err
 		}
 	}
-	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeOrg).Str("org", org.Name).Strs("labels", labels).Bool("protected", protected).Msg("org runner created")
+	f.audited(ctx, actor, "runner.create", name, "scope=%s org=%s labels=%q protected=%v", store.RunnerScopeOrg, org.Name, labels, protected)
 	return tok, nil
 }
 
@@ -227,7 +215,7 @@ func (f *Forge) CreateRepoRunner(ctx context.Context, actor *store.User, repo *s
 			return "", err
 		}
 	}
-	f.audit(actor).Str("runner", name).Str("scope", store.RunnerScopeRepo).Str("repo", repo.FullName()).Strs("labels", labels).Bool("protected", protected).Msg("repo runner created")
+	f.audited(ctx, actor, "runner.create", name, "scope=%s repo=%s labels=%q protected=%v", store.RunnerScopeRepo, repo.FullName(), labels, protected)
 	return tok, nil
 }
 
@@ -285,8 +273,9 @@ func (f *Forge) RegisterRunner(ctx context.Context, regToken, name string, label
 	return rn, tok, nil
 }
 
-// changeRunner is what the changes to an existing runner share.
-func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, change func(e *zerolog.Event) error) error {
+// changeRunner is what the changes to an existing runner share; what describes
+// the change in the audit log.
+func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, what string, change func() error) error {
 	r, err := f.Store.RunnerByID(ctx, id)
 	if err != nil {
 		return err
@@ -294,39 +283,24 @@ func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, c
 	if !f.CanManageRunner(ctx, actor, r) {
 		return ErrForbidden
 	}
-	e := f.audit(actor).Str("runner", r.Name)
-	if err := change(e); err != nil {
-		e.Discard()
+	if err := change(); err != nil {
 		return err
 	}
-	e.Msg("runner changed")
-	if f.Store != nil {
-		by := "system"
-		var actorID int64
-		if actor != nil {
-			by = actor.Name
-			actorID = actor.ID
-		}
-		_ = f.Store.RecordAuditLog(context.WithoutCancel(ctx), store.AuditEntry{
-			ActorID: actorID, Actor: by, Action: "runner.change", Target: r.Name, Outcome: "ok",
-		})
-	}
+	f.audited(ctx, actor, "runner.change", r.Name, "%s", what)
 	f.CI.Runners.Changed(id) // it may take other jobs now, or none
 	return nil
 }
 
 // SetRunnerLabels replaces the labels given to a runner on the server.
 func (f *Forge) SetRunnerLabels(ctx context.Context, actor *store.User, id int64, labels []string) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
-		e.Strs("labels", labels)
+	return f.changeRunner(ctx, actor, id, fmt.Sprintf("labels=%q", labels), func() error {
 		return f.Store.SetRunnerLabels(ctx, id, labels)
 	})
 }
 
 // SetRunnerEnabled decides whether a runner gets jobs.
 func (f *Forge) SetRunnerEnabled(ctx context.Context, actor *store.User, id int64, on bool) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
-		e.Bool("enabled", on)
+	return f.changeRunner(ctx, actor, id, fmt.Sprintf("enabled=%v", on), func() error {
 		return f.Store.SetRunnerEnabled(ctx, id, on)
 	})
 }
@@ -334,8 +308,7 @@ func (f *Forge) SetRunnerEnabled(ctx context.Context, actor *store.User, id int6
 // SetRunnerDraining puts a runner into or out of drain mode. A draining runner
 // stops claiming new jobs while letting currently running jobs finish.
 func (f *Forge) SetRunnerDraining(ctx context.Context, actor *store.User, id int64, draining bool) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
-		e.Bool("draining", draining)
+	return f.changeRunner(ctx, actor, id, fmt.Sprintf("draining=%v", draining), func() error {
 		return f.Store.SetRunnerDraining(ctx, id, draining)
 	})
 }
@@ -344,10 +317,9 @@ func (f *Forge) SetRunnerDraining(ctx context.Context, actor *store.User, id int
 // revokes the old credential.
 func (f *Forge) RotateRunnerToken(ctx context.Context, actor *store.User, id int64) (string, error) {
 	var tok string
-	err := f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
+	err := f.changeRunner(ctx, actor, id, "token rotated", func() error {
 		var rerr error
 		tok, rerr = f.Store.RotateRunnerToken(ctx, id)
-		e.Bool("token_rotated", true)
 		return rerr
 	})
 	return tok, err
@@ -355,8 +327,7 @@ func (f *Forge) RotateRunnerToken(ctx context.Context, actor *store.User, id int
 
 // DeleteRunner removes a runner; its token stops working.
 func (f *Forge) DeleteRunner(ctx context.Context, actor *store.User, id int64) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
-		e.Bool("deleted", true)
+	return f.changeRunner(ctx, actor, id, "deleted", func() error {
 		return f.Store.DeleteRunner(ctx, id)
 	})
 }

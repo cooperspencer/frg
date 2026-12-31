@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 )
@@ -100,10 +101,16 @@ func TestLeftovers(t *testing.T) {
 	if got := names(t, dir); !strings.Contains(got, stuck.id()+".lock") {
 		t.Errorf("a stuck workspace was forgotten: %s", got)
 	}
-	r.removeLeftovers(context.Background())
-	if got := names(t, dir); strings.Contains(got, stuck.id()) {
-		t.Errorf("left: %s", got)
+	// Processes that other tests are just starting can hold the lock a moment
+	// longer.
+	for range 100 {
+		r.removeLeftovers(context.Background())
+		if !strings.Contains(names(t, dir), stuck.id()) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
+	t.Errorf("left: %s", names(t, dir))
 }
 
 // TestPullImage: the registry is asked for a newer image, except for digests or

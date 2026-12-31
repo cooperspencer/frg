@@ -286,6 +286,10 @@ func pathspecs(paths []string) []string {
 	return out
 }
 
+// maxGrepLine is how much is kept of a line that git grep prints: enough for
+// the longest path and what is shown of the matching text.
+const maxGrepLine = 16 << 10
+
 // grepRepo returns up to q.PerRepo matches and whether it stopped early.
 func (f *Forge) grepRepo(ctx context.Context, r *store.Repo, q CodeQuery) ([]CodeMatch, bool) {
 	ref := "refs/heads/" + r.DefaultBranch
@@ -311,14 +315,20 @@ func (f *Forge) grepRepo(ctx context.Context, r *store.Repo, q CodeQuery) ([]Cod
 	if err := c.Start(); err != nil {
 		return nil, false
 	}
-	defer c.Wait()
+	defer func() {
+		cancel() // before Wait, or git waits forever for somebody to read the rest
+		c.Wait()
+	}()
 	var ms []CodeMatch
-	sc := bufio.NewScanner(out)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	br := bufio.NewReaderSize(out, 64<<10)
 	prefix := ref + ":"
-	for sc.Scan() {
+	for {
+		l, _, err := gitx.ReadLine(br, maxGrepLine)
+		if err != nil {
+			break
+		}
 		// <ref>:<path>\0<line>\0<text>
-		parts := bytes.SplitN(sc.Bytes(), []byte{0}, 3)
+		parts := bytes.SplitN(l, []byte{0}, 3)
 		if len(parts) != 3 {
 			continue
 		}
@@ -326,7 +336,6 @@ func (f *Forge) grepRepo(ctx context.Context, r *store.Repo, q CodeQuery) ([]Cod
 		text := truncateUTF8(string(parts[2]), 400)
 		ms = append(ms, CodeMatch{Repo: r, Ref: r.DefaultBranch, Path: strings.TrimPrefix(string(parts[0]), prefix), Line: n, Text: text})
 		if len(ms) >= q.PerRepo {
-			cancel()
 			return ms, true
 		}
 	}

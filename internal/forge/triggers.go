@@ -76,6 +76,7 @@ func (f *Forge) executeChildTrigger(ctx context.Context, parent *store.Run, job 
 		PRNumber:    parent.PRNumber,
 		FromFork:    parent.IsFork || spec.Fork,
 		ActorID:     parent.ActorID,
+		ActorRepos:  parent.ActorRepos,
 		Protected:   parent.Protected,
 		ParentRunID: parent.ID,
 		ParentJobID: job.ID,
@@ -116,6 +117,9 @@ func (f *Forge) executeProjectTrigger(ctx context.Context, parent *store.Run, jo
 			return nil, fmt.Errorf("target repository %s not found or not accessible", tr.Project)
 		}
 		return nil, err
+	}
+	if !parent.ActorCovers(targetRepo) {
+		return nil, fmt.Errorf("permission denied: the access token that started this pipeline isn't for %s", tr.Project)
 	}
 	branch := tr.Branch
 	if branch == "" {
@@ -169,6 +173,7 @@ func (f *Forge) executeProjectTrigger(ctx context.Context, parent *store.Run, jo
 		Ref:         fullRef,
 		SHA:         sha,
 		ActorID:     actor.ID,
+		ActorRepos:  parent.ActorRepos,
 		Only:        tr.Pipeline,
 		Protected:   protected,
 		ParentRunID: parent.ID,

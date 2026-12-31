@@ -7,6 +7,9 @@ import (
 	"strconv"
 )
 
+// openNonblock: there are no FIFOs in the file system.
+const openNonblock = 0
+
 // killTree makes cancellation kill the process and its descendants.
 func killTree(c *exec.Cmd) {
 	c.Cancel = func() error {

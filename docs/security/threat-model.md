@@ -40,7 +40,7 @@ flowchart TD
    - Unauthenticated HTTP/SSH clients. When `anonymous_read: false` (recommended for private instances), zero repository or user metadata should be exposed except login/health endpoints. When `anonymous_read: true`, read-only access is strictly limited to public repositories, public packages, and public artifact/log views — never private repos, secrets, or write/compute amplification paths (e.g., keygen, unbounded decompression, login/OIDC DB floods).
 2. **Authenticated Users -> Repository Contributors**
    - Authenticated users (SSH key, PAT, web session, passkey, OIDC, LDAP) have zero access to private repositories unless explicitly granted via ownership, org membership, or collaborator role. Suspended users must be rejected across every transport (SSH, HTTP, Git, LFS, API, Web UI, OIDC, LDAP, passkeys) and have all active sessions and PATs revoked immediately.
-   - Access tokens (`fgp_`) enforce least-privilege scopes (`code`, `issues`, `ci`, `packages`, `admin`, `site-admin`, `*`) and optional repository patterns (`owner/repo`, `owner/*`). Tokens cannot mint or rotate tokens.
+   - Access tokens (`fgp_`) enforce least-privilege scopes (`code`, `issues`, `ci`, `packages`, `admin`, `site-admin`, `*`) and optional repository patterns (`owner/repo`, `owner/*`). Tokens cannot mint or rotate tokens. The repository list also applies to what their pipelines do in other projects.
 3. **Repository Contributors -> Organization Administrators**
    - Repository writers can push to unprotected branches, open/merge PRs (subject to branch protection), and trigger unprotected CI runs. They must NOT bypass branch protection (signed commits, required reviews, required checks), inject variables into protected manual runs, steal environment secrets, read private artifacts of sibling org repositories they cannot access, or escalate to org-wide settings/runners.
 4. **Organization Administrators -> Instance Administrators**
@@ -57,7 +57,7 @@ flowchart TD
    - Protected secrets and persistent deployment environment secrets are gated by protected branch/tag status, non-PR execution, environment locks, wait timers, required approvers (with no self-approval), and post-decryption TOCTOU re-verification.
    - Protected workloads should run on dedicated `protected: true` runners isolated from untrusted PR workloads.
 8. **Control Plane -> External Integrations**
-   - Outbound HTTP/Git/SSH traffic (webhooks, pull/push mirrors) crosses into untrusted remote endpoints and must enforce DNS-rebinding-resistant SSRF blocking (loopback, RFC1918, link-local, cloud metadata, CGNAT, IPv6-mapped IPv4, NAT64, disabled redirects, safe Git protocols, bounded output capture).
+   - Outbound HTTP/Git/SSH traffic (webhooks, pull/push mirrors) crosses into untrusted remote endpoints and must enforce DNS-rebinding-resistant SSRF blocking (loopback, RFC1918, link-local, cloud metadata, CGNAT, IPv6-mapped IPv4, NAT64, 6to4, Teredo, disabled redirects, safe Git protocols, bounded output capture).
    - Optional OIDC and LDAP identity providers are external trust anchors: OIDC enforces discovery validation, PKCE (`S256`), browser-bound `state` cookies, `nonce`, strict asymmetric JWKS signature verification, `iss`/`aud`/`azp`/`exp`/`nbf`, `email_verified`, and FRG MFA enforcement; LDAP enforces RFC 4515 escaping, non-empty password binds, `baseObject` admin-group checks, and strict MFA/scope guards on HTTP Basic Auth fallback.
 9. **Control Plane -> Storage Backends (Local FS / S3)**
    - Storage keys are validated against traversal/control characters; `LocalStore` confines reads/stats/deletes via `os.OpenRoot` (blocking symlinks) and `fsync`s writes; `S3Store` disables HTTP redirects, enforces response-header timeouts, signs requests with SigV4, and sanitizes upstream XML errors.
@@ -93,3 +93,19 @@ flowchart TD
    - Crafted `.rpm` triggers 64 GiB quadratic file-list expansion OOM or cross-package filename shadowing -> **Mitigated** by bounding reconstructed RPM path lengths/total bytes, rejecting hyphenated RPM versions / invalid APK versions, and blocking cross-package filename collisions even with `replace=true`.
    - Malicious backup archive uses `repos/../secret.key` or bare-repo `.git/config` `core.fsmonitor` to escape restore allowlist -> **Mitigated** via `storage.CleanKey` validation before allowlist checks, blocking `.git/hooks/` and `alternates`, and validating restored `.git/config` directives.
    - Malicious repo uses `.lfsconfig`, recursive `.gitmodules`, HTTP redirects, or same-host different-port URLs for runner-host SSRF -> **Mitigated** via `lfs.url` pinning, `safeLFSConfig`, `http.followRedirects=false`, full `scheme://host:port` origin matching, and level-by-level recursive submodule validation.
+7. **Races Between People:**
+   - The author of a pull request pushes while a reviewer approves or merges -> **Mitigated**: both name the commit that was shown, and another one is refused.
+   - A push, a mirror sync or an edit that started earlier overwrites a newer decision (visibility, merged state) -> **Mitigated**: they write only the column they are about.
+8. **Hiding Changes From Reviewers:**
+   - A file with a huge line, or a strange name, disappears from the diff -> **Mitigated**: every changed file is listed, and marked if it isn't shown in full.
+9. **Exhausting the Server or a Runner With Little Effort:**
+   - Many stalled clones, archive listings or package index requests by one client -> **Mitigated** by slots of which one client gets at most half. Many clients together can still fill them: limit rates at the reverse proxy.
+   - Oversized texts, diffs, package headers or git output -> **Mitigated** by limits on each.
+   - A job swaps a file for a FIFO or prints without end while the runner collects its results -> **Mitigated** by non-blocking opens and bounded buffers.
+
+## 4. Outside of This Model
+
+- Whoever has the server's account, its data directory and its key can read and change everything. Audit entries don't protect against them.
+- Whoever controls a runner gets the secrets of the jobs it is given.
+- Weaknesses of git, the container runtime, the kernel, the identity provider and the browser.
+- Floods of traffic that fill the network connection.

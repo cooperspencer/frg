@@ -452,6 +452,9 @@ func newOrgPage(ctx *Ctx, org *store.User) Page {
 	st, f, c := ctx.St, ctx.F, ctx.Ctx
 	t := &Tab{Name: "Members", List: NewList(st, Column{Title: "USER", Flex: 1}, Column{Title: "ROLE", Width: 10})}
 	t.Load = func() []Row {
+		if !f.CanViewOrg(c, ctx.User, org) { // not any more
+			return nil
+		}
 		ms, _ := f.Store.OrgMembers(c, org.ID)
 		var rows []Row
 		for _, m := range ms {

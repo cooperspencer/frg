@@ -6,6 +6,8 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,19 +174,46 @@ func TestSecurityCacheChecksumMismatchLeavesWorkspaceUntouched(t *testing.T) {
 	}
 }
 
-func TestSecurityLimitedSyncBufCapsMemory(t *testing.T) {
+func TestSecurityWorkspaceSyncIsBounded(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	lb := &limitedSyncBuf{max: 1024, cancel: cancel}
-	if _, err := lb.Write(make([]byte, 512)); err != nil {
+	s, err := newSpool(1024, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.remove()
+	if _, err := s.Write(make([]byte, 512)); err != nil {
 		t.Fatalf("within limit failed: %v", err)
 	}
-	if _, err := lb.Write(make([]byte, 600)); err == nil {
+	r, ok := s.reader()
+	if b, err := io.ReadAll(r); !ok || err != nil || len(b) != 512 {
+		t.Fatalf("read %d bytes: %v", len(b), err)
+	}
+	if _, err := s.Write(make([]byte, 600)); err == nil {
 		t.Fatal("expected write exceeding max to fail")
 	}
-	if !lb.exceeded || ctx.Err() == nil {
-		t.Fatal("expected exceeded=true and context cancelled")
+	if ctx.Err() == nil {
+		t.Fatal("the copy goes on")
+	}
+	s.Write([]byte("x"))
+	if _, ok := s.reader(); ok {
+		t.Fatal("an incomplete copy was used")
+	}
+}
+
+func TestSecurityProbeOutputIsBounded(t *testing.T) {
+	t.Parallel()
+	var b tail
+	for i := range 100_000 {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+	b.Write(append(bytes.Repeat([]byte("x"), 1<<20), "the end"...))
+	if cap(b.b) > 8*maxTail {
+		t.Errorf("%d bytes are kept", cap(b.b))
+	}
+	if got := b.String(); len(got) != maxTail || !strings.HasSuffix(got, "xthe end") {
+		t.Errorf("%d bytes, ending in %q", len(got), got[max(0, len(got)-10):])
 	}
 }

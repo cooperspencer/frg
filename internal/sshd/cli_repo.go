@@ -292,11 +292,11 @@ func (x *repoTreeCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	ref := x.Ref
-	if ref == "" {
-		ref = r.DefaultBranch
+	_, sha, err := c.F.FindRef(c.Ctx, r, x.Ref)
+	if err != nil {
+		return err
 	}
-	es, err := c.F.Git(r).Tree(c.Ctx, ref, x.Path)
+	es, err := c.F.Git(r).Tree(c.Ctx, sha, x.Path)
 	if err != nil {
 		return err
 	}
@@ -322,7 +322,11 @@ func (x *repoCatCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	return c.F.Git(r).StreamBlob(c.Ctx, x.Ref, x.Path, c.Out)
+	_, sha, err := c.F.FindRef(c.Ctx, r, x.Ref)
+	if err != nil {
+		return err
+	}
+	return c.F.Git(r).StreamBlob(c.Ctx, sha, x.Path, c.Out)
 }
 
 type repoLogCmd struct {
@@ -336,11 +340,11 @@ func (x *repoLogCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	ref := x.Ref
-	if ref == "" {
-		ref = r.DefaultBranch
+	_, sha, err := c.F.FindRef(c.Ctx, r, x.Ref)
+	if err != nil {
+		return err
 	}
-	cs, err := c.F.Git(r).Log(c.Ctx, ref, 0, x.N, "")
+	cs, err := c.F.Git(r).Log(c.Ctx, sha, 0, x.N, "")
 	if err != nil {
 		return err
 	}
