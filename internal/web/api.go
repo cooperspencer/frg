@@ -990,9 +990,9 @@ func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.Us
 		return err
 	}
 	q := r.URL.Query()
-	ref := q.Get("ref")
-	if ref == "" {
-		ref = rp.DefaultBranch
+	_, sha, err := s.F.FindRef(r.Context(), rp, q.Get("ref"))
+	if err != nil {
+		return err
 	}
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	if limit <= 0 || limit > 500 {
@@ -1002,7 +1002,7 @@ func (s *Server) listCommits(w http.ResponseWriter, r *http.Request, u *store.Us
 	if skip < 0 {
 		skip = 0
 	}
-	cs, err := s.F.Git(rp).Log(r.Context(), ref, skip, limit, q.Get("path"))
+	cs, err := s.F.Git(rp).Log(r.Context(), sha, skip, limit, q.Get("path"))
 	if err != nil {
 		return err
 	}
@@ -1037,10 +1037,11 @@ func (s *Server) getCommit(w http.ResponseWriter, r *http.Request, u *store.User
 		Additions int    `json:"additions"`
 		Deletions int    `json:"deletions"`
 		Patch     string `json:"patch"`
+		Truncated bool   `json:"truncated,omitempty"` // the patch isn't the whole change
 	}
 	files := []fileDTO{}
 	for _, d := range diffs {
-		files = append(files, fileDTO{d.OldPath, d.NewPath, d.Status, d.Additions, d.Deletions, d.Patch})
+		files = append(files, fileDTO{d.OldPath, d.NewPath, d.Status, d.Additions, d.Deletions, d.Patch, d.Truncated})
 	}
 	writeJSON(w, 200, map[string]any{"commit": toCommit(c), "files": files})
 	return nil
@@ -1051,11 +1052,11 @@ func (s *Server) getTree(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err != nil {
 		return err
 	}
-	ref := r.URL.Query().Get("ref")
-	if ref == "" {
-		ref = rp.DefaultBranch
+	_, sha, err := s.F.FindRef(r.Context(), rp, r.URL.Query().Get("ref"))
+	if err != nil {
+		return err
 	}
-	es, err := s.F.Git(rp).Tree(r.Context(), ref, r.URL.Query().Get("path"))
+	es, err := s.F.Git(rp).Tree(r.Context(), sha, r.URL.Query().Get("path"))
 	if err != nil {
 		return err
 	}
@@ -1083,12 +1084,12 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request, u *store.User) e
 	if err != nil {
 		return err
 	}
-	ref := r.URL.Query().Get("ref")
-	if ref == "" {
-		ref = rp.DefaultBranch
+	_, sha, err := s.F.FindRef(r.Context(), rp, r.URL.Query().Get("ref"))
+	if err != nil {
+		return err
 	}
 	var wroteHeader bool
-	err = s.F.Git(rp).StreamBlob(r.Context(), ref, r.URL.Query().Get("path"), writerFunc(func(p []byte) (int, error) {
+	err = s.F.Git(rp).StreamBlob(r.Context(), sha, r.URL.Query().Get("path"), writerFunc(func(p []byte) (int, error) {
 		if !wroteHeader {
 			w.Header().Set("Content-Type", "application/octet-stream")
 			wroteHeader = true
@@ -1402,8 +1403,9 @@ func (s *Server) createReview(w http.ResponseWriter, r *http.Request, u *store.U
 		return err
 	}
 	var req struct {
-		Event string `json:"event"` // approve | changes | comment
-		Body  string `json:"body"`
+		Event   string `json:"event"` // approve | changes | comment
+		Body    string `json:"body"`
+		HeadSHA string `json:"head_sha"` // approve only this commit: 409 if there is a newer one
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -1411,7 +1413,7 @@ func (s *Server) createReview(w http.ResponseWriter, r *http.Request, u *store.U
 	if req.Event != "approve" && req.Event != "changes" && req.Event != "comment" {
 		return fmt.Errorf("event must be approve, changes or comment")
 	}
-	c := &store.Comment{Body: req.Body, Review: req.Event}
+	c := &store.Comment{Body: req.Body, Review: req.Event, CommitSHA: strings.ToLower(req.HeadSHA)}
 	if err := s.F.Comment(r.Context(), u, rp, i, c); err != nil {
 		return err
 	}
@@ -1462,7 +1464,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	}
 	files := []map[string]any{}
 	for _, f := range st.Files {
-		files = append(files, map[string]any{"path": f.NewPath, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions})
+		files = append(files, map[string]any{"path": f.NewPath, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions, "truncated": f.Truncated})
 	}
 	below, above := s.F.PRStack(r.Context(), rp, i)
 	nums := func(is []*store.Issue) []int64 {
@@ -1570,7 +1572,7 @@ func (s *Server) getInterdiff(w http.ResponseWriter, r *http.Request, u *store.U
 	files := func(fs []gitx.FileDiff) []map[string]any {
 		out := []map[string]any{}
 		for _, f := range fs {
-			out = append(out, map[string]any{"path": f.NewPath, "old_path": f.OldPath, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions, "patch": f.Patch})
+			out = append(out, map[string]any{"path": f.NewPath, "old_path": f.OldPath, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions, "patch": f.Patch, "truncated": f.Truncated})
 		}
 		return out
 	}
@@ -1601,9 +1603,14 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err != nil {
 		return err
 	}
-	var req struct{ Method string }
-	decode(r, &req)
-	sha, err := s.F.MergePR(r.Context(), u, rp, i, req.Method)
+	var req struct {
+		Method  string
+		HeadSHA string `json:"head_sha"` // merge only this commit: 409 if there is a newer one
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	sha, err := s.F.MergePRHead(r.Context(), u, rp, i, req.Method, strings.ToLower(req.HeadSHA))
 	if err != nil {
 		return err
 	}

@@ -56,7 +56,7 @@ var ErrReadOnlyMirror = errors.New("this repository is a read-only mirror")
 // ReadOnlyError explains why a pull mirror can't be changed directly.
 func (f *Forge) ReadOnlyError(ctx context.Context, r *store.Repo) error {
 	if m, err := f.Store.PullMirror(ctx, r.ID); err == nil {
-		return fmt.Errorf("%w of %s: change the original, frg syncs it (or stop mirroring in Settings)", ErrReadOnlyMirror, m.URL)
+		return fmt.Errorf("%w of %s: change the original, frg syncs it (or stop mirroring in Settings)", ErrReadOnlyMirror, logging.RedactURL(m.URL))
 	}
 	return ErrReadOnlyMirror
 }
@@ -126,6 +126,10 @@ var (
 	nat64WellKnown = netip.MustParsePrefix("64:ff9b::/96")
 	nat64Local     = netip.MustParsePrefix("64:ff9b:1::/48")
 	discardV6      = netip.MustParsePrefix("100::/64")
+	sixToFour      = netip.MustParsePrefix("2002::/16") // these two can carry
+	teredo         = netip.MustParsePrefix("2001::/32") // any IPv4 address
+	ietfV4         = netip.MustParsePrefix("192.0.0.0/24")
+	benchmarkV4    = netip.MustParsePrefix("198.18.0.0/15")
 )
 
 func (f *Forge) checkMirrorIP(host string, raw net.IP) (netip.Addr, error) {
@@ -143,7 +147,9 @@ func (f *Forge) checkMirrorIP(host string, raw net.IP) (netip.Addr, error) {
 		reservedV4.Contains(addr) ||
 		nat64WellKnown.Contains(addr) ||
 		nat64Local.Contains(addr) ||
-		discardV6.Contains(addr) {
+		discardV6.Contains(addr) ||
+		sixToFour.Contains(addr) ||
+		teredo.Contains(addr) {
 		return netip.Addr{}, fmt.Errorf("%s resolves to %s, which mirrors may not use", host, addr)
 	}
 	if addr.IsLoopback() {
@@ -152,7 +158,7 @@ func (f *Forge) checkMirrorIP(host string, raw net.IP) (netip.Addr, error) {
 		}
 		return addr, nil
 	}
-	if addr.IsPrivate() || cgnatPrefix.Contains(addr) {
+	if addr.IsPrivate() || cgnatPrefix.Contains(addr) || ietfV4.Contains(addr) || benchmarkV4.Contains(addr) {
 		if !f.Cfg.Mirror.AllowPrivate {
 			return netip.Addr{}, fmt.Errorf("%s resolves to a private address (%s); set mirror.allow_private to mirror from it", host, addr)
 		}
@@ -363,7 +369,8 @@ func (f *Forge) CreatePullMirror(ctx context.Context, actor *store.User, owner, 
 		return nil, err
 	}
 	r.Mirror = true
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "repo", fmt.Sprintf("%s created %s as a mirror of %s", actor.Name, r.FullName(), m.URL))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "repo", fmt.Sprintf("%s created %s as a mirror of %s", actor.Name, r.FullName(), logging.RedactURL(m.URL)))
+	f.audited(ctx, actor, "mirror.add", r.FullName(), "direction=%s url=%s", m.Direction, logging.RedactURL(m.URL))
 	f.wakeMirrors()
 	return r, nil
 }
@@ -398,7 +405,8 @@ func (f *Forge) AddPushMirror(ctx context.Context, actor *store.User, r *store.R
 	if err := f.Store.UpdateMirror(ctx, m); err != nil {
 		return nil, err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s added a push mirror to %s", actor.Name, m.URL))
+	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s added a push mirror to %s", actor.Name, logging.RedactURL(m.URL)))
+	f.audited(ctx, actor, "mirror.add", r.FullName(), "direction=%s url=%s", m.Direction, logging.RedactURL(m.URL))
 	f.wakeMirrors()
 	return m, nil
 }
@@ -443,6 +451,7 @@ func (f *Forge) UpdateMirror(ctx context.Context, actor *store.User, r *store.Re
 	if err := f.Store.UpdateMirror(ctx, m); err != nil {
 		return err
 	}
+	f.audited(ctx, actor, "mirror.update", r.FullName(), "id=%d direction=%s url=%s", m.ID, m.Direction, logging.RedactURL(m.URL))
 	f.wakeMirrors()
 	return nil
 }
@@ -467,6 +476,7 @@ func (f *Forge) RemoveMirror(ctx context.Context, actor *store.User, r *store.Re
 		what = "stopped mirroring " + redactedURL + "; the repository is writable now"
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", actor.Name+" "+what)
+	f.audited(ctx, actor, "mirror.remove", r.FullName(), "id=%d direction=%s url=%s", id, m.Direction, redactedURL)
 	f.Broker.Publish(fmt.Sprintf("repo:%d", r.ID))
 	return nil
 }
@@ -1023,7 +1033,7 @@ func (f *Forge) pullMirror(ctx context.Context, r *store.Repo, m *store.Mirror) 
 					if br, _, ok := strings.Cut(b, "\tHEAD"); ok && br != "" {
 						if err := g.SetHead(ctx, br); err == nil {
 							r.DefaultBranch = br
-							f.Store.UpdateRepo(ctx, r)
+							f.Store.SetDefaultBranch(ctx, r.ID, br)
 						}
 					}
 				}

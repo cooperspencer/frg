@@ -22,6 +22,7 @@ const (
 	rpmMaxIndexCnt       = 65536
 	rpmMaxFilePathsBytes = 2 << 20 // 2 MiB total cap across reconstructed file paths
 	rpmMaxSinglePathLen  = 4096
+	rpmMaxStringBytes    = 8 << 20 // cap on all strings taken from one header, see rpmHeader.take
 )
 
 var (
@@ -183,6 +184,18 @@ type rpmHeader struct {
 	store   []byte
 	start   int64
 	end     int64
+	strings int // bytes taken from store as strings, see take
+}
+
+// take copies a string out of the store. Any number of tags can point at the
+// same bytes, so what the store's size limits is not what is copied: past
+// rpmMaxStringBytes nothing more is, and ParseRPM refuses the package.
+func (h *rpmHeader) take(b []byte) string {
+	h.strings += len(b)
+	if h.strings > rpmMaxStringBytes {
+		return ""
+	}
+	return string(b)
 }
 
 func readRPMHeader(r io.ReadSeeker) (*rpmHeader, error) {
@@ -235,14 +248,19 @@ func (h *rpmHeader) getString(tag uint32) string {
 	}
 	rest := h.store[e.offset:]
 	if i := bytes.IndexByte(rest, 0); i >= 0 {
-		return string(rest[:i])
+		rest = rest[:i]
 	}
-	return string(rest)
+	return h.take(rest)
 }
 
 const maxRPMStringArray = 65536
 
 func (h *rpmHeader) getStrings(tag uint32) []string {
+	return h.firstStrings(tag, maxRPMStringArray)
+}
+
+// firstStrings is getStrings for at most n strings.
+func (h *rpmHeader) firstStrings(tag uint32, n uint32) []string {
 	e, ok := h.entries[tag]
 	if !ok || (e.typ != rpmTypeStringArray && e.typ != rpmTypeI18NString && e.typ != rpmTypeString) {
 		return nil
@@ -250,19 +268,16 @@ func (h *rpmHeader) getStrings(tag uint32) []string {
 	if int(e.offset) >= len(h.store) {
 		return nil
 	}
-	limit := e.count
-	if limit > maxRPMStringArray {
-		limit = maxRPMStringArray
-	}
+	limit := min(e.count, n)
 	rest := h.store[e.offset:]
 	out := make([]string, 0, min(limit, 1024))
 	for i := uint32(0); i < limit && len(rest) > 0; i++ {
 		idx := bytes.IndexByte(rest, 0)
 		if idx < 0 {
-			out = append(out, string(rest))
+			out = append(out, h.take(rest))
 			break
 		}
-		out = append(out, string(rest[:idx]))
+		out = append(out, h.take(rest[:idx]))
 		rest = rest[idx+1:]
 	}
 	return out
@@ -470,18 +485,17 @@ func ParseRPM(filePath string) (*RPMMeta, error) {
 
 	// Changelogs (up to 10 most recent entries, matching createrepo_c default).
 	clTimes := hdr.getUint32s(rpmTagChangelogTime)
-	clNames := hdr.getStrings(rpmTagChangelogName)
-	clTexts := hdr.getStrings(rpmTagChangelogText)
-	limit := min(len(clTimes), min(len(clNames), len(clTexts)))
-	if limit > 10 {
-		limit = 10
-	}
-	for i := 0; i < limit; i++ {
+	clNames := hdr.firstStrings(rpmTagChangelogName, 10)
+	clTexts := hdr.firstStrings(rpmTagChangelogText, 10)
+	for i := range min(len(clTimes), len(clNames), len(clTexts)) {
 		m.Changelogs = append(m.Changelogs, RPMChangelog{
 			Author: clNames[i],
 			Date:   int64(clTimes[i]),
 			Text:   clTexts[i],
 		})
+	}
+	if hdr.strings > rpmMaxStringBytes {
+		return nil, fmt.Errorf("rpm header strings exceed maximum total size (%d bytes)", rpmMaxStringBytes)
 	}
 
 	return m, nil

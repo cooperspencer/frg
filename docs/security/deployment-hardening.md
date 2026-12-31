@@ -16,6 +16,9 @@ This guide provides concrete production hardening recommendations for running FR
 - **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, `git.max_pack_mb`, and `ci.max_artifact_mb`.
 - **Do not forward untrusted `Host` or `X-Forwarded-Proto` headers** from external clients; overwrite them at the TLS reverse proxy.
 
+- **Cache public package feeds** (`/api/packages/*/debian/dists/`, `/rpm/…/repodata/`, `/alpine/…/APKINDEX.tar.gz`) at the proxy if many hosts use them, only for anonymous requests: frg builds and signs them for each request.
+- **SSH limits are built in:** 512 connections, 32 per address, 10 sessions per connection, 2 minutes to authenticate. Add a firewall limit if the port is attacked.
+
 ## 2. Configuration & Secret Hygiene
 
 - **Lock down defaults for private/multi-tenant instances:**
@@ -74,10 +77,11 @@ This guide provides concrete production hardening recommendations for running FR
   - Always use `ldaps://` or `ldap://` with `starttls: true`, and keep `insecure_skip_verify: false`.
   - Users with FRG MFA enabled cannot use LDAP passwords over HTTP Basic Auth and must use scoped, expiring personal access tokens (`fgp_`) for Git HTTPS and API access.
 - **Personal Access Tokens:**
-  - Issue minimal scopes (`code:read`, `packages:write`, etc.), restrict tokens to specific repositories (`owner/repo`), set explicit expirations (e.g., 30–90 days), and rotate periodically via `/-/account/tokens`.
+  - Issue minimal scopes (`code:read`, `packages:write`, etc.), restrict tokens to specific repositories (`owner/repo`; this also limits what their pipelines reach in other projects), set explicit expirations (e.g., 30–90 days), and rotate periodically via `/-/account/tokens`.
 - **Offboarding / Incident Response:**
-  - Suspend compromised or departing accounts immediately (`/-/admin/users/<name>` or `POST /api/v1/users/{name}/suspend`), which revokes all active web sessions and PATs and blocks SSH/HTTP/Git/LFS/OIDC/LDAP/passkey auth without destroying repositories.
-  - Inspect `GET /api/v1/admin/audit-logs` and structured `"audit": true` JSON logs.
+  - Suspend compromised or departing accounts immediately (`/-/admin/users/<name>` or `POST /api/v1/users/{name}/suspend`), which revokes all active web sessions and PATs, ends SSH and debug sessions, and blocks SSH/HTTP/Git/LFS/OIDC/LDAP/passkey auth without destroying repositories.
+  - Inspect `GET /api/v1/admin/audit-logs` and structured `"audit": true` JSON logs. Every entry has `by`, `action` (such as `repo.visibility`, `protection.remove`, `ssh_key.add`), `target`, `outcome`, `remote_ip` and `detail`. Behind a proxy the address is only right with `http.trusted_proxies`.
+  - Send the log to another host: the `audit_logs` table is in the same database that an attacker with access to the server could change.
 
 ## 4. CI/CD Runner Isolation
 
@@ -93,6 +97,7 @@ This guide provides concrete production hardening recommendations for running FR
   - Dedicate the `frg-ci` namespace exclusively to FRG CI workloads; apply `deploy/kubernetes/networkpolicy.yaml` (which blocks IPv4 & IPv6 cloud metadata, loopback, link-local, CGNAT, and RFC1918 egress).
   - Pin container images by digest or immutable release tag (never `:latest`), enable `run_as_non_root: true` in `runner.yaml` where job images support it, and keep `automount_service_account_token: false` on `frg-job`.
   - Keep `terminationGracePeriodSeconds: 660` above `drain_timeout: 10m`.
+  - Size the runner's work directory (`emptyDir`, 8 GiB in `deploy/kubernetes/deployment.yaml`) for its checkouts plus 528 MiB per concurrent job: workspaces pass through it on their way back from the pod.
 - **Runner credentials:** Always use `--token-file` (mode `0600`) or Kubernetes Secrets (`defaultMode: 0400`), never CLI `--token` flags visible in process listings. Rotate runner tokens periodically (`POST /api/v1/runners/{name}/rotate`).
 
 ## 5. Storage, Backups & Operational Readiness
@@ -106,5 +111,6 @@ This guide provides concrete production hardening recommendations for running FR
 - **Backups & Integrity Verification:**
   - Schedule regular online backups with `frg admin backup /var/backups/frg-$(date +%F).tar` (without `--with-keys`; back up `secret.key` and `ssh_host_ed25519` separately in a KMS/vault).
   - Regularly run `frg admin verify` (live storage/DB/git integrity) and test full `frg admin restore` drills into an isolated staging directory.
+  - Restore only backups you trust: the database in one decides who is an admin. Files that a backup of frg never contains, and git settings that could run commands, are refused.
 - **Dependency & Build Verification:**
   - Run `go test -race ./...`, `go vet ./...`, and `govulncheck ./...` in CI on every release.

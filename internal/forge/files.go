@@ -298,7 +298,7 @@ func (f *Forge) commitFileTree(ctx context.Context, actor *store.User, r *store.
 			}
 		}
 		u := protect.Update{Old: protect.ZeroSHA, New: sha, Ref: "refs/heads/" + target}
-		if err := protect.CheckPush(rules, access, u, nil); err != nil {
+		if err := protect.CheckPushFold(rules, access, u, nil, f.caseFold(r)); err != nil {
 			return nil, err
 		}
 		if err := f.checkSigned(ctx, r, rules, access, u); err != nil {
@@ -330,10 +330,10 @@ func (f *Forge) commitFileTree(ctx context.Context, actor *store.User, r *store.
 		oldSHA = gitx.ZeroSHA
 	}
 	isAncestor := func(a, b string) bool { return g.IsAncestor(ctx, a, b) }
-	if err := protect.CheckPush(rules, access, protect.Update{Old: oldSHA, New: sha, Ref: ref}, isAncestor); err != nil {
+	if err := protect.CheckPushFold(rules, access, protect.Update{Old: oldSHA, New: sha, Ref: ref}, isAncestor, f.caseFold(r)); err != nil {
 		return nil, fmt.Errorf("%w; commit to a new branch and open a pull request instead", err)
 	}
-	if rule, ok := protect.Effective(rules, branch); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
+	if rule, ok := protect.EffectiveFold(rules, branch, f.caseFold(r)); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
 		return nil, fmt.Errorf("%s is protected: signed commits are required (commit locally and push)", branch)
 	}
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldSHA, New: sha}, func(ctx context.Context) error {

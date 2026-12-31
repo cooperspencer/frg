@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/sigverify"
 	_ "modernc.org/sqlite"
 )
@@ -25,7 +26,7 @@ func hookGit(stdin []byte, args ...string) ([]byte, error) {
 	c := exec.Command("git", args...)
 	c.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
 	c.Stdin = bytes.NewReader(stdin)
-	return c.Output()
+	return gitx.Output(c)
 }
 
 // signedBatch bounds how many commits are held in memory at once.
@@ -183,7 +184,9 @@ func loadLivePushState(dbPath string, repoID, actorID int64, grantAdmin bool) ([
 		return nil, "", errors.New("repository no longer exists")
 	}
 	var mirror int
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM mirrors WHERE repo_id=? AND direction='pull')`, repoID).Scan(&mirror); err == nil && mirror != 0 {
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM mirrors WHERE repo_id=? AND direction='pull')`, repoID).Scan(&mirror); err != nil {
+		return nil, "", fmt.Errorf("could not check whether the repository is a mirror: %v", err)
+	} else if mirror != 0 {
 		return nil, "", errors.New("repository is a read-only pull mirror")
 	}
 

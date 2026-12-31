@@ -214,8 +214,17 @@ func (f *Forge) AddWebhook(ctx context.Context, actor *store.User, sc WebhookSco
 		f.Store.DeleteWebhook(ctx, h.ID)
 		return nil, "", err
 	}
-	f.webhookEvent(ctx, actor, sc, "added a webhook to "+h.URL)
+	f.webhookEvent(ctx, actor, sc, "added a webhook to "+logging.RedactPath(h.URL))
+	f.audited(ctx, actor, "webhook.add", sc.name(), "id=%d host=%s events=%s", h.ID, logging.RedactPath(h.URL), strings.Join(h.Events, ","))
 	return h, secret, nil
+}
+
+// name is the repository or owner of the webhooks.
+func (sc WebhookScope) name() string {
+	if sc.Repo != nil {
+		return sc.Repo.FullName()
+	}
+	return sc.Owner.Name
 }
 
 func (f *Forge) webhookEvent(ctx context.Context, actor *store.User, sc WebhookScope, what string) {
@@ -256,7 +265,11 @@ func (f *Forge) UpdateWebhook(ctx context.Context, actor *store.User, sc Webhook
 	if _, err := f.fillWebhook(ctx, h, o); err != nil {
 		return err
 	}
-	return f.Store.UpdateWebhook(ctx, h)
+	if err := f.Store.UpdateWebhook(ctx, h); err != nil {
+		return err
+	}
+	f.audited(ctx, actor, "webhook.update", sc.name(), "id=%d host=%s events=%s active=%v", h.ID, logging.RedactPath(h.URL), strings.Join(h.Events, ","), h.Active)
+	return nil
 }
 
 // RemoveWebhook deletes a webhook with its deliveries.
@@ -268,7 +281,8 @@ func (f *Forge) RemoveWebhook(ctx context.Context, actor *store.User, sc Webhook
 	if err := f.Store.DeleteWebhook(ctx, id); err != nil {
 		return err
 	}
-	f.webhookEvent(ctx, actor, sc, "removed the webhook to "+h.URL)
+	f.webhookEvent(ctx, actor, sc, "removed the webhook to "+logging.RedactPath(h.URL))
+	f.audited(ctx, actor, "webhook.remove", sc.name(), "id=%d host=%s", h.ID, logging.RedactPath(h.URL))
 	return nil
 }
 
@@ -729,7 +743,7 @@ func (f *Forge) deliver(ctx context.Context, d *store.Delivery) {
 		return
 	}
 	if d.Status != store.DeliveryOK {
-		f.Log.Warn().Str("url", logging.RedactURL(h.URL)).Int64("delivery", d.ID).Int("attempt", d.Attempts).Str("error", d.Error).Msg("webhook delivery failed")
+		f.Log.Warn().Str("url", logging.RedactPath(h.URL)).Int64("delivery", d.ID).Int("attempt", d.Attempts).Str("error", d.Error).Msg("webhook delivery failed")
 	}
 	if d.Status != store.DeliveryPending {
 		if err := f.Store.PruneDeliveries(dbCtx, h.ID, webhookKeep); err != nil {

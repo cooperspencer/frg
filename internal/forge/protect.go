@@ -43,6 +43,7 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Title(), rule.Summary()))
+	f.audited(ctx, actor, "protection.set", r.FullName(), "%s: %s", rule.Title(), rule.Summary())
 	if !rule.IsTag() && rule.MergeResult {
 		if prs, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{PRs: true, State: "open", Limit: maxBaseSyncPRs}); err == nil {
 			for _, pr := range prs {
@@ -63,6 +64,7 @@ func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *stor
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed the protection of %s", actor.Name, protect.Rule{Pattern: pattern}.Title()))
+	f.audited(ctx, actor, "protection.remove", r.FullName(), "%s", protect.Rule{Pattern: pattern}.Title())
 	return nil
 }
 
@@ -77,13 +79,18 @@ func (f *Forge) rules(ctx context.Context, r *store.Repo) ([]protect.Rule, error
 	return rules, nil
 }
 
+// caseFold: r is on a filesystem, as macOS and Windows have it, where MAIN is
+// another name of the branch main, so that rules must match without regard to
+// case. Everything that enforces rules needs this, not only the hook.
+func (f *Forge) caseFold(r *store.Repo) bool { return protect.IsCaseInsensitiveDir(f.RepoPath(r)) }
+
 // BranchRule is the effective protection of a branch, if any.
 func (f *Forge) BranchRule(ctx context.Context, r *store.Repo, branch string) (rule protect.Rule, ok bool, err error) {
 	rules, err := f.rules(ctx, r)
 	if err != nil {
 		return rule, false, err
 	}
-	rule, ok = protect.Effective(rules, branch)
+	rule, ok = protect.EffectiveFold(rules, branch, f.caseFold(r))
 	return rule, ok, nil
 }
 
@@ -133,10 +140,9 @@ func (f *Forge) checkSigned(ctx context.Context, r *store.Repo, rules []protect.
 		c := exec.CommandContext(ctx, "git", append([]string{"--git-dir", f.RepoPath(r)}, args...)...)
 		c.Env = append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 		c.Stdin = bytes.NewReader(stdin)
-		return c.Output()
+		return gitx.Output(c)
 	}
-	caseFold := protect.IsCaseInsensitiveDir(f.RepoPath(r))
-	return protect.CheckSignedFold(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) }, caseFold)
+	return protect.CheckSignedFold(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) }, f.caseFold(r))
 }
 
 // checkTag applies the rules to a tag the server creates (old is ZeroSHA) or
@@ -146,7 +152,7 @@ func (f *Forge) checkTag(ctx context.Context, actor *store.User, r *store.Repo, 
 	if err != nil {
 		return err
 	}
-	return protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: new, Ref: protect.TagPrefix + name}, nil)
+	return protect.CheckPushFold(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: new, Ref: protect.TagPrefix + name}, nil, f.caseFold(r))
 }
 
 // protectNew gives a new repository the default rules. Where git hooks don't
@@ -168,7 +174,7 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	caseFold := protect.IsCaseInsensitiveDir(f.RepoPath(r))
+	caseFold := f.caseFold(r)
 	if name == r.DefaultBranch || (caseFold && strings.EqualFold(name, r.DefaultBranch)) {
 		return fmt.Errorf("cannot delete the default branch")
 	}

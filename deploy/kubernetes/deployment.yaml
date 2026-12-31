@@ -98,4 +98,6 @@ spec:
             defaultMode: 0400
         - name: workdir
           emptyDir:
-            sizeLimit: 2Gi
+            # Checkouts, and up to 528 MiB per running job while its workspace is
+            # copied back from the pod.
+            sizeLimit: 8Gi

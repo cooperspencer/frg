@@ -44,16 +44,20 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 	if state != "closed" && state != "all" {
 		state = "open"
 	}
-	f := store.IssueFilter{PRs: prs, State: state, Query: q.Get("q")}
+	f := store.IssueFilter{PRs: prs, State: state, Query: q.Get("q"), NoBody: true}
 	if state == "all" {
 		f.State = ""
 	}
+	total, err := u.F.Store.CountIssues(r.Context(), p.Repo.ID, f)
+	if err != nil {
+		return err
+	}
+	from, _, pg := paginate(r, total, per)
+	f.Limit, f.Offset = per, from
 	list, err := u.F.Store.ListIssues(r.Context(), p.Repo.ID, f)
 	if err != nil {
 		return err
 	}
-	total := len(list)
-	from, to, pg := paginate(r, total, per)
 	data := struct {
 		page
 		pager
@@ -63,7 +67,7 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 		Filter string
 		List   []*store.Issue
 		Total  int
-	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list[from:to], Total: total}
+	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list, Total: total}
 	return u.render(w, 200, "issues", data)
 }
 

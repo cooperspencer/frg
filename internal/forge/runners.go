@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
-	"github.com/rs/zerolog"
 )
 
 // Which jobs a runner gets. Its labels must cover the job's; it must serve the
@@ -50,12 +49,11 @@ func (f *Forge) runnerRepoIDs(ctx context.Context, repos []string) (all bool, id
 // SetRunnerRepos replaces the list of repositories a runner serves: owner/name,
 // or "*" for all of them. An empty list unsets it.
 func (f *Forge) SetRunnerRepos(ctx context.Context, actor *store.User, id int64, repos []string) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
+	return f.changeRunner(ctx, actor, id, fmt.Sprintf("repos=%q", repos), func() error {
 		all, ids, err := f.runnerRepoIDs(ctx, repos)
 		if err != nil {
 			return err
 		}
-		e.Strs("repos", repos)
 		return f.Store.SetRunnerRepos(ctx, id, all, ids)
 	})
 }
@@ -63,8 +61,7 @@ func (f *Forge) SetRunnerRepos(ctx context.Context, actor *store.User, id int64,
 // SetRunnerProtected decides whether a runner only gets jobs on protected
 // branches and tags.
 func (f *Forge) SetRunnerProtected(ctx context.Context, actor *store.User, id int64, on bool) error {
-	return f.changeRunner(ctx, actor, id, func(e *zerolog.Event) error {
-		e.Bool("protected", on)
+	return f.changeRunner(ctx, actor, id, fmt.Sprintf("protected=%v", on), func() error {
 		return f.Store.SetRunnerProtected(ctx, id, on)
 	})
 }

@@ -709,7 +709,7 @@ func (f *Forge) SetOwnerPackageSettings(ctx context.Context, actor, owner *store
 	if err := f.Store.SetOwnerPackageSettings(ctx, owner.ID, st); err != nil {
 		return err
 	}
-	f.audit(actor).Str("owner", owner.Name).Int64("max_bytes", st.MaxBytes).Int("keep_days", st.KeepDays).Int("keep_versions", st.KeepVersions).Msg("owner package settings updated")
+	f.audited(ctx, actor, "package.settings", owner.Name, "max_bytes=%d keep_days=%d keep_versions=%d", st.MaxBytes, st.KeepDays, st.KeepVersions)
 	return nil
 }
 
@@ -922,6 +922,11 @@ func (f *Forge) PackageMaxBytes() int64 {
 // StageBlob streams r into a temporary upload file without holding pkgMu,
 // enforcing the configured per-blob size limit.
 func (f *Forge) StageBlob(r io.Reader) (string, int64, error) {
+	return f.stage(r, f.PackageMaxBytes())
+}
+
+// stage is StageBlob for at most limit bytes, 0 = no limit.
+func (f *Forge) stage(r io.Reader, limit int64) (string, int64, error) {
 	tmp := f.UploadPath("put-" + newID())
 	if err := os.MkdirAll(filepath.Dir(tmp), 0o755); err != nil {
 		return "", 0, err
@@ -931,7 +936,6 @@ func (f *Forge) StageBlob(r io.Reader) (string, int64, error) {
 		return "", 0, err
 	}
 	src := r
-	limit := f.PackageMaxBytes()
 	if limit > 0 {
 		src = io.LimitReader(r, limit+1)
 	}
@@ -945,7 +949,7 @@ func (f *Forge) StageBlob(r io.Reader) (string, int64, error) {
 	}
 	if limit > 0 && n > limit {
 		os.Remove(tmp)
-		return "", 0, fmt.Errorf("%w (%d MB)", ErrPackageTooLarge, f.Cfg.Packages.MaxBlobMB)
+		return "", 0, fmt.Errorf("%w (%d MB)", ErrPackageTooLarge, limit>>20)
 	}
 	return tmp, n, nil
 }

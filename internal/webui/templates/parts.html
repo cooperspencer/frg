@@ -113,8 +113,10 @@
     {{if eq .Status "A"}}<span class="pill ok">new</span>{{else if eq .Status "D"}}<span class="pill bad">deleted</span>{{else if eq .Status "R"}}<span class="pill">renamed</span>{{end}}
     <span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></summary>
   {{range .Outdated}}{{template "comment" .}}{{end}}
+  {{if .Truncated}}<p class="empty">Not all changes of this file are shown: it is too large. Fetch the branch to review it.</p>{{end}}
   {{if .Binary}}<p class="empty">Binary file.</p>
   {{else if .Skipped}}<p class="empty">This diff is too large to show here. Fetch the branch to see it.</p>
+  {{else if and .Truncated (not .Rows)}}
   {{else if not .Rows}}<p class="empty">No changes to the content.</p>
   {{else}}<div class="scroll"><table class="code diff">
     {{range .Rows}}<tr class="{{.Kind}}"{{if .New}} data-line="{{.New}}"{{end}}><td class="ln"{{if .Old}} data-n="{{.Old}}"{{end}}></td><td class="ln"{{if .New}} data-n="{{.New}}"{{end}}></td><td class="sg"></td><td class="src">{{.Code}}</td></tr>

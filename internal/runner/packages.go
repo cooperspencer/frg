@@ -192,18 +192,11 @@ func buildPackageUploadPath(owner, repoName, defaultVersion, typ string, pk ci.P
 }
 
 func (r *Runner) uploadOnePackage(ctx context.Context, p *ci.JobPayload, root *os.Root, rel, reqPath string) error {
-	f, err := root.Open(rel)
+	f, fi, err := openRegular(root, rel)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("not a regular file")
-	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, r.cfg.Server+reqPath, f)
 	if err != nil {

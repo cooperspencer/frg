@@ -173,6 +173,8 @@ jobs:
 
 - **Pipeline triggers (`on:`):** `push` (`branches`, `tags`, `paths`), `pull_request` (`branches`,
   `paths`), `manual: true`, and `schedule:` (5-field cron + `@daily`/`@hourly` + IANA `timezone`).
+- **What a manual run runs on:** a branch, else a tag, else a commit of that name. Full names (`refs/heads/x`,
+  `refs/tags/x`) are taken exactly. A run on a tag counts as one on this tag for protection and environments.
 - **Job `paths:`:** glob list (supporting `**`); on `push` and `pull_request` events, the job is
   skipped if no changed file matches.
 - **Job `when:`:** `manual`, `delayed` (with `delay: 1s..168h`), `always`, `on_failure`,

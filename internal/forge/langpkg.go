@@ -95,6 +95,9 @@ func hashNPMFile(path string) (sha256Digest, sha1Hex, sha512Integrity string, si
 	return sha256Digest, sha1Hex, sha512Integrity, size, nil
 }
 
+// npmPublishing limits how many npm packages are in memory at the same time.
+var npmPublishing = make(chan struct{}, 2)
+
 // PublishNPM validates and stores one or more npm package versions from an
 // npm publish JSON document, enforcing write authorization and storage quotas.
 func (f *Forge) PublishNPM(ctx context.Context, actor PkgActor, owner *store.User, pkgName string, body io.Reader) (*store.Package, []string, error) {
@@ -112,18 +115,29 @@ func (f *Forge) PublishNPM(ctx context.Context, actor PkgActor, owner *store.Use
 			maxJSON = langpkg.HardMaxNPMPublishBytes
 		}
 	}
-	rawBody, err := io.ReadAll(io.LimitReader(body, maxJSON+1))
+	// The tarballs are inside of the JSON, which has to be in memory to read it.
+	// Receive it first: nobody waits for a slow client then.
+	docFile, _, err := f.stage(body, maxJSON)
 	if err != nil {
 		return nil, nil, err
 	}
-	if int64(len(rawBody)) > maxJSON {
-		return nil, nil, fmt.Errorf("%w: npm publish payload exceeds size limit", ErrPackageTooLarge)
+	defer os.Remove(docFile)
+	select {
+	case npmPublishing <- struct{}{}:
+		defer func() { <-npmPublishing }()
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	}
+	rawBody, err := os.ReadFile(docFile)
+	if err != nil {
+		return nil, nil, err
 	}
 
 	var doc langpkg.NPMPublishDoc
 	if err := json.Unmarshal(rawBody, &doc); err != nil {
 		return nil, nil, fmt.Errorf("invalid npm publish JSON: %w", err)
 	}
+	rawBody = nil
 	if doc.Name != "" && doc.Name != pkgName {
 		return nil, nil, fmt.Errorf("package name %q does not match URL %q", doc.Name, pkgName)
 	}

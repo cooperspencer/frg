@@ -123,4 +123,12 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	if code := RunHook(strings.NewReader(ZeroSHA+" abcdef1234567890abcdef1234567890abcdef12 refs/heads/dev\n"), &stderr); code == 0 {
 		t.Fatalf("RunHook unexpectedly succeeded on mirror repo: stderr=%q", stderr.String())
 	}
+
+	// 7. Whether it is a mirror can't be found out -> rejected.
+	if _, err := db.Exec(`DROP TABLE mirrors`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadLivePushState(dbPath, 10, 1, true); err == nil {
+		t.Fatal("a push goes on although the mirror check failed")
+	}
 }

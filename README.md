@@ -215,6 +215,7 @@ ssh -p 23231 host pr view acme/api 4
 ssh -p 23231 host pr revisions acme/api 4                       # every push, incl. force pushes / jj rewrites
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
 ssh -p 23231 host pr merge --method squash acme/api 4
+ssh -p 23231 host pr merge --head <full SHA> acme/api 4         # only the commit you looked at (also: pr approve)
 ssh -p 23231 host ci runs acme/api
 ssh -p 23231 host ci logs -f acme/api 17                 # stream logs of all jobs of run #17
 ssh -t -p 23231 host ci debug acme/api 17 42             # attach a debug shell to running job #42 (when ci.allow_debug is enabled)
@@ -592,7 +593,7 @@ Security and operational properties:
 - **Bounded & audited**: every debug session start and end is written to the repository event log
   and server audit log. Sessions are capped by `debug_max_minutes`, `debug_max_sessions`
   server-wide (and at most 2 per job), and terminate immediately when the job finishes, is
-  cancelled, or times out.
+  cancelled, or times out, and when a token of the user is revoked.
 
 #### How long logs and artifacts are kept
 
@@ -892,7 +893,8 @@ remote: frg:   push to another branch and open a pull request: ssh host pr creat
 ```
 
 Merges (TUI `m`, `pr merge`, API) check the approvals, checks and commit signatures; the pull request shows what's
-still missing. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
+still missing. The web UI and TUI approve and merge only the commit they showed you; scripts can do the same with
+`--head` or `head_sha`. Protected branches have a 🔒 in the Branches tab. If several rules match a branch, the strictest setting of each wins.
 
 **Merge-result pipelines.** By default, `pull_request` pipelines run on the PR's head commit (`refs/pull/<n>/head`).
 When **Merge-result pipelines** is enabled on a target branch rule (TUI **Settings › `p`**, Web UI **Settings › Protection**,
@@ -989,7 +991,8 @@ Create them in the TUI (Home › Account › `t`) or over SSH. Each token has:
   and deleting repositories) and, for site admins, `site-admin`. `*` is full access: everything
   you can do, including scopes added in later versions.
 - **repositories** (optional): `owner/name` or `owner/*`. Outside them a token gets only what an
-  anonymous client gets.
+  anonymous client gets. This also holds for pipelines started with the token: their `trigger:`
+  jobs and downloads don't reach other projects.
 - **an expiry** (optional): a lifetime, a date, or never. Expired tokens are refused with
   "token expired" and shown in red in the Account tab.
 
@@ -1600,7 +1603,8 @@ needs room in the data directory.
 - A restored server does what the old one did, such as running pipelines and updating mirrors. Don't start it to try a
   backup while the original is in use; `restore` and `verify` don't need a running server.
 - A push that arrives in the first moments of a backup can be restored without its pipeline and activity entry.
-- Restore only backups you trust: repositories bring their git configuration with them.
+- Restore only backups you trust: the database in one decides who is an admin. Files that a backup never contains, and git
+  settings of a repository that could run commands, are refused.
 
 With Docker Compose:
 

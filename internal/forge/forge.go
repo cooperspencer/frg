@@ -35,6 +35,10 @@ import (
 
 var (
 	ErrForbidden = errors.New("permission denied")
+
+	// ErrHeadMoved: somebody pushed to the pull request after the version that
+	// was to be approved or merged.
+	ErrHeadMoved = errors.New("the pull request changed in the meantime: check the new commits first")
 	ErrNotFound  = store.ErrNotFound
 )
 
@@ -82,8 +86,8 @@ type Forge struct {
 	keyring      *sigverify.Keyring
 	keyringGen   uint64
 	gitSlotOnce  sync.Once
-	gitSlotSem   chan struct{} // global concurrency cap for heavy git pack transport
-	claiming     sync.Map      // jobID -> struct{}; avoids duplicate Assign tx contention across runners
+	gitSlots     *gitSlots // concurrency cap for heavy git pack transport
+	claiming     sync.Map  // jobID -> struct{}; avoids duplicate Assign tx contention across runners
 
 	// Optional session revocation callbacks (wired by sshd.Server) so account
 	// suspension, user deletion, or SSH key deletion/downgrade terminates live
@@ -325,7 +329,7 @@ func (f *Forge) RenameUser(ctx context.Context, actor, u *store.User, name strin
 			return fmt.Errorf("moving repositories: %w", err)
 		}
 	}
-	f.Log.Info().Str("old", u.Name).Str("new", name).Str("by", actor.Name).Msg("renamed user")
+	f.audited(ctx, actor, "user.rename", name, "old=%s", u.Name)
 	u.Name = name
 	return nil
 }
@@ -363,7 +367,7 @@ func (f *Forge) AddKeyWithAccess(ctx context.Context, actor, u *store.User, line
 	if err := f.Store.AddSSHKeyWithAccess(ctx, u.ID, comment, Fingerprint(pk), strings.TrimSpace(string(gossh.MarshalAuthorizedKey(pk))), access); err != nil {
 		return err
 	}
-	f.audit(actor).Str("user", u.Name).Str("key", Fingerprint(pk)).Str("access", access).Msg("SSH key added")
+	f.audited(ctx, actor, "ssh_key.add", u.Name, "fingerprint=%s access=%s", Fingerprint(pk), access)
 	return nil
 }
 
@@ -431,7 +435,7 @@ func (f *Forge) AdminCreateUserWithAccess(ctx context.Context, actor *store.User
 			return nil, err
 		}
 	}
-	f.audit(actor).Str("user", u.Name).Bool("admin", admin).Msg("user created")
+	f.audited(ctx, actor, "user.create", u.Name, "admin=%v", admin)
 	return u, nil
 }
 
@@ -495,7 +499,11 @@ func (f *Forge) CreateOrg(ctx context.Context, actor *store.User, name string) (
 	if err != nil {
 		return nil, err
 	}
-	return org, f.Store.SetOrgMember(ctx, org.ID, actor.ID, "owner")
+	if err := f.Store.SetOrgMember(ctx, org.ID, actor.ID, "owner"); err != nil {
+		return org, err
+	}
+	f.audited(ctx, actor, "org.create", org.Name, "")
+	return org, nil
 }
 
 // CanManageOrg: site admins and org owners.
@@ -640,21 +648,93 @@ func (f *Forge) ContributionsIn(ctx context.Context, repos []*store.Repo, actorI
 	return f.Store.ContributionsIn(ctx, repos, actorID, since)
 }
 
-// AcquireGitSlot acquires a slot from the global Git transport concurrency cap
-// (max(4, NumCPU*2)) so concurrent pack-objects processes cannot exhaust memory
-// on small hosts. Call the returned release function when done.
-func (f *Forge) AcquireGitSlot(ctx context.Context) (func(), error) {
-	f.gitSlotOnce.Do(func() {
-		n := max(4, runtime.NumCPU()*2)
-		f.gitSlotSem = make(chan struct{}, n)
-	})
+// GitClient names who a git transport runs for: a user, the repository of a CI
+// job, or an address.
+func GitClient(u *store.User, jobRepo int64, ip string) string {
+	switch {
+	case u != nil:
+		return fmt.Sprintf("user:%d", u.ID)
+	case jobRepo != 0:
+		return fmt.Sprintf("jobs:%d", jobRepo)
+	}
+	return "ip:" + rateLimitIPKey(ip)
+}
+
+// gitSlots limits the git transports running at a time: all of them, so
+// concurrent pack-objects processes cannot exhaust memory on small hosts, and
+// those of one client to half of that, so stalled clones by one don't keep
+// everybody else out.
+type gitSlots struct {
+	mu      sync.Mutex
+	all     chan struct{}
+	clients map[string]*gitClientSlots
+}
+
+type gitClientSlots struct {
+	sem  chan struct{}
+	refs int // running and waiting; the entry goes with the last one
+}
+
+func newGitSlots(n int) *gitSlots {
+	return &gitSlots{all: make(chan struct{}, n), clients: map[string]*gitClientSlots{}}
+}
+
+func (g *gitSlots) acquire(ctx context.Context, client string) (func(), error) {
+	g.mu.Lock()
+	c := g.clients[client]
+	if c == nil {
+		c = &gitClientSlots{sem: make(chan struct{}, max(1, cap(g.all)/2))}
+		g.clients[client] = c
+	}
+	c.refs++
+	g.mu.Unlock()
+	leave := func() {
+		g.mu.Lock()
+		if c.refs--; c.refs == 0 {
+			delete(g.clients, client)
+		}
+		g.mu.Unlock()
+	}
 	select {
-	case f.gitSlotSem <- struct{}{}:
-		var once sync.Once
-		return func() { once.Do(func() { <-f.gitSlotSem }) }, nil
+	case c.sem <- struct{}{}:
 	case <-ctx.Done():
+		leave()
 		return nil, ctx.Err()
 	}
+	select {
+	case g.all <- struct{}{}:
+	case <-ctx.Done():
+		<-c.sem
+		leave()
+		return nil, ctx.Err()
+	}
+	return sync.OnceFunc(func() {
+		<-g.all
+		<-c.sem
+		leave()
+	}), nil
+}
+
+// AcquireGitSlot waits until client (see GitClient) may run a git transport:
+// max(4, NumCPU*2) run at a time, at most half of them for one client. Call
+// the returned release function when done.
+func (f *Forge) AcquireGitSlot(ctx context.Context, client string) (func(), error) {
+	f.gitSlotOnce.Do(func() { f.gitSlots = newGitSlots(max(4, runtime.NumCPU()*2)) })
+	return f.gitSlots.acquire(ctx, client)
+}
+
+// heavySlot is AcquireGitSlot for other work that costs much and that anybody
+// who can read may ask for: unpacking archives, building package indexes.
+func (f *Forge) heavySlot(ctx context.Context, actor *store.User, jobRepo *store.Repo) (func(), error) {
+	var job int64
+	if jobRepo != nil {
+		job = jobRepo.ID
+	}
+	ip := ""
+	if remote, ok := ctx.Value(remoteKey{}).(func() string); ok {
+		ip = remote()
+	}
+	return f.AcquireGitSlot(ctx, GitClient(actor, job, ip))
 }
 
 // ResolveRepo finds owner/name and checks that actor has at least `need`.
@@ -711,6 +791,9 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 	if actor == nil {
 		return nil, ErrForbidden
 	}
+	if err := checkSize("the description", desc, maxTitleBytes); err != nil {
+		return nil, err
+	}
 	if ownerName == "" {
 		ownerName = actor.Name
 	}
@@ -744,12 +827,13 @@ func (f *Forge) CreateRepoWith(ctx context.Context, actor *store.User, ownerName
 	}
 	if opt.LFS {
 		r.LFS = true
-		if err := f.Store.UpdateRepo(ctx, r); err != nil {
+		if err := f.Store.SetRepoLFS(ctx, r.ID, true); err != nil {
 			return nil, err
 		}
 	}
 	f.Store.Watch(ctx, actor.ID, r.ID, true)
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "repo", fmt.Sprintf("%s created %s", actor.Name, r.FullName()))
+	f.audited(ctx, actor, "repo.create", r.FullName(), "private=%v", r.Private)
 	return r, nil
 }
 
@@ -876,10 +960,11 @@ func (f *Forge) Fork(ctx context.Context, actor *store.User, src *store.Repo, ow
 	}
 	if current.LFS {
 		r.LFS = true
-		f.Store.UpdateRepo(ctx, r)
+		f.Store.SetRepoLFS(ctx, r.ID, true)
 	}
 	f.Store.Watch(ctx, actor.ID, r.ID, true)
 	f.Store.RecordEvent(ctx, current.ID, actor.ID, "fork", fmt.Sprintf("%s forked %s to %s", actor.Name, current.FullName(), r.FullName()))
+	f.audited(ctx, actor, "repo.create", r.FullName(), "private=%v fork_of=%s", r.Private, current.FullName())
 	return r, nil
 }
 
@@ -946,6 +1031,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if err := f.Store.DeleteRepo(ctx, r.ID); err != nil {
 		return err
 	}
+	f.audited(ctx, actor, "repo.delete", current.FullName(), "id=%d", r.ID)
 	f.removeSchedules(r.ID)
 	for _, id := range jobs {
 		f.CI.RemoveJobFiles(id)
@@ -995,6 +1081,7 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 		}
 	}
 	r.Name = name
+	f.audited(ctx, actor, "repo.rename", r.FullName(), "old=%s/%s", r.Owner, oldName)
 	return nil
 }
 
@@ -1002,14 +1089,29 @@ func (f *Forge) UpdateRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
-	if err := f.checkKeepDays(ctx, r); err != nil {
+	old, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
 		return err
+	}
+	if err := f.checkKeepDays(r, old); err != nil {
+		return err
+	}
+	if r.Description != old.Description {
+		if err := checkSize("the description", r.Description, maxTitleBytes); err != nil {
+			return err
+		}
 	}
 	if err := f.Git(r).SetHead(ctx, r.DefaultBranch); err != nil {
 		return err
 	}
 	if err := f.Store.UpdateRepo(ctx, r); err != nil {
 		return err
+	}
+	if old.Private != r.Private {
+		f.audited(ctx, actor, "repo.visibility", r.FullName(), "private=%v", r.Private)
+	}
+	if old.DefaultBranch != r.DefaultBranch {
+		f.audited(ctx, actor, "repo.default_branch", r.FullName(), "old=%s new=%s", old.DefaultBranch, r.DefaultBranch)
 	}
 	return f.indexSchedules(ctx, r) // default branch may have changed
 }
@@ -1048,6 +1150,9 @@ func sortUpdates(ups []RefUpdate) {
 func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Repo, title, body string) (*store.Issue, error) {
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
+	}
+	if err := checkIssueText(title, body); err != nil {
+		return nil, err
 	}
 	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, title, body)
 	if err != nil {
@@ -1088,8 +1193,11 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 	}
 	if title == "" {
 		if c, err := f.Git(head).Commit(ctx, sha); err == nil {
-			title = c.Subject
+			title = cutText(c.Subject, maxTitleBytes)
 		}
+	}
+	if err := checkIssueText(title, body); err != nil {
+		return nil, err
 	}
 	i, err := f.Store.CreatePullRequest(ctx, base.ID, actor.ID, title, body, store.PullRequest{
 		HeadRepoID: head.ID, HeadBranch: headBranch, BaseBranch: baseBranch})
@@ -1108,12 +1216,30 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 	return i, err
 }
 
+// Comment adds a comment or a review to an issue or pull request.
+//
+// c.CommitSHA is the head commit that is approved. Interfaces set it to the one
+// they showed; if the pull request has another one by now, approving fails with
+// ErrHeadMoved. Empty means whatever is there now.
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
+		return ErrForbidden
+	}
+	acc := f.AccessLevel(ctx, actor, r)
+	if acc < store.AccessRead {
 		return ErrForbidden
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound
+	}
+	if err := checkSize("the comment", c.Body, maxTextBytes); err != nil {
+		return err
+	}
+	if err := checkSize("the path", c.Path, maxTextBytes); err != nil {
+		return err
+	}
+	if err := f.checkThread(ctx, acc, i); err != nil {
+		return err
 	}
 	if c.Review == "approve" || c.Review == "changes" {
 		if !i.IsPR {
@@ -1127,11 +1253,20 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 		}
 		if i.PR != nil {
 			sha := i.PR.HeadSHA
-			if sha == "" {
-				sha, _ = f.Git(r).ResolveRef(ctx, fmt.Sprintf("refs/pull/%d/head", i.Number))
+			if sha == "" || c.CommitSHA != "" {
+				var err error
+				if sha, err = f.Git(r).ResolveRef(ctx, fmt.Sprintf("refs/pull/%d/head", i.Number)); err != nil {
+					return err
+				}
+			}
+			// A push from here on is no problem: the approval is for this commit.
+			if c.Review == "approve" && c.CommitSHA != "" && c.CommitSHA != sha {
+				return ErrHeadMoved
 			}
 			c.CommitSHA = sha
 		}
+	} else {
+		c.CommitSHA = ""
 	}
 	c.IssueID, c.AuthorID = i.ID, actor.ID
 	if err := f.Store.AddComment(ctx, c); err != nil {
@@ -1167,12 +1302,22 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	if acc < store.AccessRead || (actor.ID != i.AuthorID && acc < store.AccessWrite) {
 		return ErrForbidden
 	}
-	if i.State == "merged" {
+	if state != "open" && state != "closed" {
+		return fmt.Errorf("invalid state %q (open or closed)", state)
+	}
+	// i may be older than a merge: the database decides.
+	ok, err := f.Store.SetIssueState(ctx, i.ID, state)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return fmt.Errorf("pull request is already merged")
 	}
 	i.State = state
-	if err := f.Store.UpdateIssue(ctx, i); err != nil {
-		return err
+	if i.Partial { // the webhook has the description too
+		if i, err = f.Store.IssueByID(ctx, i.ID); err != nil {
+			return err
+		}
 	}
 	verb := "closed"
 	if state == "open" {
@@ -1190,6 +1335,8 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	return nil
 }
 
+// EditIssue saves the title, body and labels of i, never its state (see
+// SetIssueState).
 func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) error {
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
@@ -1201,14 +1348,16 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 	if acc < store.AccessRead || (actor.ID != i.AuthorID && acc < store.AccessWrite) {
 		return ErrForbidden
 	}
-	// Issue/PR authors without write access may edit title/body only, never labels or state.
+	cur, err := f.Store.IssueByID(ctx, i.ID)
+	if err != nil || cur.RepoID != r.ID {
+		return store.ErrNotFound
+	}
+	// Issue/PR authors without write access may edit title/body only, never labels.
 	if acc < store.AccessWrite {
-		cur, err := f.Store.IssueByID(ctx, i.ID)
-		if err != nil || cur.RepoID != r.ID {
-			return store.ErrNotFound
-		}
-		i.State = cur.State
 		i.Labels = cur.Labels
+	}
+	if err := checkIssueEdit(cur, i); err != nil {
+		return err
 	}
 	return f.Store.UpdateIssue(ctx, i)
 }
@@ -1282,7 +1431,10 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		if err != nil {
 			return st, err
 		}
-		files, _ := g.Diff(ctx, mb, headSHA)
+		files, err := g.Diff(ctx, mb, headSHA)
+		if err != nil {
+			return st, err
+		}
 		var conflicts []string
 		var mergeable bool
 		if i.State == "open" {
@@ -1430,6 +1582,13 @@ afterGit:
 }
 
 func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method string) (string, error) {
+	return f.MergePRHead(ctx, actor, r, i, method, "")
+}
+
+// MergePRHead is MergePR for the version of the pull request with this head
+// commit, the one that the caller has seen: if somebody pushed since then, it
+// fails with ErrHeadMoved. An empty head merges whatever is there now.
+func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method, head string) (string, error) {
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return "", ErrForbidden
 	}
@@ -1488,6 +1647,9 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	if headSHA == "" {
 		return "", err
 	}
+	if head != "" && head != headSHA {
+		return "", ErrHeadMoved
+	}
 	msg := fmt.Sprintf("Merge pull request #%d from %s:%s\n\n%s", i.Number, i.PR.HeadRepo, i.PR.HeadBranch, i.Title)
 	if method == "squash" {
 		msg = fmt.Sprintf("%s (#%d)\n\n%s", i.Title, i.Number, i.Body)
@@ -1521,6 +1683,12 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.Repo, tag, target, title, notes string) (*store.Release, error) {
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
+	}
+	if err := checkSize("the title", title, maxTitleBytes); err != nil {
+		return nil, err
+	}
+	if err := checkSize("the release notes", notes, maxNotesBytes); err != nil {
+		return nil, err
 	}
 	g := f.Git(r)
 	if _, err := g.ResolveRef(ctx, "refs/tags/"+tag); err != nil {
@@ -1600,19 +1768,9 @@ func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User,
 			return nil, fmt.Errorf("invalid variable value for %q", k)
 		}
 	}
-	if ref == "" {
-		ref = r.DefaultBranch
-	}
-	full := ref
-	if !strings.HasPrefix(ref, "refs/") {
-		full = "refs/heads/" + ref
-	}
-	sha, err := f.Git(r).ResolveRef(ctx, full)
+	full, sha, err := f.FindRef(ctx, r, ref)
 	if err != nil {
-		if sha, err = f.Git(r).ResolveRef(ctx, ref); err != nil {
-			return nil, fmt.Errorf("unknown ref %q", ref)
-		}
-		full = ref
+		return nil, err
 	}
 	protected := f.onProtected(ctx, r, full, sha)
 	// Do not allow non-admin writers to inject arbitrary environment variables
@@ -1621,7 +1779,7 @@ func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User,
 		return nil, fmt.Errorf("%w: overriding environment variables on protected runs requires repository admin access", ErrForbidden)
 	}
 	runs, err := f.CI.Dispatch(ctx, r, ci.Trigger{
-		Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, Only: pipeline,
+		Kind: "manual", Ref: full, SHA: sha, ActorID: actor.ID, ActorRepos: actor.OnlyRepos(), Only: pipeline,
 		Protected: protected, Inputs: inputs, Env: env,
 	})
 	if err == nil && len(runs) == 0 {

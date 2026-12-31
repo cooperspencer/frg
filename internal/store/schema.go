@@ -1283,4 +1283,27 @@ SET repo_id = (
 )
 WHERE repo_id IS NULL AND packages.name LIKE '@%/%';
 `,
+	// 51: The activity of a repository, which every reader sees, had the whole
+	// URLs of its webhooks and mirrors. A webhook's path is often a credential,
+	// and so may be what follows the ? of either.
+	`
+UPDATE events
+SET summary = substr(summary, 1, instr(summary, '://') + 2 +
+	instr(substr(summary, instr(summary, '://') + 3) || '/', '/') - 1)
+WHERE kind = 'settings'
+  AND (summary LIKE '% added a webhook to http%://%' OR summary LIKE '% removed the webhook to http%://%');
+
+UPDATE events
+SET summary = substr(summary, 1, instr(summary, '?') - 1)
+WHERE instr(summary, '?') > 0 AND (
+	kind = 'settings' AND (summary LIKE '% added a webhook to http%://%' OR summary LIKE '% removed the webhook to http%://%'
+		OR summary LIKE '% added a push mirror to %://%')
+	OR kind = 'repo' AND summary LIKE '% created % as a mirror of %://%');
+`,
+	// 52: a token for some repositories only starts pipelines that reach no
+	// others: '' = no such limit.
+	`
+ALTER TABLE ref_changes ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
+ALTER TABLE pipeline_runs ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
+`,
 }

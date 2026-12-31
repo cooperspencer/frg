@@ -119,7 +119,7 @@ func (s *Server) logging(h http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		t := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: 200}
-		h.ServeHTTP(sw, r)
+		h.ServeHTTP(sw, r.WithContext(forge.WithRemote(r.Context(), func() string { return s.F.RequestIP(r) })))
 		if s.metrics != nil {
 			s.metrics.request(sw.code)
 		}
@@ -231,7 +231,7 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
 		code = http.StatusNotFound
-	case errors.Is(err, forge.ErrLFSLockConflict):
+	case errors.Is(err, forge.ErrLFSLockConflict), errors.Is(err, forge.ErrHeadMoved):
 		code = http.StatusConflict
 	case errors.Is(err, errUnauthorized):
 		code = http.StatusUnauthorized
@@ -418,6 +418,24 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	if s.F.Cfg.Git.MaxPackMB > 0 {
 		gitCfg = append(gitCfg, fmt.Sprintf("receive.maxInputSize=%dm", s.F.Cfg.Git.MaxPackMB))
 	}
+	if rest == "/git-upload-pack" || rest == "/git-receive-pack" {
+		var jobRepo int64
+		if pr.jobID != 0 {
+			jobRepo = repo.ID
+		}
+		release, serr := s.F.AcquireGitSlot(ctx, forge.GitClient(pr.user, jobRepo, s.F.RequestIP(r)))
+		if serr != nil {
+			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
+			return
+		}
+		defer release()
+		if s.F.Cfg.Git.TimeoutSeconds > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+	}
 	var pu *forge.Push
 	if rest == "/git-receive-pack" {
 		if pu, err = s.F.BeginPush(ctx, pr.user, repo, isWiki); err != nil {
@@ -438,20 +456,6 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	h.Stderr = logWriter{glog, zerolog.WarnLevel}
 	if p := r.Header.Get("Git-Protocol"); p != "" {
 		h.Env = append(h.Env, "GIT_PROTOCOL="+p)
-	}
-	if rest == "/git-upload-pack" || rest == "/git-receive-pack" {
-		release, serr := s.F.AcquireGitSlot(ctx)
-		if serr != nil {
-			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
-			return
-		}
-		defer release()
-		if s.F.Cfg.Git.TimeoutSeconds > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
-			defer cancel()
-			r = r.WithContext(ctx)
-		}
 	}
 	if pu != nil {
 		h.ServeHTTP(w, r)

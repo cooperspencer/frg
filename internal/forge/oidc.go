@@ -801,7 +801,7 @@ func (f *Forge) UnlinkExternalIdentity(ctx context.Context, actor, target *store
 	if err != nil {
 		return err
 	}
-	f.audit(actor).Str("user", target.Name).Str("provider", provider).Msg("external identity unlinked")
+	f.audited(ctx, actor, "external_identity.unlink", target.Name, "provider=%s", provider)
 	return nil
 }
 
@@ -817,7 +817,7 @@ func (f *Forge) syncExternalAdmin(ctx context.Context, u *store.User, provider s
 		return
 	}
 	u.IsAdmin = wantAdmin
-	f.audit(nil).Str("user", u.Name).Str("provider", provider).Bool("admin", wantAdmin).Msg("site admin synced from external group")
+	f.audited(ctx, nil, "user.set_admin", u.Name, "admin=%v provider=%s", wantAdmin, provider)
 }
 
 // sanitizeUsername converts candidate strings into a valid FRG username base.

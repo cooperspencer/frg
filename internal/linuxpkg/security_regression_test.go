@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,5 +224,41 @@ func TestSecurityAPKDuplicateAndCollidingVersionRejected(t *testing.T) {
 		if _, err := parsePKGINFO([]byte(bad)); err == nil {
 			t.Errorf("parsePKGINFO accepted malformed/colliding metadata:\n%s", bad)
 		}
+	}
+}
+
+// Every tag of a header may point at the same bytes, so a store within its
+// size limit could be copied many times over.
+func TestSecurityRPMOverlappingStringsBounded(t *testing.T) {
+	t.Parallel()
+	var out bytes.Buffer
+	var lead [rpmLeadSize]byte
+	copy(lead[:], rpmLeadMagic[:])
+	out.Write(lead[:])
+	header := func(store []byte, entries ...rpmIndexEntry) {
+		out.Write(rpmHeaderMagic[:])
+		binary.Write(&out, binary.BigEndian, []uint32{0, uint32(len(entries)), uint32(len(store))})
+		for _, e := range entries {
+			binary.Write(&out, binary.BigEndian, []uint32{e.tag, e.typ, e.offset, e.count})
+		}
+		out.Write(store)
+	}
+	header(nil)
+	store := append([]byte("1\x00"), bytes.Repeat([]byte("a"), 4<<20)...)
+	entries := []rpmIndexEntry{
+		{rpmTagName, rpmTypeString, 0, 1}, {rpmTagVersion, rpmTypeString, 0, 1},
+		{rpmTagRelease, rpmTypeString, 0, 1}, {rpmTagArch, rpmTypeString, 0, 1},
+	}
+	for _, tag := range []uint32{rpmTagSummary, rpmTagDescription, rpmTagLicense, rpmTagVendor, rpmTagGroup, rpmTagURL,
+		rpmTagPackager, rpmTagBuildHost, rpmTagSourceRPM, rpmTagProvideName, rpmTagRequireName, rpmTagConflictName, rpmTagObsoleteName} {
+		entries = append(entries, rpmIndexEntry{tag, rpmTypeString, 2, 1})
+	}
+	header(store, entries...)
+	p := filepath.Join(t.TempDir(), "overlap.rpm")
+	if err := os.WriteFile(p, out.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := ParseRPM(p); err == nil || !strings.Contains(err.Error(), "maximum total size") {
+		t.Fatalf("ParseRPM = %v, %v; want the string limit", m != nil, err)
 	}
 }

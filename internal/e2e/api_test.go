@@ -123,6 +123,7 @@ type apiIssue struct {
 	Comments    int
 	PullRequest *struct {
 		HeadBranch string `json:"head_branch"`
+		HeadSHA    string `json:"head_sha"`
 	} `json:"pull_request"`
 }
 
@@ -232,8 +233,14 @@ func TestAPIReviews(t *testing.T) {
 		t.Errorf("comments: %+v", cs)
 	}
 	a.call("writer", "POST", merge, `{}`, 400, nil)
-	a.call("owner", "POST", reviews, `{"event":"approve"}`, 201, nil)
-	a.call("writer", "POST", merge, `{}`, 200, nil)
+	// only the commit that was looked at is approved and merged
+	const old = `"head_sha":"1111111111111111111111111111111111111111"`
+	a.call("owner", "POST", reviews, `{"event":"approve",`+old+`}`, 409, nil)
+	a.call("writer", "POST", merge, `{}`, 400, nil)
+	head := `"head_sha":"` + pr.PullRequest.HeadSHA + `"`
+	a.call("owner", "POST", reviews, `{"event":"approve",`+head+`}`, 201, nil)
+	a.call("writer", "POST", merge, `{`+old+`}`, 409, nil)
+	a.call("writer", "POST", merge, `{`+head+`}`, 200, nil)
 	var got struct{ Pull apiIssue }
 	a.call("reader", "GET", pulls+"/1", "", 200, &got)
 	if got.Pull.State != "merged" || got.Pull.Comments != 3 {

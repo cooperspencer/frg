@@ -78,7 +78,10 @@ func (r *Repo) run(ctx context.Context, stdin []byte, args ...string) ([]byte, e
 	}
 	var stderr bytes.Buffer
 	c.Stderr = &stderr
-	out, err := c.Output()
+	out, err := Output(c)
+	if errors.Is(err, ErrOutputTooLarge) {
+		return nil, fmt.Errorf("git %s: %w", args[0], err)
+	}
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if strings.Contains(msg, "unknown revision") || strings.Contains(msg, "bad revision") ||
@@ -90,12 +93,49 @@ func (r *Repo) run(ctx context.Context, stdin []byte, args ...string) ([]byte, e
 	return out, nil
 }
 
+// maxOutput caps what one git command may print into memory. Commit messages
+// and file lists compress so well that a small push can expand to gigabytes.
+const maxOutput = 64 << 20
+
+// ErrOutputTooLarge: git printed more than maxOutput. The output is not cut
+// silently, as somebody could hide something behind the limit.
+var ErrOutputTooLarge = errors.New("the result is too large")
+
+// capped is a buffer that fails, which ends the git command, when it is full.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	full bool
+}
+
+func (w *capped) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.max {
+		w.full = true
+		return 0, ErrOutputTooLarge
+	}
+	return w.buf.Write(p)
+}
+
+// Output is c.Output for a git command, or ErrOutputTooLarge.
+func Output(c *exec.Cmd) ([]byte, error) { return outputMax(c, maxOutput) }
+
+func outputMax(c *exec.Cmd, limit int) ([]byte, error) {
+	w := &capped{max: limit}
+	c.Stdout = w
+	err := c.Run()
+	if w.full {
+		return nil, ErrOutputTooLarge
+	}
+	return w.buf.Bytes(), err
+}
+
 // Init creates a new bare repository with the given default branch.
 func Init(ctx context.Context, path, defaultBranch string) (*Repo, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
 	c := exec.CommandContext(ctx, "git", "init", "--bare", "--quiet", "--initial-branch="+defaultBranch, path)
+	c.Env = CleanEnv()
 	if out, err := c.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git init: %v: %s", err, out)
 	}
@@ -112,6 +152,7 @@ func Clone(ctx context.Context, src, dst string) (*Repo, error) {
 		return nil, err
 	}
 	c := exec.CommandContext(ctx, "git", "clone", "--bare", "--quiet", "--no-local", src, dst)
+	c.Env = append(CleanEnv(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := c.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("git clone: %v: %s", err, out)
 	}
@@ -184,9 +225,24 @@ func (r *Repo) refs(ctx context.Context, pattern string, tags bool) ([]Ref, erro
 func (r *Repo) Branches(ctx context.Context) ([]Ref, error) { return r.refs(ctx, "refs/heads", false) }
 func (r *Repo) Tags(ctx context.Context) ([]Ref, error)     { return r.refs(ctx, "refs/tags", true) }
 
+// ResolveRef finds the commit of a revision. A full name ("refs/heads/x") is
+// that ref and nothing else: git itself would also take a tag that is called
+// "refs/heads/x", or go on from the ref ("refs/heads/x~2"), and callers use the
+// name to decide what the commit may do.
 func (r *Repo) ResolveRef(ctx context.Context, rev string) (string, error) {
 	if err := safe(rev); err != nil {
 		return "", err
+	}
+	if strings.HasPrefix(rev, "refs/") {
+		out, err := r.run(ctx, nil, "show-ref", "--verify", "--hash", rev)
+		if err != nil || len(out) == 0 {
+			return "", ErrNotFound
+		}
+		sha := strings.TrimSpace(string(out))
+		if !strings.HasPrefix(rev, "refs/tags/") {
+			return sha, nil
+		}
+		rev = sha // of the tag object, if it is an annotated tag
 	}
 	out, err := r.run(ctx, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", rev+"^{commit}")
 	if err != nil || len(out) == 0 {
@@ -439,19 +495,15 @@ func (r *Repo) Tree(ctx context.Context, rev, path string) ([]TreeEntry, error) 
 	return entries, nil
 }
 
-// Blob returns file content at rev:path, reading at most max+1 bytes when
-// max > 0 so huge blobs are never buffered entirely into memory.
+// Blob returns at most max bytes of the file content at rev:path, and whether
+// there is more: huge blobs are never buffered entirely into memory.
 func (r *Repo) Blob(ctx context.Context, rev, path string, max int64) ([]byte, bool, error) {
 	if err := safe(rev, path); err != nil {
 		return nil, false, err
 	}
 	spec := rev + ":" + strings.Trim(path, "/")
-	if max <= 0 {
-		out, err := r.run(ctx, nil, "cat-file", "blob", spec)
-		if err != nil {
-			return nil, false, err
-		}
-		return out, false, nil
+	if max < 0 {
+		max = 0
 	}
 	bctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -626,65 +678,6 @@ func (r *Repo) ListFiles(ctx context.Context, rev, dir string) ([]string, error)
 
 // ------------------------------------------------------------------ diffs
 
-type FileDiff struct {
-	OldPath, NewPath string
-	Status           string // A M D R
-	Additions        int
-	Deletions        int
-	Binary           bool
-	Patch            string
-}
-
-// Diff returns per-file diffs between two revisions. If from is empty, the
-// MaxDiffBytes caps total unified diff bytes read from a single `git diff`
-// invocation so pathological huge diffs cannot exhaust server memory.
-const MaxDiffBytes = 64 << 20
-
-// commit `to` is diffed against its first parent (or the empty tree).
-func (r *Repo) Diff(ctx context.Context, from, to string) ([]FileDiff, error) {
-	if err := safe(from, to); err != nil {
-		return nil, err
-	}
-	if from == "" {
-		c, err := r.Commit(ctx, to)
-		if err != nil {
-			return nil, err
-		}
-		if len(c.Parents) > 0 {
-			from = c.Parents[0]
-		} else {
-			from = EmptyTree
-		}
-	}
-	dctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	c := r.cmd(dctx, "diff", "--no-color", "--find-renames", "--patch", "--no-ext-diff", "--end-of-options", from, to, "--")
-	stdout, err := c.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	var stderr bytes.Buffer
-	c.Stderr = &stderr
-	if err := c.Start(); err != nil {
-		return nil, err
-	}
-	lr := &io.LimitedReader{R: stdout, N: MaxDiffBytes}
-	files := parsePatchReader(lr)
-	truncated := lr.N == 0
-	if truncated {
-		cancel()
-	}
-	err = c.Wait()
-	if err != nil && !truncated {
-		msg := strings.TrimSpace(stderr.String())
-		if strings.Contains(msg, "Not a valid object") || strings.Contains(msg, "unknown revision") || strings.Contains(msg, "bad object") || strings.Contains(msg, "bad revision") {
-			return nil, ErrNotFound
-		}
-		return nil, fmt.Errorf("git diff: %w: %s", err, msg)
-	}
-	return files, nil
-}
-
 // ChangedFiles lists the paths that differ between two revisions; a renamed
 // file counts with both its old and its new path.
 func (r *Repo) ChangedFiles(ctx context.Context, from, to string) ([]string, error) {
@@ -702,71 +695,6 @@ func (r *Repo) ChangedFiles(ctx context.Context, from, to string) ([]string, err
 		}
 	}
 	return files, nil
-}
-
-// ParsePatch splits unified diff output into files.
-func ParsePatch(p string) []FileDiff {
-	return parsePatchReader(strings.NewReader(p))
-}
-
-func parsePatchReader(rd io.Reader) []FileDiff {
-	var files []FileDiff
-	var cur *FileDiff
-	var buf strings.Builder
-	flush := func() {
-		if cur != nil {
-			cur.Patch = buf.String()
-			files = append(files, *cur)
-		}
-		buf.Reset()
-	}
-	sc := bufio.NewScanner(rd)
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	inHunk := false
-	for sc.Scan() {
-		l := sc.Text()
-		if strings.HasPrefix(l, "diff --git ") {
-			flush()
-			cur = &FileDiff{Status: "M"}
-			inHunk = false
-			rest := strings.TrimPrefix(l, "diff --git ")
-			// "a/x b/x" — split at " b/" is good enough for non-pathological names
-			if i := strings.Index(rest, " b/"); i >= 0 {
-				cur.OldPath = strings.TrimPrefix(rest[:i], "a/")
-				cur.NewPath = rest[i+3:]
-			}
-			continue
-		}
-		if cur == nil {
-			continue
-		}
-		switch {
-		case !inHunk && strings.HasPrefix(l, "new file"):
-			cur.Status = "A"
-		case !inHunk && strings.HasPrefix(l, "deleted file"):
-			cur.Status = "D"
-		case !inHunk && strings.HasPrefix(l, "rename from "):
-			cur.Status, cur.OldPath = "R", strings.TrimPrefix(l, "rename from ")
-		case !inHunk && strings.HasPrefix(l, "rename to "):
-			cur.NewPath = strings.TrimPrefix(l, "rename to ")
-		case !inHunk && strings.HasPrefix(l, "Binary files"):
-			cur.Binary = true
-		case strings.HasPrefix(l, "@@"):
-			inHunk = true
-			buf.WriteString(l)
-			buf.WriteByte('\n')
-		case inHunk:
-			if strings.HasPrefix(l, "+") {
-				cur.Additions++
-			} else if strings.HasPrefix(l, "-") {
-				cur.Deletions++
-			}
-			buf.WriteString(l)
-			buf.WriteByte('\n')
-		}
-	}
-	flush()
-	return files
 }
 
 // ------------------------------------------------------------------ merge
@@ -799,7 +727,7 @@ func (r *Repo) mergeTree(ctx context.Context, base, head string) (tree string, c
 
 func (r *Repo) runMergeTree(ctx context.Context, args ...string) (tree string, conflicts []string, err error) {
 	c := r.cmd(ctx, args...)
-	out, err := c.Output()
+	out, err := Output(c)
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == 1 {
@@ -848,7 +776,7 @@ func (r *Repo) Merge(ctx context.Context, baseBranch, head, method, message stri
 	c.Env = append(c.Env,
 		"GIT_AUTHOR_NAME="+sig.Name, "GIT_AUTHOR_EMAIL="+sig.Email,
 		"GIT_COMMITTER_NAME="+sig.Name, "GIT_COMMITTER_EMAIL="+sig.Email)
-	out, err := c.Output()
+	out, err := Output(c)
 	if err != nil {
 		return "", "", fmt.Errorf("git commit-tree: %w", err)
 	}
@@ -861,7 +789,9 @@ func CheckRefName(ctx context.Context, full string) error {
 	if err := safe(full); err != nil || strings.HasSuffix(full, "/HEAD") || strings.Contains(full, "@{") {
 		return ErrBadArg
 	}
-	if out, err := exec.CommandContext(ctx, "git", "check-ref-format", full).CombinedOutput(); err != nil {
+	c := exec.CommandContext(ctx, "git", "check-ref-format", full)
+	c.Env = CleanEnv()
+	if out, err := c.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", ErrBadArg, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -938,7 +868,7 @@ func (r *Repo) CommitTreeAs(ctx context.Context, tree string, parents []string, 
 	if !authored.IsZero() {
 		c.Env = append(c.Env, fmt.Sprintf("GIT_AUTHOR_DATE=@%d +0000", authored.Unix()))
 	}
-	out, err := c.Output()
+	out, err := Output(c)
 	if err != nil {
 		return "", fmt.Errorf("git commit-tree: %w", err)
 	}

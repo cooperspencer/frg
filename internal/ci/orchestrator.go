@@ -80,6 +80,7 @@ type Trigger struct {
 	// repository; runs wait for approval before any job is queued.
 	Hold         bool
 	ActorID      int64
+	ActorRepos   []string // see store.Run
 	ChangedFiles []string
 	Only         string // manual/pipeline: restrict to a single pipeline name or file (optional)
 	ChangeID     int64  // the ref change that starts the runs; each starts once
@@ -237,7 +238,7 @@ func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger
 		// Surface broken definitions as errored runs so authors notice.
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: pipelineName(file, nil), File: file, Trigger: t.Kind,
 			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: perr.Error(),
-			IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON}, t.ActorID, nil)
+			IsFork: t.FromFork, ActorRepos: t.ActorRepos, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON}, t.ActorID, nil)
 		if err != nil {
 			return runs, err
 		}
@@ -290,7 +291,7 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 		// Surface input validation errors clearly as an errored run.
 		r, err := o.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
 			Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: store.StatusError, Error: inputErr.Error(),
-			IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth}, t.ActorID, nil)
+			IsFork: t.FromFork, ActorRepos: t.ActorRepos, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth}, t.ActorID, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -377,7 +378,7 @@ func (o *Orchestrator) createPipelineRun(ctx context.Context, repo *store.Repo, 
 	}
 	r, err := o.Store.CreateRun(ctx, &store.Run{Group: group.Group, Supersede: group.Cancel, RepoID: repo.ID, Pipeline: name, File: file, Trigger: t.Kind,
 		Ref: t.Ref, SHA: t.SHA, HeadSHA: t.HeadSHA, BaseSHA: t.BaseSHA, PRNumber: t.PRNumber, Status: status, Warnings: p.Warnings,
-		Protected: t.Protected, IsFork: t.FromFork, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON, TimeoutAt: timeoutAt}, t.ActorID, jobs)
+		Protected: t.Protected, IsFork: t.FromFork, ActorRepos: t.ActorRepos, ChangeID: t.ChangeID, ParentRunID: t.ParentRunID, ParentJobID: t.ParentJobID, Depth: t.Depth, InputsJSON: inputsJSON, TimeoutAt: timeoutAt}, t.ActorID, jobs)
 	if err != nil {
 		return nil, err
 	}

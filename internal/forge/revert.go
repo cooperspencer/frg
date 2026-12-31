@@ -187,7 +187,7 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 			name = fmt.Sprintf("%s%s-%d", ch.prefix, c.Short(), n)
 		}
 		u := protect.Update{Old: protect.ZeroSHA, New: sha, Ref: "refs/heads/" + name}
-		if err := protect.CheckPush(rules, access, u, nil); err != nil {
+		if err := protect.CheckPushFold(rules, access, u, nil, f.caseFold(r)); err != nil {
 			return nil, err
 		}
 		if err := f.checkSigned(ctx, r, rules, access, u); err != nil {
@@ -208,10 +208,10 @@ func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt
 	}
 
 	isAncestor := func(a, b string) bool { return g.IsAncestor(ctx, a, b) }
-	if err := protect.CheckPush(rules, access, protect.Update{Old: head, New: sha, Ref: ref}, isAncestor); err != nil {
+	if err := protect.CheckPushFold(rules, access, protect.Update{Old: head, New: sha, Ref: ref}, isAncestor, f.caseFold(r)); err != nil {
 		return nil, fmt.Errorf("%w; use a pull request instead", err)
 	}
-	if rule, ok := protect.Effective(rules, branch); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
+	if rule, ok := protect.EffectiveFold(rules, branch, f.caseFold(r)); ok && rule.RequireSigned && !(access == protect.PushAdmin && rule.AdminBypass) {
 		return nil, fmt.Errorf("%s is protected: signed commits are required (revert or cherry-pick locally and push)", branch)
 	}
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: head, New: sha}, func(ctx context.Context) error {

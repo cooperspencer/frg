@@ -83,6 +83,20 @@ func (s *Store) RepoByName(ctx context.Context, owner, name string) (*Repo, erro
 	return scanRepo(s.read.QueryRowContext(ctx, repoSelect+` WHERE u.name=? AND r.name=?`, owner, strings.TrimSuffix(name, ".git")))
 }
 
+// SetDefaultBranch and SetRepoLFS change one setting. What isn't an edit of the
+// settings must use them, not UpdateRepo: that saves r as it was read, and
+// would for example make a repository public again that became private since.
+func (s *Store) SetDefaultBranch(ctx context.Context, id int64, branch string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE repos SET default_branch=?, updated_at=? WHERE id=?`, branch, now(), id)
+	return err
+}
+
+func (s *Store) SetRepoLFS(ctx context.Context, id int64, on bool) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE repos SET lfs=? WHERE id=?`, b2i(on), id)
+	return err
+}
+
+// UpdateRepo saves all settings of r.
 func (s *Store) UpdateRepo(ctx context.Context, r *Repo) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE repos SET description=?, private=?, default_branch=?, lfs=?, keep_log_days=?, keep_artifact_days=?, max_artifact_bytes=?, max_cache_bytes=?, updated_at=? WHERE id=?`,
 		r.Description, b2i(r.Private), r.DefaultBranch, b2i(r.LFS), r.KeepLogDays, r.KeepArtifactDays, r.MaxArtifactBytes, r.MaxCacheBytes, now(), r.ID)

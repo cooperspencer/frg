@@ -139,8 +139,9 @@ func TestProtectedSecrets(t *testing.T) {
 	next("a manual run on a commit", "the run isn't on a branch or tag")
 	e.pushAs(t, work, "bob", bobTok, "admin/app", "evil:refs/tags/refs/heads/release/1")
 	next("a tag that is called like a protected branch", "people with write access can change tag refs/heads/release/1")
-	manual(bob, "refs/heads/release/1")
-	next("a manual run on a protected branch that is really a tag", "isn't on branch release/1")
+	if runs, err := f.TriggerManual(ctx, bob, r, "refs/heads/release/1", ""); err == nil {
+		t.Errorf("a manual run on a protected branch that is really a tag: %+v", runs)
+	}
 	if err := f.CreateBranch(ctx, bob, r, "release/2", "evil"); err == nil {
 		t.Error("bob created a protected branch")
 	}

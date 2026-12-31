@@ -53,13 +53,9 @@ func (f *Forge) PlanPipelines(ctx context.Context, actor *store.User, r *store.R
 		plans = append(plans, ci.Plan("<stdin>", p, req))
 	} else {
 		g := f.Git(r)
-		targetRef := ref
-		if targetRef == "" {
-			targetRef = r.DefaultBranch
-		}
-		sha, err := g.ResolveRef(ctx, targetRef)
+		_, sha, err := f.FindRef(ctx, r, ref)
 		if err != nil {
-			return nil, fmt.Errorf("unknown ref %q", targetRef)
+			return nil, err
 		}
 		pipes, errs := f.CI.LintPipelines(ctx, g, sha)
 		for _, file := range slices.Sorted(maps.Keys(pipes)) {

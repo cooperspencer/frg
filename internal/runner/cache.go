@@ -209,14 +209,9 @@ func resolveCacheKey(ws string, c *ci.Cache) (string, error) {
 		if fi.Size() > maxCacheHashBytes-totalBytes {
 			return "", fmt.Errorf("cache.files exceeds %d MiB total size", maxCacheHashBytes>>20)
 		}
-		f, err := root.Open(rel)
+		f, st, err := openRegular(root, rel)
 		if err != nil {
 			return "", err
-		}
-		st, err := f.Stat()
-		if err != nil || !st.Mode().IsRegular() {
-			f.Close()
-			continue
 		}
 		if st.Size() > maxCacheHashBytes-totalBytes {
 			f.Close()
@@ -1054,18 +1049,11 @@ func packCacheWithCompression(ctx context.Context, w io.Writer, ws string, paths
 			if !typ.IsRegular() {
 				return nil
 			}
-			f, err := root.Open(p)
+			f, st, err := openRegular(root, p)
 			if err != nil {
 				return err
 			}
 			defer f.Close()
-			st, err := f.Stat()
-			if err != nil {
-				return err
-			}
-			if !st.Mode().IsRegular() {
-				return nil
-			}
 			entries++
 			if entries > maxEntries {
 				return fmt.Errorf("cache exceeds %d entries", maxEntries)

@@ -224,12 +224,11 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if ev == "comment" && body == "" {
 			return errors.New("comment is empty")
 		}
-		if ev == "approve" {
-			if err := u.sameHead(r, rp, i); err != nil {
-				return err
-			}
+		head, err := shownHead(r)
+		if err != nil {
+			return err
 		}
-		c := &store.Comment{Body: body, Review: ev}
+		c := &store.Comment{Body: body, Review: ev, CommitSHA: head}
 		if err := u.F.Comment(ctx, me, rp, i, c); err != nil {
 			return err
 		}
@@ -239,10 +238,11 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if m != "merge" && m != "squash" && m != "ff" {
 			return errors.New("unknown merge method")
 		}
-		if err := u.sameHead(r, rp, i); err != nil {
+		head, err := shownHead(r)
+		if err != nil {
 			return err
 		}
-		if _, err := u.F.MergePR(ctx, me, rp, i, m); err != nil {
+		if _, err := u.F.MergePRHead(ctx, me, rp, i, m, head); err != nil {
 			return err
 		}
 		if r.PostFormValue("delete") != "" && i.PR.HeadRepoID == rp.ID {
@@ -266,16 +266,14 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 	return see(w, r, escapeAnchored(at))
 }
 
-// sameHead makes sure that what is approved or merged is what the page showed.
-func (u *UI) sameHead(r *http.Request, rp *store.Repo, i *store.Issue) error {
-	sha, err := u.F.Git(rp).ResolveRef(r.Context(), fmt.Sprintf("refs/pull/%d/head", i.Number))
-	if err != nil {
-		return err
+// shownHead is the head commit that the page showed: only that one is approved
+// or merged, not what somebody pushed since then.
+func shownHead(r *http.Request) (string, error) {
+	head := r.PostFormValue("head")
+	if head == "" {
+		return "", errors.New("the form doesn't say which commit it is about. Go back, reload and try again")
 	}
-	if sha != r.PostFormValue("head") {
-		return errors.New("the pull request changed while you were looking at it. Go back, reload and check the new commits")
-	}
-	return nil
+	return head, nil
 }
 
 // escapeAnchored escapes a path that may end in #anchor.
