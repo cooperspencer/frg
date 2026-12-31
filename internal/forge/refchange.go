@@ -67,15 +67,29 @@ func (f *Forge) applyChanges(ctx context.Context, r *store.Repo, cs []store.RefC
 	}
 	if !cs[0].Wiki {
 		f.Store.TouchRepo(ctx, r.ID)
-		// First push: point HEAD at what was pushed if the default branch doesn't exist.
+		// First push: point HEAD at what was pushed if the default branch doesn't
+		// exist — unless a protection rule already guards the configured default
+		// branch (preventing a non-admin writer from hijacking DefaultBranch and
+		// scheduled pipelines before the protected default branch is created).
 		g := f.Git(r)
 		if _, err := g.ResolveRef(ctx, "refs/heads/"+r.DefaultBranch); err != nil {
-			for _, c := range cs {
-				if strings.HasPrefix(c.Ref, "refs/heads/") && c.New != gitx.ZeroSHA {
-					r.DefaultBranch = strings.TrimPrefix(c.Ref, "refs/heads/")
-					g.SetHead(ctx, r.DefaultBranch)
-					f.Store.UpdateRepo(ctx, r)
-					break
+			allowSwitch := true
+			if _, protected, rerr := f.BranchRule(ctx, r, r.DefaultBranch); rerr == nil && protected {
+				allowSwitch = false
+				if cs[0].ActorID > 0 {
+					if actor, aerr := f.Store.UserByID(ctx, cs[0].ActorID); aerr == nil && f.Store.AccessLevel(ctx, actor, r) >= store.AccessAdmin {
+						allowSwitch = true
+					}
+				}
+			}
+			if allowSwitch {
+				for _, c := range cs {
+					if strings.HasPrefix(c.Ref, "refs/heads/") && c.New != gitx.ZeroSHA {
+						r.DefaultBranch = strings.TrimPrefix(c.Ref, "refs/heads/")
+						g.SetHead(ctx, r.DefaultBranch)
+						f.Store.UpdateRepo(ctx, r)
+						break
+					}
 				}
 			}
 		}
@@ -486,7 +500,8 @@ func (f *Forge) refreshPRMergeResult(ctx context.Context, base *store.Repo, pr *
 	}
 	fromFork := pr.PR.HeadRepoID != base.ID
 	hold := fromFork && !f.prHeadTrusted(ctx, base, pr, headSHA)
-	if err := f.dispatchMergeResultLocked(ctx, base, pr, headSHA, fromFork, hold, actorID, 0); err != nil {
+	prActorID := f.prHeadActorID(ctx, pr, headSHA)
+	if err := f.dispatchMergeResultLocked(ctx, base, pr, headSHA, fromFork, hold, prActorID, 0); err != nil {
 		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", pr.Number).Msg("refresh merge-result pipeline")
 	}
 }

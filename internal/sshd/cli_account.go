@@ -238,9 +238,12 @@ type runnerDrainCmd struct {
 }
 
 func (x *runnerDrainCmd) Run(c *CLI) error {
-	r, err := c.runnerByName(x.Name)
-	if err != nil {
+	if err := c.needUser(); err != nil {
 		return err
+	}
+	r, err := c.runnerByName(x.Name)
+	if err != nil || !c.F.CanManageRunner(c.Ctx, c.User, r) {
+		return store.ErrNotFound
 	}
 	return c.F.SetRunnerDraining(c.Ctx, c.User, r.ID, true)
 }
@@ -250,9 +253,12 @@ type runnerUndrainCmd struct {
 }
 
 func (x *runnerUndrainCmd) Run(c *CLI) error {
-	r, err := c.runnerByName(x.Name)
-	if err != nil {
+	if err := c.needUser(); err != nil {
 		return err
+	}
+	r, err := c.runnerByName(x.Name)
+	if err != nil || !c.F.CanManageRunner(c.Ctx, c.User, r) {
+		return store.ErrNotFound
 	}
 	return c.F.SetRunnerDraining(c.Ctx, c.User, r.ID, false)
 }
@@ -262,9 +268,12 @@ type runnerRotateCmd struct {
 }
 
 func (x *runnerRotateCmd) Run(c *CLI) error {
-	r, err := c.runnerByName(x.Name)
-	if err != nil {
+	if err := c.needUser(); err != nil {
 		return err
+	}
+	r, err := c.runnerByName(x.Name)
+	if err != nil || !c.F.CanManageRunner(c.Ctx, c.User, r) {
+		return store.ErrNotFound
 	}
 	tok, err := c.F.RotateRunnerToken(c.Ctx, c.User, r.ID)
 	if err != nil {
@@ -767,7 +776,7 @@ func (x *tokenRmCmd) Run(c *CLI) error {
 	if err != nil {
 		return fmt.Errorf("invalid token id %q", x.ID)
 	}
-	return c.F.Store.DeleteAccessToken(c.Ctx, c.User.ID, id)
+	return c.F.RevokeAccessToken(c.Ctx, c.User, c.User, id)
 }
 
 // ---------------------------------------------------------------- orgs

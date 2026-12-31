@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -26,9 +27,13 @@ func clientAcceptsGzip(r *http.Request) bool {
 			continue
 		}
 		if hasParams {
-			p := strings.ReplaceAll(params, " ", "")
-			if strings.Contains(p, "q=0") && !strings.Contains(p, "q=0.") {
-				return false
+			for _, kv := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(kv), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+						return false
+					}
+				}
 			}
 		}
 		return true
@@ -83,7 +88,8 @@ func (w *gzipResponseWriter) decide(code int) {
 	w.decided = true
 	h := w.Header()
 	if code == http.StatusNoContent || code == http.StatusNotModified ||
-		h.Get("Content-Encoding") != "" || !isCompressibleType(h.Get("Content-Type")) {
+		h.Get("Content-Encoding") != "" || !isCompressibleType(h.Get("Content-Type")) ||
+		strings.Contains(strings.ToLower(h.Get("Cache-Control")), "no-store") {
 		return
 	}
 	h.Add("Vary", "Accept-Encoding")

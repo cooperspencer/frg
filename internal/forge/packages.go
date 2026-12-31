@@ -204,7 +204,7 @@ func (f *Forge) LinkPackageRepo(ctx context.Context, actor, owner *store.User, p
 			return nil, err
 		}
 		p.RepoID = 0
-		f.audit(actor).Str("package", p.FullName()).Str("type", p.Type).Msg("package unlinked from repository")
+		f.AuditEvent(ctx, actor, "package.unlink", p.FullName(), "ok", "", "type="+p.Type)
 		return nil, nil
 	}
 	if o, n, ok := strings.Cut(strings.Trim(repoName, "/"), "/"); ok {
@@ -217,14 +217,18 @@ func (f *Forge) LinkPackageRepo(ctx context.Context, actor, owner *store.User, p
 	if err != nil {
 		return nil, err
 	}
-	if r.OwnerID != owner.ID || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	lvl := f.AccessLevel(ctx, actor, r)
+	if r.OwnerID != owner.ID || lvl < store.AccessRead {
+		return nil, store.ErrNotFound
+	}
+	if lvl < store.AccessAdmin {
 		return nil, ErrForbidden
 	}
 	if err := f.Store.SetPackageRepo(ctx, p.ID, r.ID); err != nil {
 		return nil, err
 	}
 	p.RepoID = r.ID
-	f.audit(actor).Str("package", p.FullName()).Str("type", p.Type).Str("repo", r.FullName()).Msg("package linked to repository")
+	f.AuditEvent(ctx, actor, "package.link", p.FullName(), "ok", "", "type="+p.Type+" repo="+r.FullName())
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "package", actor.Name+" linked package "+p.FullName())
 	return r, nil
 }
@@ -297,10 +301,11 @@ func parseSourceRepoURL(raw string) (host, owner, repo string, ok bool) {
 	return host, o, r, true
 }
 
-// AutoLinkOCIContainer links an unlinked container package to the repository
-// referenced by its OCI org.opencontainers.image.source label/annotation when
-// the URL points to a repository on this server owned by owner and actor has
-// write access to that repository.
+// AutoLinkOCIContainer links a newly created, unlinked container package to
+// the repository referenced by its OCI org.opencontainers.image.source
+// label/annotation when the URL points to a repository on this server owned by
+// owner and actor has admin access to both the package and target repository
+// (or is a non-fork CI job for that exact repository).
 func (f *Forge) AutoLinkOCIContainer(ctx context.Context, a PkgActor, owner *store.User, p *store.Package, sourceURL string, extraHosts ...string) *store.Repo {
 	if p == nil || p.RepoID > 0 || owner == nil || sourceURL == "" {
 		return nil
@@ -309,8 +314,13 @@ func (f *Forge) AutoLinkOCIContainer(ctx context.Context, a PkgActor, owner *sto
 	if !ok || !strings.EqualFold(srcOwner, owner.Name) {
 		return nil
 	}
+	cands := []string{f.Cfg.HTTP.PublicURL, f.Cfg.RegistryHost()}
+	hasConfiguredHost := hostOf(cands[0]) != "" || hostOf(cands[1]) != ""
+	if !hasConfiguredHost {
+		cands = append(cands, extraHosts...)
+	}
 	matchedHost := false
-	for _, cand := range append([]string{f.Cfg.HTTP.PublicURL, f.Cfg.RegistryHost()}, extraHosts...) {
+	for _, cand := range cands {
 		if h := hostOf(cand); h != "" && h == srcHost {
 			matchedHost = true
 			break
@@ -328,7 +338,11 @@ func (f *Forge) AutoLinkOCIContainer(ctx context.Context, a PkgActor, owner *sto
 	case a.JobRepo != nil:
 		allowed = !a.JobFork && a.JobRepo.ID == r.ID
 	case a.User != nil:
-		allowed = f.AccessLevel(ctx, a.User, r) >= store.AccessWrite
+		if !a.User.Suspended &&
+			f.AccessLevel(ctx, a.User, r) >= store.AccessAdmin &&
+			f.PackageAccessFor(ctx, a, owner, p) >= store.AccessAdmin {
+			allowed = true
+		}
 	}
 	if !allowed {
 		return nil
@@ -337,6 +351,7 @@ func (f *Forge) AutoLinkOCIContainer(ctx context.Context, a PkgActor, owner *sto
 		return nil
 	}
 	p.RepoID = r.ID
+	f.AuditEvent(ctx, a.User, "package.autolink", p.FullName(), "ok", "", "repo="+r.FullName())
 	return r
 }
 
@@ -956,13 +971,19 @@ func (f *Forge) BlobAvailable(ctx context.Context, digest string) (int64, bool) 
 	return size, true
 }
 
-// StartUpload opens a chunked upload session for package p.
+const maxOwnerPendingUploads = 32
+
+// StartUpload opens a chunked upload session for package p, enforcing per-owner
+// concurrent upload session limits to prevent quota bypass and disk exhaustion.
 func (f *Forge) StartUpload(ctx context.Context, p *store.Package) (string, error) {
+	if count, _, err := f.Store.OwnerPendingUploadStats(ctx, p.OwnerID); err == nil && count >= maxOwnerPendingUploads {
+		return "", fmt.Errorf("%w: too many active upload sessions (%d)", ErrPackageQuotaExceeded, maxOwnerPendingUploads)
+	}
 	id := newID()
-	if err := os.MkdirAll(f.pkgDir("uploads"), 0o755); err != nil {
+	if err := os.MkdirAll(f.pkgDir("uploads"), 0o750); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(f.UploadPath(id), nil, 0o644); err != nil {
+	if err := os.WriteFile(f.UploadPath(id), nil, 0o600); err != nil {
 		return "", err
 	}
 	return id, f.Store.CreateUpload(ctx, id, p.ID)
@@ -1003,7 +1024,9 @@ func (f *Forge) LockUpload(id string) func() {
 	}
 }
 
-// AppendUpload appends r to the session and returns the new total size.
+// AppendUpload appends r to the session and returns the new total size,
+// enforcing per-blob limits as well as owner and server-wide storage quotas
+// (counting pending chunked uploads so unfinalized sessions cannot bypass quotas).
 func (f *Forge) AppendUpload(ctx context.Context, u *store.Upload, r io.Reader) (int64, error) {
 	fh, err := os.OpenFile(f.UploadPath(u.ID), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -1014,10 +1037,52 @@ func (f *Forge) AppendUpload(ctx context.Context, u *store.Upload, r io.Reader) 
 		cur = st.Size()
 	}
 	limit := f.PackageMaxBytes()
-	if limit > 0 && cur >= limit {
+	// Compute remaining quota budget across owner and server-wide limits.
+	var quotaRem int64 = -1 // -1 means unbounded
+	if pkg, perr := f.Store.PackageByID(ctx, u.PackageID); perr == nil {
+		if ownerLimit, _, _, _, qerr := f.effectiveOwnerPackagePolicy(ctx, pkg.OwnerID); qerr == nil && ownerLimit > 0 {
+			used, _ := f.Store.OwnerPackageBytes(ctx, pkg.OwnerID)
+			_, pending, _ := f.Store.OwnerPendingUploadStats(ctx, pkg.OwnerID)
+			remOwner := ownerLimit - (used + pending)
+			if remOwner < 0 {
+				remOwner = 0
+			}
+			quotaRem = remOwner
+		}
+	}
+	if totalLimit := f.Cfg.Packages.MaxTotalBytes; totalLimit > 0 {
+		used, _ := f.Store.TotalPackageBytes(ctx)
+		pending, _ := f.Store.TotalPendingUploadBytes(ctx)
+		remTotal := totalLimit - (used + pending)
+		if remTotal < 0 {
+			remTotal = 0
+		}
+		if quotaRem < 0 || remTotal < quotaRem {
+			quotaRem = remTotal
+		}
+	}
+
+	// Effective max bytes allowed in this PATCH call.
+	var maxWrite int64 = -1
+	quotaHit := false
+	if limit > 0 {
+		maxWrite = limit - cur
+		if maxWrite < 0 {
+			maxWrite = 0
+		}
+	}
+	if quotaRem >= 0 && (maxWrite < 0 || quotaRem < maxWrite) {
+		maxWrite = quotaRem
+		quotaHit = true
+	}
+
+	if maxWrite == 0 {
 		var buf [1]byte
 		if n, _ := r.Read(buf[:]); n > 0 {
 			fh.Close()
+			if quotaHit {
+				return cur, fmt.Errorf("%w: pending upload exceeds storage quota", ErrPackageQuotaExceeded)
+			}
 			return cur, fmt.Errorf("%w (%d MB)", ErrPackageTooLarge, f.Cfg.Packages.MaxBlobMB)
 		}
 		fh.Close()
@@ -1025,16 +1090,17 @@ func (f *Forge) AppendUpload(ctx context.Context, u *store.Upload, r io.Reader) 
 		return cur, nil
 	}
 	src := r
-	var rem int64
-	if limit > 0 {
-		rem = limit - cur
-		src = io.LimitReader(r, rem+1)
+	if maxWrite > 0 {
+		src = io.LimitReader(r, maxWrite+1)
 	}
 	n, err := io.Copy(fh, src)
-	if limit > 0 && n > rem {
+	if maxWrite > 0 && n > maxWrite {
 		fh.Truncate(cur)
 		fh.Close()
 		u.Size = cur
+		if quotaHit {
+			return cur, fmt.Errorf("%w: pending upload exceeds storage quota", ErrPackageQuotaExceeded)
+		}
 		return cur, fmt.Errorf("%w (%d MB)", ErrPackageTooLarge, f.Cfg.Packages.MaxBlobMB)
 	}
 	if cerr := fh.Close(); err == nil {

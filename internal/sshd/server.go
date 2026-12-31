@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -26,23 +28,45 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
+const (
+	maxSSHConns      = 512
+	maxSSHConnsPerIP = 32
+)
+
+type sshSessMeta struct {
+	userID int64
+	keyID  int64
+}
+
 type Server struct {
 	F   *forge.Forge
 	srv *ssh.Server
+
+	sessMu   sync.Mutex
+	sessions map[ssh.Session]sshSessMeta
 }
 
 func New(f *forge.Forge) (*Server, error) {
 	if _, ok := tui.ThemeByName(f.Cfg.Theme); !ok {
 		f.Log.Warn().Str("theme", f.Cfg.Theme).Strs("themes", tui.ThemeNames()).Msg("unknown theme in config, using the default")
 	}
-	s := &Server{F: f}
+	s := &Server{F: f, sessions: map[ssh.Session]sshSessMeta{}}
 	opts := []ssh.Option{
 		wish.WithAddress(f.Cfg.SSH.Listen),
 		wish.WithHostKeyPath(f.Cfg.Path("ssh_host_ed25519")),
 		wish.WithPublicKeyAuth(s.allowKey),
-		// Allow key-less anonymous browsing.
+		// Allow key-less anonymous browsing when anonymous_read is true,
+		// rate-limited per IP to prevent unauthenticated auth floods.
 		wish.WithKeyboardInteractiveAuth(func(ctx ssh.Context, ch gossh.KeyboardInteractiveChallenge) bool {
-			return f.Cfg.AnonymousRead
+			if !f.Cfg.AnonymousRead {
+				return false
+			}
+			ip := forge.ClientIP(ctx.RemoteAddr().String())
+			if !f.AllowAuthRequest("ssh-kbd", ip) {
+				f.AuditEvent(ctx, nil, "auth.ssh_kbd", "", "denied", ip, "rate limited")
+				return false
+			}
+			return true
 		}),
 		wish.WithMiddleware(s.handle),
 	}
@@ -54,7 +78,67 @@ func New(f *forge.Forge) (*Server, error) {
 		return nil, err
 	}
 	s.srv = srv
+	// Wire immediate session revocation hooks into Forge so suspending/deleting
+	// a user or revoking/downgrading an SSH key closes active SSH sessions.
+	f.OnRevokeUser = s.CloseUserSessions
+	f.OnRevokeKey = s.CloseKeySessions
 	return s, nil
+}
+
+func (s *Server) trackSession(sess ssh.Session, u *store.User, key *store.SSHKey) func() {
+	var meta sshSessMeta
+	if u != nil {
+		meta.userID = u.ID
+	}
+	if key != nil {
+		meta.keyID = key.ID
+	}
+	s.sessMu.Lock()
+	s.sessions[sess] = meta
+	s.sessMu.Unlock()
+	s.F.TrackSSHConnection(1)
+	return func() {
+		s.sessMu.Lock()
+		delete(s.sessions, sess)
+		s.sessMu.Unlock()
+		s.F.TrackSSHConnection(-1)
+	}
+}
+
+// CloseUserSessions forcibly closes all active SSH sessions for userID.
+func (s *Server) CloseUserSessions(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	s.sessMu.Lock()
+	var targets []ssh.Session
+	for sess, meta := range s.sessions {
+		if meta.userID == userID {
+			targets = append(targets, sess)
+		}
+	}
+	s.sessMu.Unlock()
+	for _, sess := range targets {
+		_ = sess.Close()
+	}
+}
+
+// CloseKeySessions forcibly closes all active SSH sessions authenticated with keyID.
+func (s *Server) CloseKeySessions(keyID int64) {
+	if keyID <= 0 {
+		return
+	}
+	s.sessMu.Lock()
+	var targets []ssh.Session
+	for sess, meta := range s.sessions {
+		if meta.keyID == keyID {
+			targets = append(targets, sess)
+		}
+	}
+	s.sessMu.Unlock()
+	for _, sess := range targets {
+		_ = sess.Close()
+	}
 }
 
 // allowKey decides at authentication time. Registered keys are always
@@ -87,11 +171,69 @@ func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
 }
 
 func (s *Server) ListenAndServe() error {
-	err := s.srv.ListenAndServe()
+	ln, err := net.Listen("tcp", s.srv.Addr)
+	if err != nil {
+		return err
+	}
+	err = s.srv.Serve(&boundedListener{Listener: ln, maxTotal: maxSSHConns, maxPerIP: maxSSHConnsPerIP, perIP: map[string]int{}})
 	if errors.Is(err, ssh.ErrServerClosed) {
 		return nil
 	}
 	return err
+}
+
+// boundedListener caps total and per-IP concurrent TCP connections before SSH
+// KEX/auth so an unauthenticated flood cannot exhaust goroutines or FDs.
+type boundedListener struct {
+	net.Listener
+	maxTotal int
+	maxPerIP int
+	mu       sync.Mutex
+	total    int
+	perIP    map[string]int
+}
+
+type trackedConn struct {
+	net.Conn
+	ln   *boundedListener
+	ip   string
+	once sync.Once
+}
+
+func (c *trackedConn) Close() error {
+	c.once.Do(func() {
+		c.ln.mu.Lock()
+		c.ln.total--
+		if n := c.ln.perIP[c.ip] - 1; n <= 0 {
+			delete(c.ln.perIP, c.ip)
+		} else {
+			c.ln.perIP[c.ip] = n
+		}
+		c.ln.mu.Unlock()
+	})
+	return c.Conn.Close()
+}
+
+func (l *boundedListener) Accept() (net.Conn, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		ip := forge.ClientIP(c.RemoteAddr().String())
+		l.mu.Lock()
+		over := l.total >= l.maxTotal || l.perIP[ip] >= l.maxPerIP
+		if !over {
+			l.total++
+			l.perIP[ip]++
+		}
+		l.mu.Unlock()
+		if over {
+			_ = c.Close()
+			continue
+		}
+		return &trackedConn{Conn: c, ln: l, ip: ip}, nil
+	}
 }
 
 func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
@@ -112,6 +254,8 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 	return func(sess ssh.Session) {
 		defer next(sess)
 		u, key := s.auth(sess)
+		untrack := s.trackSession(sess, u, key)
+		defer untrack()
 		cmd := sess.Command()
 		who := "anonymous"
 		if u != nil {
@@ -296,20 +440,28 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 	var hookEnv []string
 	var pu *forge.Push
 	gitCtx := context.Context(ctx)
+	var cancelGit context.CancelFunc
 	if service == "git-receive-pack" {
 		if pu, err = s.F.BeginPush(ctx, u, r, isWiki); err != nil {
 			return fail("%v", err)
 		}
-		// refs/pull/* are managed by forge; refuse client updates to them.
-		args = append(args, "-c", "receive.hideRefs=refs/pull")
+		// refs/pull/* and refs/replace/* are blocked; refuse client updates to them.
+		args = append(args, "-c", "receive.hideRefs=refs/pull", "-c", "receive.hideRefs=refs/replace")
+		if s.F.Cfg.Git.MaxPackMB > 0 {
+			args = append(args, "-c", fmt.Sprintf("receive.maxInputSize=%dm", s.F.Cfg.Git.MaxPackMB))
+		}
 		for _, kv := range pu.Config {
 			args = append(args, "-c", kv)
 		}
 		hookEnv = pu.Env
 		// Some clients hang up as soon as they have the result, which is
-		// before the post-receive hook runs: don't kill git then. It ends by
-		// itself when a client disconnects halfway through a push.
+		// before the post-receive hook runs: don't kill git on client EOF, but
+		// still bound total push lifetime so stalled clients cannot pin git slots.
 		gitCtx = context.WithoutCancel(ctx)
+	}
+	if s.F.Cfg.Git.TimeoutSeconds > 0 {
+		gitCtx, cancelGit = context.WithTimeout(gitCtx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
+		defer cancelGit()
 	}
 	release, serr := s.F.AcquireGitSlot(ctx)
 	if serr != nil {
@@ -319,7 +471,7 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 	args = append(args, strings.TrimPrefix(service, "git-"), path)
 	c := exec.CommandContext(gitCtx, "git", args...)
 	c.Stdin, c.Stdout, c.Stderr = sess, sess, stderr
-	c.Env = append(append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0"), hookEnv...)
+	c.Env = append(append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1"), hookEnv...)
 	for _, e := range sess.Environ() {
 		if strings.HasPrefix(e, "GIT_PROTOCOL=") {
 			c.Env = append(c.Env, e)
@@ -451,6 +603,9 @@ func (s *Server) lfsAuthenticate(sess ssh.Session, u *store.User, key *store.SSH
 			return fail("permission denied for %s", full)
 		}
 		return fail("repository %s not found", full)
+	}
+	if write && r.Mirror {
+		return fail("%v", s.F.ReadOnlyError(ctx, r))
 	}
 	if write && !r.LFS {
 		return fail("Git LFS is not enabled for %s; enable it in the repository settings or with: %s repo edit --lfs true %s",

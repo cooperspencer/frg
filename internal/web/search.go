@@ -19,6 +19,9 @@ type codeMatchDTO struct {
 
 // searchCode: GET /api/v1/search/code?q=&repo=owner/name&limit=
 func (s *Server) searchCode(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if !s.F.AllowAuthRequest("search", s.F.RequestIP(r)) {
+		return forge.ErrRateLimited
+	}
 	q, err := forge.ParseCodeQuery(r.URL.Query().Get("q"))
 	if err != nil {
 		return err

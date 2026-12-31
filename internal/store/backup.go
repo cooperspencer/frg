@@ -69,10 +69,15 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)
 }
 
-// PingWrite verifies that the writer connection pool is responsive.
+// PingWrite verifies that the writer connection can acquire a real SQLite
+// write lock (detecting SQLITE_READONLY or a wedged writer without mutating
+// data or growing the WAL).
 func (s *Store) PingWrite(ctx context.Context) error {
-	var n int
-	return s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&n)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Rollback()
 }
 
 func (s *Store) strings(ctx context.Context, q string) ([]string, error) {

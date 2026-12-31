@@ -121,8 +121,8 @@ func (x *repoInfoCmd) Run(c *CLI) error {
 	logs, artifacts := c.F.KeepDays(r)
 	fmt.Fprintf(w, "artifacts\t%d, %s%s\n", use.Count, sizeStr(use.Bytes), limit)
 	fmt.Fprintf(w, "kept\tlogs %s, artifacts %s\n", logs, artifacts)
-	if r.ForkOfName != "" {
-		fmt.Fprintf(w, "fork of\t%s\n", r.ForkOfName)
+	if forkOf := c.F.VisibleForkOf(c.Ctx, c.User, r); forkOf != "" {
+		fmt.Fprintf(w, "fork of\t%s\n", forkOf)
 	}
 	fmt.Fprintf(w, "your access\t%s\n", acc)
 	fmt.Fprintf(w, "ssh\t%s\n", c.F.Cfg.SSHCloneURL(r.FullName()))

@@ -84,7 +84,12 @@ func (u *UI) signIn(w http.ResponseWriter, r *http.Request, in store.WebSignIn, 
 		u.F.Store.DeleteWebSession(ctx, s.ID, sessionID(r))
 	}
 	u.setCookie(w, tok, int(store.WebSessionMax/time.Second))
-	u.F.AuditEvent(ctx, nil, "auth.web_signin", "", "ok", forge.ClientIP(r.RemoteAddr), "method="+in.Method)
+	who, _ := u.F.Store.UserByID(ctx, in.UserID)
+	target := ""
+	if who != nil {
+		target = who.Name
+	}
+	u.F.AuditEvent(ctx, who, "auth.web_signin", target, "ok", u.F.RequestIP(r), "method="+in.Method)
 	u.F.Log.Info().Str("remote", r.RemoteAddr).Int64("user", in.UserID).Str("with", in.Method).Msg("web ui: signed in")
 	return see(w, r, next)
 }
@@ -94,7 +99,7 @@ func (u *UI) passkeyOptions(w http.ResponseWriter, r *http.Request) error {
 	if !u.F.PasskeysWork() {
 		return store.ErrNotFound
 	}
-	if !u.F.AllowAuthRequest("passkey-options", forge.ClientIP(r.RemoteAddr)) {
+	if !u.F.AllowAuthRequest("passkey-options", u.F.RequestIP(r)) {
 		return forge.ErrRateLimited
 	}
 	c, err := u.F.PasskeyChallenge()
@@ -207,6 +212,13 @@ func (u *UI) verify(w http.ResponseWriter, r *http.Request) error {
 	d.Verify = true
 	code := 200
 	if r.Method == http.MethodPost {
+		noStore(w)
+		ip := u.F.RequestIP(r)
+		if !u.F.AllowAuthRequest("mfa-verify", ip) {
+			u.F.AuditEvent(r.Context(), me, "auth.mfa_verify", me.Name, "denied", ip, "rate limited")
+			d.Err = "Too many verification attempts. Wait a moment and try again."
+			return u.render(w, http.StatusTooManyRequests, "step", d)
+		}
 		if _, _, err = u.secondFactor(r, me.ID); err == nil {
 			if err = u.F.Store.VerifyWebSession(r.Context(), sessionID(r)); err != nil {
 				return err

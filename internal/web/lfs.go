@@ -178,9 +178,10 @@ type lfsObjError struct {
 }
 
 // lfsBase is the URL the client reached us at, so object links work for
-// runners and LAN clients as well as through the public URL.
+// runners and LAN clients as well as through the public URL. Only trusts
+// X-Forwarded-Proto when the request arrived from a configured trusted proxy.
 func (s *Server) lfsBase(r *http.Request) string {
-	pub := s.F.Cfg.HTTP.PublicURL
+	pub := strings.TrimRight(s.F.Cfg.HTTP.PublicURL, "/")
 	if u, err := url.Parse(pub); err == nil && strings.EqualFold(u.Host, r.Host) {
 		return pub
 	}
@@ -188,8 +189,10 @@ func (s *Server) lfsBase(r *http.Request) string {
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if p := r.Header.Get("X-Forwarded-Proto"); p == "https" || p == "http" {
-		scheme = p
+	if s.F.Cfg.IsTrustedProxy(r.RemoteAddr) {
+		if p := r.Header.Get("X-Forwarded-Proto"); p == "https" || p == "http" {
+			scheme = p
+		}
 	}
 	return scheme + "://" + r.Host
 }
@@ -224,6 +227,10 @@ func (s *Server) lfsBatch(w http.ResponseWriter, r *http.Request, repo *store.Re
 	case "upload":
 		if !canWrite {
 			lfsDenyWrite(w, r)
+			return
+		}
+		if repo.Mirror {
+			lfsError(w, http.StatusForbidden, s.F.ReadOnlyError(r.Context(), repo).Error())
 			return
 		}
 		if !repo.LFS {

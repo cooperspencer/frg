@@ -424,7 +424,11 @@ func verifyGPG(sigBlock string, payload []byte, committerEmail string, kr *Keyri
 		_, err := openpgp.CheckDetachedSignature(ent.entities, bytes.NewReader(payload), bytes.NewReader(rawSig), cfg)
 		if err == nil {
 			email := strings.ToLower(strings.TrimSpace(committerEmail))
-			if email == "" || !ent.emails[email] {
+			userEmail := strings.ToLower(strings.TrimSpace(ent.rec.UserEmail))
+			// Require the committer email to match BOTH a UID on the GPG key
+			// AND the owning account's configured email so a user cannot upload
+			// a GPG key with another user's UID email to spoof verified commits.
+			if email == "" || !ent.emails[email] || userEmail == "" || email != userEmail {
 				return Verification{
 					Verified: false,
 					Reason:   ReasonEmailMismatch,

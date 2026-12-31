@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/store"
 	gossh "golang.org/x/crypto/ssh"
 )
@@ -453,12 +454,17 @@ func (f *Forge) RemoveMirror(ctx context.Context, actor *store.User, r *store.Re
 	if err != nil {
 		return err
 	}
+	// Cancel and drain any in-flight sync for this mirror BEFORE deleting it /
+	// making a pull mirror writable so an active git fetch --prune cannot race
+	// and bypass branch protection on the newly writable repository.
+	f.cancelMirrorSync(ctx, id)
 	if err := f.Store.DeleteMirror(ctx, id); err != nil {
 		return err
 	}
-	what := "removed the push mirror to " + m.URL
+	redactedURL := logging.RedactURL(m.URL)
+	what := "removed the push mirror to " + redactedURL
 	if m.Direction == MirrorPull {
-		what = "stopped mirroring " + m.URL + "; the repository is writable now"
+		what = "stopped mirroring " + redactedURL + "; the repository is writable now"
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", actor.Name+" "+what)
 	f.Broker.Publish(fmt.Sprintf("repo:%d", r.ID))
@@ -491,17 +497,41 @@ func (f *Forge) queuePushMirrors(ctx context.Context, r *store.Repo) {
 type mirrorRunner struct {
 	once    sync.Once
 	wake    chan struct{}
+	sem     chan struct{}
 	mu      sync.Mutex
-	running map[int64]bool
+	running map[int64]context.CancelFunc
+	done    map[int64]chan struct{}
 	lookup  func(ctx context.Context, host string) ([]net.IPAddr, error) // nil = net.DefaultResolver.LookupIPAddr
 }
 
 func (f *Forge) mirrorState() *mirrorRunner {
 	f.mirrors.once.Do(func() {
 		f.mirrors.wake = make(chan struct{}, 1)
-		f.mirrors.running = map[int64]bool{}
+		f.mirrors.sem = make(chan struct{}, 2)
+		f.mirrors.running = map[int64]context.CancelFunc{}
+		f.mirrors.done = map[int64]chan struct{}{}
 	})
 	return &f.mirrors
+}
+
+// cancelMirrorSync cancels any in-flight sync for mirror id and waits briefly
+// for it to finish so RemoveMirror cannot race an active pull fetch.
+func (f *Forge) cancelMirrorSync(ctx context.Context, id int64) {
+	st := f.mirrorState()
+	st.mu.Lock()
+	cancel := st.running[id]
+	ch := st.done[id]
+	st.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if ch != nil {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+		}
+	}
 }
 
 func (f *Forge) wakeMirrors() {
@@ -516,7 +546,6 @@ func (f *Forge) wakeMirrors() {
 // mirrors are configured) rather than polling on a fixed timer.
 func (f *Forge) MirrorLoop(ctx context.Context) {
 	st := f.mirrorState()
-	sem := make(chan struct{}, 2)
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -526,24 +555,16 @@ func (f *Forge) MirrorLoop(ctx context.Context) {
 		}
 		for _, m := range due {
 			st.mu.Lock()
-			busy := st.running[m.ID]
-			st.running[m.ID] = true
+			_, busy := st.running[m.ID]
 			st.mu.Unlock()
 			if busy {
 				continue
 			}
-			sem <- struct{}{}
 			wg.Add(1)
 			go func(id int64) {
-				defer func() {
-					wg.Done()
-					<-sem
-					st.mu.Lock()
-					delete(st.running, id)
-					st.mu.Unlock()
-					f.wakeMirrors()
-				}()
-				f.SyncMirror(ctx, id)
+				defer wg.Done()
+				_ = f.SyncMirror(ctx, id)
+				f.wakeMirrors()
 			}(m.ID)
 		}
 		var timer *time.Timer
@@ -575,37 +596,65 @@ func (f *Forge) MirrorLoop(ctx context.Context) {
 	}
 }
 
-// SyncMirror runs one sync now and records the outcome.
+// SyncMirror runs one sync now and records the outcome. Concurrent syncs of
+// the same mirror are deduplicated and global concurrency is bounded.
 func (f *Forge) SyncMirror(ctx context.Context, id int64) error {
-	m, err := f.Store.MirrorByID(ctx, id)
+	st := f.mirrorState()
+	syncCtx, cancel := context.WithTimeout(ctx, mirrorTimeout)
+	doneCh := make(chan struct{})
+	st.mu.Lock()
+	if _, busy := st.running[id]; busy {
+		st.mu.Unlock()
+		cancel()
+		return errors.New("mirror sync is already in progress")
+	}
+	st.running[id] = cancel
+	st.done[id] = doneCh
+	st.mu.Unlock()
+	defer func() {
+		cancel()
+		st.mu.Lock()
+		delete(st.running, id)
+		delete(st.done, id)
+		st.mu.Unlock()
+		close(doneCh)
+	}()
+
+	select {
+	case st.sem <- struct{}{}:
+		defer func() { <-st.sem }()
+	case <-syncCtx.Done():
+		return syncCtx.Err()
+	}
+
+	m, err := f.Store.MirrorByID(syncCtx, id)
 	if err != nil {
 		return err
 	}
-	r, err := f.Store.RepoByID(ctx, m.RepoID)
+	r, err := f.Store.RepoByID(syncCtx, m.RepoID)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, mirrorTimeout)
-	defer cancel()
 	start := time.Now()
 	if m.Direction == MirrorPull {
-		err = f.pullMirror(ctx, r, m)
+		err = f.pullMirror(syncCtx, r, m)
 	} else {
-		err = f.pushMirror(ctx, r, m)
+		err = f.pushMirror(syncCtx, r, m)
 	}
 	var next time.Time
 	if m.Interval > 0 {
 		next = start.Add(m.Interval)
 	}
+	redactedURL := logging.RedactURL(m.URL)
 	msg := ""
 	if err != nil {
 		msg = err.Error()
-		f.Log.Warn().Str("repo", r.FullName()).Str("remote", m.URL).Str("direction", m.Direction).Err(err).Msg("mirror sync failed")
+		f.Log.Warn().Str("repo", r.FullName()).Str("remote", redactedURL).Str("direction", m.Direction).Err(err).Msg("mirror sync failed")
 		if m.Interval == 0 {
 			next = start.Add(time.Hour) // push mirrors without interval: retry hourly
 		}
 	} else {
-		f.Log.Info().Str("repo", r.FullName()).Str("remote", m.URL).Str("direction", m.Direction).Dur("took", time.Since(start)).Msg("mirror synced")
+		f.Log.Info().Str("repo", r.FullName()).Str("remote", redactedURL).Str("direction", m.Direction).Dur("took", time.Since(start)).Msg("mirror synced")
 	}
 	// a push may have queued another sync while this one ran: keep it
 	if cur, e := f.Store.MirrorByID(context.Background(), id); e == nil && !cur.NextSync.IsZero() && cur.NextSync.After(start) {

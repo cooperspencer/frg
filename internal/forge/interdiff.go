@@ -273,6 +273,9 @@ func (f *Forge) retargetStack(ctx context.Context, r *store.Repo, merged *store.
 		if err := f.Store.SetPRBase(ctx, p.ID, merged.PR.BaseBranch); err != nil {
 			return err
 		}
+		// Dismiss prior approvals granted for the old base branch so they
+		// cannot carry over across branch protection boundaries.
+		_ = f.Store.DismissPRApprovals(ctx, p.ID)
 		f.Broker.Publish(fmt.Sprintf("issue:%d", p.ID))
 	}
 	return nil

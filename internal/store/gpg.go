@@ -87,10 +87,11 @@ func (s *Store) DeleteGPGKey(ctx context.Context, userID, id int64) error {
 	return nil
 }
 
-// AllGPGKeys returns every registered GPG key along with its owner's username and email.
+// AllGPGKeys returns every registered GPG key of non-suspended users along with
+// its owner's username and email.
 func (s *Store) AllGPGKeys(ctx context.Context) ([]GPGKey, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT k.id,k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.primary_uid,k.public_key,k.expires_at,k.created_at
-		FROM gpg_keys k JOIN users u ON u.id=k.user_id ORDER BY k.id`)
+		FROM gpg_keys k JOIN users u ON u.id=k.user_id WHERE u.suspended=0 ORDER BY k.id`)
 	if err != nil {
 		return nil, err
 	}
@@ -123,10 +124,11 @@ type SSHKeyOwner struct {
 	PublicKey   string
 }
 
-// AllSSHKeysWithUser returns every registered SSH key with its owner's username and email.
+// AllSSHKeysWithUser returns every registered SSH key of non-suspended users
+// with its owner's username and email.
 func (s *Store) AllSSHKeysWithUser(ctx context.Context) ([]SSHKeyOwner, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
-		FROM ssh_keys k JOIN users u ON u.id=k.user_id ORDER BY k.id`)
+		FROM ssh_keys k JOIN users u ON u.id=k.user_id WHERE u.suspended=0 ORDER BY k.id`)
 	if err != nil {
 		return nil, err
 	}

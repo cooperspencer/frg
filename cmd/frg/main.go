@@ -470,7 +470,9 @@ func (cmd *runnerCmd) Run() error {
 		if err != nil {
 			return err
 		}
-		mergeRunnerFileConfig(&rcfg, fc)
+		if err := mergeRunnerFileConfig(&rcfg, fc); err != nil {
+			return err
+		}
 	}
 	log := newLogger(cmd.LogFormat, cmd.LogLevel, cmd.Debug)
 	r, err := runner.New(rcfg, log)
@@ -511,7 +513,7 @@ func (cmd *runnerCmd) Run() error {
 	return r.Run(ctx)
 }
 
-func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) {
+func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) error {
 	if dst.Server == "" {
 		dst.Server = fc.Server
 	}
@@ -589,9 +591,11 @@ func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) {
 		dst.WorkspaceCleanup = fc.WorkspaceCleanup
 	}
 	if fc.DrainTimeout != "" {
-		if d, err := time.ParseDuration(fc.DrainTimeout); err == nil && d >= 0 {
-			dst.DrainTimeout = d
+		d, err := time.ParseDuration(fc.DrainTimeout)
+		if err != nil || d < 0 {
+			return fmt.Errorf("runner config: invalid drain_timeout %q (expected non-negative duration like 10m)", fc.DrainTimeout)
 		}
+		dst.DrainTimeout = d
 	}
 	// Merge Kubernetes config (CLI flags override file config).
 	k := fc.Kubernetes
@@ -602,6 +606,7 @@ func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) {
 		k.ServiceAccount = dst.Kubernetes.ServiceAccount
 	}
 	dst.Kubernetes = k
+	return nil
 }
 
 // admin runs CLI commands directly against the data directory with site-admin

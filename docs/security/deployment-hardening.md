@@ -11,8 +11,9 @@ This guide provides concrete production hardening recommendations for running FR
   - `Strict-Transport-Security` (HSTS) headers on Web UI responses.
   - WebAuthn/Passkey support.
 - **Bind `http.listen` to loopback (`127.0.0.1:23232`)** when the reverse proxy runs on the same host, so FRG's plaintext HTTP listener is never exposed directly to the network.
+- **Configure `http.trusted_proxies`** with the exact CIDR(s) of your reverse proxy (e.g., `["127.0.0.1/32"]` or your ingress subnet) so FRG extracts real client IPs from `X-Forwarded-For` for per-IP rate limiting (including IPv6 `/64` bucketing) and accurate `audit_logs.remote_ip` attribution, without trusting spoofed headers from untrusted peers.
 - **Apply edge rate limiting** at your reverse proxy on `/-/login`, `/-/auth/oidc/*`, `/api/v1/runner/register`, and `/api/v1/search/code` in addition to FRG's built-in rate limiter.
-- **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, and `ci.max_artifact_mb`.
+- **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, `git.max_pack_mb`, and `ci.max_artifact_mb`.
 - **Do not forward untrusted `Host` or `X-Forwarded-Proto` headers** from external clients; overwrite them at the TLS reverse proxy.
 
 ## 2. Configuration & Secret Hygiene
@@ -22,6 +23,18 @@ This guide provides concrete production hardening recommendations for running FR
   anonymous_read: false
   allow_first_admin: false
   allow_registration: false
+  ssh:
+    idle_timeout: 1800
+  http:
+    listen: "127.0.0.1:23232"
+    public_url: "https://git.example.com"
+    trusted_proxies: ["127.0.0.1/32"]
+  git:
+    max_pack_mb: 512
+    timeout_seconds: 900
+  audit:
+    keep_days: 90
+    max_rows: 100000
   web:
     enabled: true
   ci:
@@ -47,7 +60,7 @@ This guide provides concrete production hardening recommendations for running FR
   - `chmod 700 /var/lib/frg` (`data_dir`)
   - `chmod 600 /etc/frg/*.token /etc/frg/*.key /etc/frg/frg.yaml`
   - Review startup logs for any `security config:` warnings emitted by `Config.SecurityWarnings()`.
-- **Avoid inline secrets in YAML:** Prefer `*_file` options (`secret_key_file`, `metrics.token_file`, `storage.s3.secret_key_file`, `auth.oidc[*].client_secret_file`, `auth.ldap.bind_password_file`, runner `--token-file`) or environment variables.
+- **Avoid inline secrets in YAML:** Prefer `*_file` options (`secret_key_file`, `metrics.token_file`, `smtp.password_file`, `storage.s3.secret_key_file`, `auth.oidc[*].client_secret_file`, `auth.ldap.bind_password_file`, runner `--token-file`) or environment variables.
 
 ## 3. Authentication, OIDC, LDAP & Account Lifecycle
 

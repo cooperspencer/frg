@@ -104,6 +104,9 @@ func (f *Forge) executeProjectTrigger(ctx context.Context, parent *store.Run, jo
 	if err != nil {
 		return nil, fmt.Errorf("cross-project pipeline trigger: actor not found")
 	}
+	if actor.Suspended {
+		return nil, fmt.Errorf("cross-project pipeline trigger denied: actor %s is suspended", actor.Name)
+	}
 	targetRepo, _, err := f.ResolveRepo(ctx, actor, tr.Project, store.AccessWrite)
 	if err != nil {
 		if errors.Is(err, ErrForbidden) {

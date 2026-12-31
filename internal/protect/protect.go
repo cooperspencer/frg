@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/sigverify"
@@ -143,11 +144,38 @@ func (r Rule) Matches(branch string) bool { return !r.IsTag() && r.matches(branc
 
 // matches compares names only: the caller knows whether it is a tag.
 func (r Rule) matches(name string) bool {
-	if r.Name() == name {
+	return r.matchesFold(name, false)
+}
+
+func (r Rule) matchesFold(name string, caseFold bool) bool {
+	pat := r.Name()
+	if caseFold {
+		pat = strings.ToLower(pat)
+		name = strings.ToLower(name)
+	}
+	if pat == name {
 		return true
 	}
-	ok, _ := path.Match(r.Name(), name)
+	ok, _ := path.Match(pat, name)
 	return ok
+}
+
+// IsCaseInsensitiveDir reports whether gitDir resides on a case-insensitive
+// filesystem (e.g. macOS APFS default or Windows NTFS) where refs/heads/MAIN
+// aliases refs/heads/main. Uses read-only os.SameFile on HEAD vs head.
+func IsCaseInsensitiveDir(gitDir string) bool {
+	if gitDir == "" {
+		gitDir = "."
+	}
+	fiUpper, err1 := os.Stat(filepath.Join(gitDir, "HEAD"))
+	if err1 != nil {
+		return false
+	}
+	fiLower, err2 := os.Stat(filepath.Join(gitDir, "head"))
+	if err2 != nil {
+		return false
+	}
+	return os.SameFile(fiUpper, fiLower)
 }
 
 // Reviewed reports whether nobody with only write access can change what the
@@ -247,17 +275,32 @@ func (r Rule) tagSummary() string {
 }
 
 // Effective combines all rules matching branch, strictest wins.
-func Effective(rules []Rule, branch string) (Rule, bool) { return effective(rules, branch, false) }
+func Effective(rules []Rule, branch string) (Rule, bool) {
+	return effectiveFold(rules, branch, false, false)
+}
 
 // EffectiveTag is Effective for a tag.
-func EffectiveTag(rules []Rule, tag string) (Rule, bool) { return effective(rules, tag, true) }
+func EffectiveTag(rules []Rule, tag string) (Rule, bool) {
+	return effectiveFold(rules, tag, true, false)
+}
 
-func effective(rules []Rule, name string, tag bool) (Rule, bool) {
+// EffectiveFold combines all rules matching branch, optionally matching
+// case-insensitively on case-insensitive filesystems.
+func EffectiveFold(rules []Rule, branch string, caseFold bool) (Rule, bool) {
+	return effectiveFold(rules, branch, false, caseFold)
+}
+
+// EffectiveTagFold is EffectiveFold for a tag.
+func EffectiveTagFold(rules []Rule, tag string, caseFold bool) (Rule, bool) {
+	return effectiveFold(rules, tag, true, caseFold)
+}
+
+func effectiveFold(rules []Rule, name string, tag, caseFold bool) (Rule, bool) {
 	var out Rule
 	found := false
 	strict := map[string]int{PushWrite: 0, PushAdmin: 1, PushNone: 2}
 	for _, r := range rules {
-		if r.IsTag() != tag || !r.matches(name) {
+		if r.IsTag() != tag || !r.matchesFold(name, caseFold) {
 			continue
 		}
 		if !found {
@@ -319,14 +362,30 @@ type Update struct{ Old, New, Ref string }
 // CheckPush decides whether a direct push may make this change. access is
 // "write" or "admin"; isAncestor reports whether old is an ancestor of new.
 func CheckPush(rules []Rule, access string, u Update, isAncestor func(old, new string) bool) error {
+	return CheckPushFold(rules, access, u, isAncestor, false)
+}
+
+// CheckPushFold is CheckPush with optional case-insensitive ref matching for
+// repositories stored on case-insensitive filesystems.
+func CheckPushFold(rules []Rule, access string, u Update, isAncestor func(old, new string) bool, caseFold bool) error {
+	refLower := strings.ToLower(u.Ref)
+	if refLower == "head" {
+		return errors.New("ref HEAD cannot be pushed directly")
+	}
+	if refLower == "refs/replace" || strings.HasPrefix(refLower, "refs/replace/") {
+		return errors.New("refs/replace/* pushes are not allowed")
+	}
+	if refLower == "refs/pull" || strings.HasPrefix(refLower, "refs/pull/") {
+		return errors.New("refs/pull/* is managed by FRG and cannot be pushed directly")
+	}
 	if tag, ok := strings.CutPrefix(u.Ref, TagPrefix); ok {
-		return checkTag(rules, access, tag, u)
+		return checkTagFold(rules, access, tag, u, caseFold)
 	}
 	branch, ok := strings.CutPrefix(u.Ref, "refs/heads/")
 	if !ok {
 		return nil
 	}
-	r, ok := Effective(rules, branch)
+	r, ok := EffectiveFold(rules, branch, caseFold)
 	if !ok || (access == PushAdmin && r.AdminBypass) {
 		return nil
 	}
@@ -354,8 +413,8 @@ func CheckPush(rules []Rule, access string, u Update, isAncestor func(old, new s
 	return nil
 }
 
-func checkTag(rules []Rule, access, tag string, u Update) error {
-	r, ok := EffectiveTag(rules, tag)
+func checkTagFold(rules []Rule, access, tag string, u Update, caseFold bool) error {
+	r, ok := EffectiveTagFold(rules, tag, caseFold)
 	if !ok || (access == PushAdmin && r.AdminBypass) {
 		return nil
 	}
@@ -381,10 +440,13 @@ func checkTag(rules []Rule, access, tag string, u Update) error {
 
 // Hook environment, set by the server when it runs git receive-pack.
 const (
-	EnvRules  = "FRG_PROTECT_RULES"
-	EnvAccess = "FRG_PROTECT_ACCESS"
-	EnvHint   = "FRG_PROTECT_HINT" // how to open a pull request instead
-	EnvDB     = "FRG_PROTECT_DB"   // SQLite DB path for verifying signed commits
+	EnvRules      = "FRG_PROTECT_RULES"
+	EnvAccess     = "FRG_PROTECT_ACCESS"
+	EnvHint       = "FRG_PROTECT_HINT"        // how to open a pull request instead
+	EnvDB         = "FRG_PROTECT_DB"          // SQLite DB path for live protection/authz & signature checks
+	EnvRepoID     = "FRG_PROTECT_REPO_ID"     // target repository ID for live pre-receive checks
+	EnvActorID    = "FRG_PROTECT_ACTOR_ID"    // pushing actor ID for live suspension/access checks
+	EnvGrantAdmin = "FRG_PROTECT_GRANT_ADMIN" // "1" if credential may exercise admin access, "0" otherwise
 )
 
 // EnvUpdates names the file the post-receive hook writes a push's ref updates
@@ -400,7 +462,8 @@ func HookEnv(rules []Rule, access, hint string) []string {
 }
 
 // HookScript is the pre-receive hook: it runs the frg binary at exe for
-// protected repositories. A repository's own pre-receive hook runs after it.
+// FRG pushes (enforcing disallowed refs, live access/suspension, and
+// branch/tag protection). A repository's own pre-receive hook runs after it.
 func HookScript(exe string) string {
 	return `#!/bin/sh
 # installed by frg: notes what a push wants to change, enforces protection rules
@@ -408,7 +471,7 @@ if [ -n "${` + EnvUpdates + `}" ]; then
 	cat > "$` + EnvUpdates + `.pre" || exit 1
 	exec < "$` + EnvUpdates + `.pre"
 fi
-if [ -z "${` + EnvRules + `+x}" ]; then
+if [ -z "${` + EnvRules + `+x}" ] && [ -z "${` + EnvDB + `+x}" ]; then
 	own="${GIT_DIR:-.}/hooks/pre-receive"
 	[ -x "$own" ] && exec "$own"
 	exit 0
@@ -435,18 +498,46 @@ exit 0
 // rejects the whole push if any change breaks a rule. Git runs it inside the
 // repository with the pushed objects visible (quarantine environment).
 func RunHook(stdin io.Reader, stderr io.Writer) int {
-	raw, ok := os.LookupEnv(EnvRules)
-	if !ok {
-		return 0 // not a protected repository
-	}
 	var rules []Rule
-	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-		fmt.Fprintf(stderr, "frg: invalid protection rules: %v\n", err)
-		return 1
-	}
 	access := os.Getenv(EnvAccess)
+	dbPath := os.Getenv(EnvDB)
+	repoIDStr := os.Getenv(EnvRepoID)
+
+	if dbPath != "" && repoIDStr != "" {
+		repoID, err := strconv.ParseInt(repoIDStr, 10, 64)
+		if err != nil || repoID <= 0 {
+			fmt.Fprintf(stderr, "frg: invalid repository id\n")
+			return 1
+		}
+		var actorID int64
+		if s := os.Getenv(EnvActorID); s != "" {
+			if id, err := strconv.ParseInt(s, 10, 64); err == nil && id > 0 {
+				actorID = id
+			}
+		}
+		grantAdmin := os.Getenv(EnvGrantAdmin) != "0"
+		liveRules, liveAccess, err := loadLivePushState(dbPath, repoID, actorID, grantAdmin)
+		if err != nil {
+			fmt.Fprintf(stderr, "frg: ✗ %v\n", err)
+			return 1
+		}
+		rules = liveRules
+		access = liveAccess
+	} else {
+		raw, ok := os.LookupEnv(EnvRules)
+		if !ok {
+			return 0 // not a protected repository
+		}
+		if err := json.Unmarshal([]byte(raw), &rules); err != nil {
+			fmt.Fprintf(stderr, "frg: invalid protection rules: %v\n", err)
+			return 1
+		}
+	}
+	caseFold := IsCaseInsensitiveDir(os.Getenv("GIT_DIR"))
 	isAncestor := func(old, new string) bool {
-		return exec.Command("git", "merge-base", "--is-ancestor", old, new).Run() == nil
+		c := exec.Command("git", "merge-base", "--is-ancestor", old, new)
+		c.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
+		return c.Run() == nil
 	}
 	var kr *sigverify.Keyring
 	krLoaded := false
@@ -454,7 +545,7 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 	loadKeyring := func() (*sigverify.Keyring, error) {
 		if !krLoaded {
 			krLoaded = true
-			kr, krErr = loadKeyringFromDB(os.Getenv(EnvDB))
+			kr, krErr = loadKeyringFromDB(dbPath)
 		}
 		return kr, krErr
 	}
@@ -472,9 +563,9 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 			continue
 		}
 		u := Update{Old: f[0], New: f[1], Ref: f[2]}
-		err := CheckPush(rules, access, u, isAncestor)
+		err := CheckPushFold(rules, access, u, isAncestor, caseFold)
 		if err == nil {
-			err = CheckSigned(rules, access, u, hookGit, loadKeyring)
+			err = CheckSignedFold(rules, access, u, hookGit, loadKeyring, caseFold)
 		}
 		if err != nil {
 			problems = append(problems, err.Error())

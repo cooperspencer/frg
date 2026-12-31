@@ -40,14 +40,19 @@ type OIDCState struct {
 func (s *Store) UserByExternalIdentity(ctx context.Context, provider, subject string) (*ExternalIdentity, *User, error) {
 	var e ExternalIdentity
 	var u User
-	var adm, org int
-	var ets, uts int64
-	err := s.read.QueryRowContext(ctx, `SELECT e.id, e.user_id, e.provider, e.subject, e.email, e.created_at,
-		u.id, u.name, u.full_name, u.email, u.is_admin, u.is_org, u.created_at
+	var notif, adm, org, susp int
+	var ets, uts, suspAt int64
+	uCols := `u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.suspended, u.suspended_at, u.created_at`
+	if s.schemaVer > 0 && s.schemaVer < 39 {
+		uCols = `u.id, u.name, u.full_name, u.email, 0, u.is_admin, u.is_org, 0, 0, u.created_at`
+	} else if s.schemaVer > 0 && s.schemaVer < 49 {
+		uCols = `u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, 0, 0, u.created_at`
+	}
+	err := s.read.QueryRowContext(ctx, `SELECT e.id, e.user_id, e.provider, e.subject, e.email, e.created_at, `+uCols+`
 		FROM external_identities e JOIN users u ON u.id=e.user_id
 		WHERE e.provider=? AND e.subject=?`, provider, subject).
 		Scan(&e.ID, &e.UserID, &e.Provider, &e.Subject, &e.Email, &ets,
-			&u.ID, &u.Name, &u.FullName, &u.Email, &adm, &org, &uts)
+			&u.ID, &u.Name, &u.FullName, &u.Email, &notif, &adm, &org, &susp, &suspAt, &uts)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, ErrNotFound
 	}
@@ -55,7 +60,12 @@ func (s *Store) UserByExternalIdentity(ctx context.Context, provider, subject st
 		return nil, nil, err
 	}
 	e.CreatedAt = time.Unix(ets, 0)
-	u.IsAdmin, u.IsOrg, u.CreatedAt = adm != 0, org != 0, time.Unix(uts, 0)
+	u.EmailNotifications = notif != 0
+	u.IsAdmin, u.IsOrg, u.Suspended = adm != 0, org != 0, susp != 0
+	if suspAt > 0 {
+		u.SuspendedAt = time.Unix(suspAt, 0)
+	}
+	u.CreatedAt = time.Unix(uts, 0)
 	return &e, &u, nil
 }
 

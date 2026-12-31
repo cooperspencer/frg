@@ -62,6 +62,9 @@ func (f *Forge) PutLFSObject(ctx context.Context, r *store.Repo, oid string, siz
 	if !r.LFS {
 		return ErrLFSDisabled
 	}
+	if r.Mirror {
+		return f.ReadOnlyError(ctx, r)
+	}
 	if !gitx.ValidLFSOID(oid) {
 		return fmt.Errorf("invalid object id")
 	}

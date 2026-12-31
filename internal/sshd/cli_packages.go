@@ -247,8 +247,10 @@ func (x *packageKeyCmd) Run(c *CLI) error {
 			return err
 		}
 		k, err = c.F.RotateSigningKey(c.Ctx, c.User, owner, x.Kind)
-	} else {
+	} else if c.User != nil && c.F.CanManageOwnerSecrets(c.Ctx, c.User, owner) {
 		k, err = c.F.SigningPublicKey(c.Ctx, owner, x.Kind)
+	} else {
+		k, err = c.F.ExistingSigningPublicKey(c.Ctx, owner, x.Kind)
 	}
 	if err != nil {
 		return err

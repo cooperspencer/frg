@@ -284,7 +284,11 @@ func (s *Server) ociStartUpload(w http.ResponseWriter, r *http.Request, q *ociRe
 	}
 	id, err := s.F.StartUpload(ctx, q.pkg)
 	if err != nil {
-		ociError(w, 500, "UNKNOWN", err.Error())
+		if errors.Is(err, forge.ErrPackageQuotaExceeded) {
+			ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			return
+		}
+		ociError(w, 500, "UNKNOWN", "failed to start upload")
 		return
 	}
 	uploadHeaders(w, q, id, 0)
@@ -348,11 +352,14 @@ func (s *Server) ociUpload(w http.ResponseWriter, r *http.Request, q *ociReq, id
 		}
 		size, err := s.F.AppendUpload(ctx, u, r.Body)
 		if err != nil {
-			if errors.Is(err, forge.ErrPackageTooLarge) {
+			switch {
+			case errors.Is(err, forge.ErrPackageQuotaExceeded):
+				ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			case errors.Is(err, forge.ErrPackageTooLarge):
 				ociError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", err.Error())
-				return
+			default:
+				ociError(w, 500, "BLOB_UPLOAD_INVALID", "failed to append upload")
 			}
-			ociError(w, 500, "BLOB_UPLOAD_INVALID", err.Error())
 			return
 		}
 		uploadHeaders(w, q, id, size)
@@ -364,11 +371,14 @@ func (s *Server) ociUpload(w http.ResponseWriter, r *http.Request, q *ociReq, id
 			return
 		}
 		if _, err := s.F.AppendUpload(ctx, u, r.Body); err != nil {
-			if errors.Is(err, forge.ErrPackageTooLarge) {
+			switch {
+			case errors.Is(err, forge.ErrPackageQuotaExceeded):
+				ociError(w, http.StatusRequestEntityTooLarge, "DENIED", err.Error())
+			case errors.Is(err, forge.ErrPackageTooLarge):
 				ociError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", err.Error())
-				return
+			default:
+				ociError(w, 500, "BLOB_UPLOAD_INVALID", "failed to append upload")
 			}
-			ociError(w, 500, "BLOB_UPLOAD_INVALID", err.Error())
 			return
 		}
 		if err := s.F.FinishUpload(ctx, q.owner.ID, u, digest); err != nil {
@@ -555,13 +565,19 @@ func (s *Server) ociPutManifest(w http.ResponseWriter, r *http.Request, q *ociRe
 	}
 	digest := sm.Digest
 	if !isDigest {
+		var hadTags bool
+		if q.pkg.RepoID == 0 {
+			if tags, terr := s.F.Store.Tags(ctx, q.pkg.ID); terr == nil && len(tags) > 0 {
+				hadTags = true
+			}
+		}
 		if err := s.F.Store.SetTag(ctx, q.pkg.ID, ref, digest); err != nil {
-			ociError(w, 500, "UNKNOWN", err.Error())
+			ociError(w, 500, "UNKNOWN", "failed to set tag")
 			return
 		}
-		if q.pkg.RepoID == 0 {
+		if q.pkg.RepoID == 0 && !hadTags {
 			if src := s.ociSourceAnnotation(ctx, &m); src != "" {
-				s.F.AutoLinkOCIContainer(ctx, q.actor, q.owner, q.pkg, src, r.Host)
+				s.F.AutoLinkOCIContainer(ctx, q.actor, q.owner, q.pkg, src)
 			}
 		}
 		s.F.PackageEvent(ctx, q.pkg, q.actor, fmt.Sprintf("pushed image %s:%s", q.pkg.FullName(), ref))

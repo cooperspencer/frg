@@ -686,10 +686,21 @@ func (f *Forge) AssignmentSecrets(ctx context.Context, r *store.Repo, run *store
 	if err != nil {
 		return nil, err
 	}
-	// Re-verify the grant after decrypting secrets to close TOCTOU races.
+	// Re-verify the grant after decrypting secrets to close TOCTOU races,
+	// checking EVERY distinct approver (not just the last one) for suspension,
+	// environment approver membership, and current repository write access.
 	if len(e.Approvers) > 0 {
-		u, err := f.Store.DeploymentApprover(ctx, j, run, e)
-		if err != nil || f.Store.AccessLevel(ctx, u, r) < store.AccessWrite {
+		approvers, err := f.Store.DeploymentApprovers(ctx, j, run, e)
+		if err != nil {
+			return nil, fmt.Errorf("deployment approval expired, retry this job for fresh approval")
+		}
+		valid := 0
+		for _, u := range approvers {
+			if u != nil && !u.Suspended && f.Store.AccessLevel(ctx, u, r) >= store.AccessWrite {
+				valid++
+			}
+		}
+		if valid < max(1, e.RequiredApprovals) {
 			return nil, fmt.Errorf("deployment approval expired, retry this job for fresh approval")
 		}
 	} else if err := f.Store.VerifyEnvironmentGrant(ctx, j, run, e); err != nil {
@@ -733,8 +744,20 @@ func (f *Forge) DeploymentAudit(ctx context.Context, actor *store.User, r *store
 // StopEnvironment stops an active environment, triggering its configured
 // on_stop cleanup job when available and recording an auditable stop entry.
 func (f *Forge) StopEnvironment(ctx context.Context, actor *store.User, r *store.Repo, envName, reason string) (store.Environment, error) {
-	if actor == nil || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if actor == nil {
 		return store.Environment{}, ErrForbidden
+	}
+	acc := f.AccessLevel(ctx, actor, r)
+	if acc < store.AccessWrite {
+		return store.Environment{}, ErrForbidden
+	}
+	if e, err := f.Store.Environment(ctx, r.ID, envName); err == nil && !e.Ephemeral {
+		if len(e.Approvers) > 0 && acc < store.AccessAdmin && !slices.Contains(e.Approvers, actor.Name) {
+			return store.Environment{}, fmt.Errorf("%w: only repository admins or configured approvers may stop protected environment %s", ErrForbidden, e.Name)
+		}
+		if e.ProtectedOnly && acc < store.AccessAdmin && !slices.Contains(e.Approvers, actor.Name) {
+			return store.Environment{}, fmt.Errorf("%w: only repository admins may stop protected environment %s", ErrForbidden, e.Name)
+		}
 	}
 	return f.stopEnvironmentInternal(ctx, actor, r, envName, reason)
 }

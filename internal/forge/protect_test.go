@@ -204,12 +204,16 @@ func TestApprovalOfOwnCommits(t *testing.T) {
 		t.Errorf("approved by carol: %v", b)
 	}
 
-	// the author pushes again: bob reviews somebody else's version
+	// Even after the author pushes another commit on top of bob's commit, bob's
+	// commit is still part of the PR so bob's approval must NOT count (preventing
+	// multi-pusher self-approval); an independent reviewer (carol) must approve.
 	push(admin, "the author's")
 	refused("no approval of the new version", "needs 1 approval(s), has 0")
 	approve(bob)
+	refused("bob still pushed earlier commits to this PR", "bob pushed commits to this pull request")
+	approve(carol)
 	if b := blockers(); len(b) != 0 {
-		t.Errorf("approved by bob after the author's push: %v", b)
+		t.Errorf("approved by carol after the author's push: %v", b)
 	}
 
 	// a head whose push wasn't recorded
@@ -222,7 +226,7 @@ func TestApprovalOfOwnCommits(t *testing.T) {
 	refused("an unrecorded push", "isn't recorded who pushed")
 
 	push(admin, "final")
-	approve(bob)
+	approve(carol)
 	if _, err := f.MergePR(ctx, bob, r, pr, "merge"); err != nil {
 		t.Errorf("merge: %v", err)
 	}

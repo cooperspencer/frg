@@ -40,6 +40,12 @@ func (s *Server) runnerAuth(fn runnerFunc) http.HandlerFunc {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		rn, err := s.F.Store.RunnerByToken(r.Context(), tok)
 		if err != nil {
+			ip := s.F.RequestIP(r)
+			if !s.F.AllowAuthRequest("token-fail", ip) {
+				s.F.AuditEvent(r.Context(), nil, "auth.runner", "", "denied", ip, "rate limited")
+				writeErr(w, forge.ErrRateLimited)
+				return
+			}
 			writeErr(w, fmt.Errorf("%w: invalid runner token", errUnauthorized))
 			return
 		}
@@ -170,30 +176,59 @@ func (rs *runnerProtocolState) redact(jobID int64, attempt int, b []byte) []byte
 		return b
 	}
 	tm.seen = time.Now()
+	// Buffer up to (maxLen-1) trailing bytes across chunks before writing to
+	// Logs.Append so a secret split across arbitrary chunk boundaries is NEVER
+	// flushed in plaintext (either half).
 	combined := tm.tail + string(b)
 	redacted := ci.RedactString(combined, tm.masks)
-	// Strip the prefix that belonged to the previous chunk (already written)
-	// unless a secret spanned the boundary and replaced it with "***".
-	out := redacted
-	if len(tm.tail) > 0 {
-		if strings.HasPrefix(redacted, tm.tail) {
-			out = redacted[len(tm.tail):]
-		} else {
-			// Boundary match occurred: replace the matched span cleanly.
-			out = "***" + ci.RedactString(string(b), tm.masks)
-		}
-	}
+	hold := 0
 	if tm.maxLen > 1 {
-		keep := tm.maxLen - 1
-		if len(combined) > keep {
-			tm.tail = combined[len(combined)-keep:]
-		} else {
-			tm.tail = combined
+		hold = tm.maxLen - 1
+		if hold > len(redacted) {
+			hold = len(redacted)
 		}
+		// Only hold back bytes if some suffix could be a prefix of a secret,
+		// or simply hold up to maxLen-1 bytes (bounded to <= 4 KiB) until the
+		// next chunk or job finish flushes it.
+		if hold > 4096 {
+			hold = 4096
+		}
+		// Trim hold down to the longest trailing substring that matches a
+		// secret prefix so normal non-matching log lines flush immediately!
+		best := 0
+		for _, m := range tm.masks {
+			maxCheck := min(len(m)-1, len(redacted))
+			for l := maxCheck; l > best; l-- {
+				if strings.HasSuffix(redacted, m[:l]) {
+					best = l
+					break
+				}
+			}
+		}
+		hold = best
 	}
+	emit := redacted[:len(redacted)-hold]
+	tm.tail = redacted[len(redacted)-hold:]
 	rs.jobMasks[key] = tm
 	rs.mu.Unlock()
-	return []byte(out)
+	return []byte(emit)
+}
+
+// flushTail drains any buffered trailing bytes for (jobID, attempt) after
+// running final redaction (called on job finish).
+func (rs *runnerProtocolState) flushTail(jobID int64, attempt int) []byte {
+	key := runnerJobKey(jobID, attempt)
+	rs.mu.Lock()
+	tm, ok := rs.jobMasks[key]
+	if !ok || tm.tail == "" {
+		rs.mu.Unlock()
+		return nil
+	}
+	tail := ci.RedactString(tm.tail, tm.masks)
+	tm.tail = ""
+	rs.jobMasks[key] = tm
+	rs.mu.Unlock()
+	return []byte(tail)
 }
 
 func (rs *runnerProtocolState) redactString(jobID int64, attempt int, s string) string {
@@ -220,15 +255,47 @@ func (rs *runnerProtocolState) redactReport(jobID int64, attempt int, rep *ci.Te
 		rep.Failures[i].Message = ci.RedactString(rep.Failures[i].Message, masks)
 		rep.Failures[i].Name = ci.RedactString(rep.Failures[i].Name, masks)
 		rep.Failures[i].Suite = ci.RedactString(rep.Failures[i].Suite, masks)
+		rep.Failures[i].File = ci.RedactString(rep.Failures[i].File, masks)
 	}
 	if rep.Security != nil {
 		for i := range rep.Security.Findings {
-			rep.Security.Findings[i].Message = ci.RedactString(rep.Security.Findings[i].Message, masks)
+			f := &rep.Security.Findings[i]
+			f.Message = ci.RedactString(f.Message, masks)
+			f.File = ci.RedactString(f.File, masks)
+			f.RuleID = ci.RedactString(f.RuleID, masks)
+			f.Tool = ci.RedactString(f.Tool, masks)
+			f.Package = ci.RedactString(f.Package, masks)
+			f.InstalledVersion = ci.RedactString(f.InstalledVersion, masks)
+			f.FixedVersion = ci.RedactString(f.FixedVersion, masks)
+			f.Fingerprint = ci.RedactString(f.Fingerprint, masks)
 		}
 	}
 	if rep.Secrets != nil {
 		for i := range rep.Secrets.Findings {
-			rep.Secrets.Findings[i].Message = ci.RedactString(rep.Secrets.Findings[i].Message, masks)
+			f := &rep.Secrets.Findings[i]
+			f.Message = ci.RedactString(f.Message, masks)
+			f.File = ci.RedactString(f.File, masks)
+			f.RuleID = ci.RedactString(f.RuleID, masks)
+			f.Tool = ci.RedactString(f.Tool, masks)
+			f.Fingerprint = ci.RedactString(f.Fingerprint, masks)
+		}
+	}
+	if rep.SBOM != nil {
+		for i := range rep.SBOM.Formats {
+			rep.SBOM.Formats[i] = ci.RedactString(rep.SBOM.Formats[i], masks)
+		}
+		for i := range rep.SBOM.SpecVersions {
+			rep.SBOM.SpecVersions[i] = ci.RedactString(rep.SBOM.SpecVersions[i], masks)
+		}
+		for i := range rep.SBOM.Licenses {
+			rep.SBOM.Licenses[i].Name = ci.RedactString(rep.SBOM.Licenses[i].Name, masks)
+		}
+		for i := range rep.SBOM.Packages {
+			p := &rep.SBOM.Packages[i]
+			p.Name = ci.RedactString(p.Name, masks)
+			p.Version = ci.RedactString(p.Version, masks)
+			p.PURL = ci.RedactString(p.PURL, masks)
+			p.License = ci.RedactString(p.License, masks)
 		}
 	}
 	for i := range rep.Problems {
@@ -279,7 +346,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
-	ip := forge.ClientIP(r.RemoteAddr)
+	ip := s.F.RequestIP(r)
 	if !s.F.AllowAuthRequest("runner-register", ip) {
 		s.F.AuditEvent(r.Context(), nil, "runner.register", "", "denied", ip, "rate limited")
 		writeErr(w, forge.ErrRateLimited)
@@ -703,6 +770,9 @@ func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn *store.Runner
 			return nil
 		}
 		return ownErr
+	}
+	if tail := s.runnerState.flushTail(j.ID, j.Attempt); len(tail) > 0 {
+		_ = s.F.Logs.Append(j.ID, tail)
 	}
 	req.FailureReason = s.runnerState.redactString(j.ID, j.Attempt, req.FailureReason)
 	if err := s.F.CI.JobFinishedWithReason(r.Context(), j, req.Status, req.ExitCode, req.FailureReason); err != nil {

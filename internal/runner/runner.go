@@ -1131,12 +1131,22 @@ func checkoutGitEnv(cloneURL, auth string) []string {
 		"SSH_ASKPASS=true",
 		"GIT_ALLOW_PROTOCOL=https:http",
 		"GIT_LFS_SKIP_SMUDGE=1",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL="+os.DevNull,
+		"GIT_NO_REPLACE_OBJECTS=1",
 	)
 	cfg := [][2]string{
 		{"credential.helper", ""},
 		{"core.hooksPath", os.DevNull},
 		{"core.fsmonitor", "false"},
 		{"protocol.file.allow", "never"},
+		{"http.followRedirects", "false"},
+	}
+	if cloneURL != "" {
+		// Pin lfs.url to the job's trusted clone origin so an untrusted
+		// .lfsconfig committed to the repo cannot redirect git-lfs to internal
+		// hosts or cloud metadata endpoints (runner-host SSRF).
+		cfg = append(cfg, [2]string{"lfs.url", strings.TrimRight(cloneURL, "/") + "/info/lfs"})
 	}
 	if auth != "" && cloneURL != "" {
 		cfg = append(cfg, [2]string{"http." + cloneURL + ".extraHeader", "Authorization: Basic " + auth})
@@ -1186,14 +1196,12 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 		}
 	}
 	if fi, err := os.Lstat(filepath.Join(ws, ".gitmodules")); err == nil && fi.Mode().IsRegular() {
-		if safeSubmodules(filepath.Join(ws, ".gitmodules"), cloneURL) {
-			_ = git("submodule", "update", "--init", "--recursive", "--depth=1")
-		} else {
-			fmt.Fprintf(out, "%s[frg] skipped .gitmodules containing disallowed or private/loopback submodule URL%s\n", cYellow, cReset)
-		}
+		checkoutSubmodules(ctx, ws, cloneURL, gitEnv, out, 0)
 	}
 	if p.LFS {
-		if _, err := exec.LookPath("git-lfs"); err != nil {
+		if fi, err := os.Lstat(filepath.Join(ws, ".lfsconfig")); err == nil && fi.Mode().IsRegular() && !safeLFSConfig(filepath.Join(ws, ".lfsconfig"), cloneURL) {
+			fmt.Fprintf(out, "%s[frg] skipped git lfs pull: .lfsconfig points to a disallowed or external URL%s\n", cYellow, cReset)
+		} else if _, err := exec.LookPath("git-lfs"); err != nil {
 			fmt.Fprintf(out, "%s[frg] this repository uses Git LFS, but git-lfs is not installed on the runner: LFS files stay pointer files%s\n", cYellow, cReset)
 		} else if err := git("lfs", "pull"); err != nil {
 			return fmt.Errorf("fetching Git LFS files: %w", err)
@@ -1205,19 +1213,135 @@ func (r *Runner) checkout(ctx context.Context, p *ci.JobPayload, ws string, out 
 	return nil
 }
 
+const maxSubmoduleDepth = 4
+
+// checkoutSubmodules validates .gitmodules at dir before initializing direct
+// submodules (non-recursively), then recurses into each checked-out submodule
+// directory up to maxSubmoduleDepth so nested .gitmodules cannot bypass
+// safeSubmodules SSRF checks.
+func checkoutSubmodules(ctx context.Context, dir, cloneURL string, gitEnv []string, out io.Writer, depth int) {
+	if depth >= maxSubmoduleDepth {
+		return
+	}
+	gm := filepath.Join(dir, ".gitmodules")
+	if !safeSubmodules(gm, cloneURL) {
+		fmt.Fprintf(out, "%s[frg] skipped .gitmodules containing disallowed or private/loopback submodule URL%s\n", cYellow, cReset)
+		return
+	}
+	c := exec.CommandContext(ctx, "git", "submodule", "update", "--init", "--depth=1")
+	c.Dir = dir
+	c.Env = gitEnv
+	c.Stdout, c.Stderr = io.Discard, io.Discard
+	if err := c.Run(); err != nil {
+		return
+	}
+	for _, sub := range parseSubmodulePaths(gm) {
+		if !validSubmoduleRelPath(sub) {
+			continue
+		}
+		subDir := filepath.Join(dir, filepath.FromSlash(sub))
+		if fi, err := os.Lstat(filepath.Join(subDir, ".gitmodules")); err == nil && fi.Mode().IsRegular() {
+			checkoutSubmodules(ctx, subDir, cloneURL, gitEnv, out, depth+1)
+		}
+	}
+}
+
+func parseSubmodulePaths(gitmodulesPath string) []string {
+	b, err := os.ReadFile(gitmodulesPath)
+	if err != nil || len(b) > 256<<10 {
+		return nil
+	}
+	var out []string
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(k), "path") {
+			if p := strings.TrimSpace(v); p != "" {
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+func validSubmoduleRelPath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || strings.Contains(p, "\\") {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." || seg == ".git" {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizedOrigin returns "scheme://host:port" with default ports normalized.
+func normalizedOrigin(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "" || host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+// safeLFSConfig rejects .lfsconfig files that declare any lfs url outside the
+// job's exact clone origin.
+func safeLFSConfig(path, cloneURL string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil || len(b) > 64<<10 {
+		return false
+	}
+	cu, _ := url.Parse(cloneURL)
+	cloneOrigin := normalizedOrigin(cu)
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		kl := strings.ToLower(strings.TrimSpace(k))
+		if kl != "url" && kl != "lfsurl" {
+			continue
+		}
+		u, err := url.Parse(strings.TrimSpace(v))
+		if err != nil || cloneOrigin == "" || normalizedOrigin(u) != cloneOrigin {
+			return false
+		}
+	}
+	return true
+}
+
 // safeSubmodules inspects .gitmodules before running host-side
 // `git submodule update`, blocking non-http(s) protocols and private/loopback/
 // link-local/metadata IP targets (preventing runner-host SSRF) unless the URL
-// is relative or targets the exact same host as cloneURL.
+// is relative or targets the exact same scheme+host+port origin as cloneURL.
 func safeSubmodules(gitmodulesPath, cloneURL string) bool {
 	b, err := os.ReadFile(gitmodulesPath)
 	if err != nil || len(b) > 256<<10 {
 		return false
 	}
-	cloneHost := ""
-	if cu, err := url.Parse(cloneURL); err == nil {
-		cloneHost = strings.ToLower(cu.Hostname())
-	}
+	cu, _ := url.Parse(cloneURL)
+	cloneOrigin := normalizedOrigin(cu)
 	for _, line := range strings.Split(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
@@ -1243,7 +1367,7 @@ func safeSubmodules(gitmodulesPath, cloneURL string) bool {
 		if host == "" {
 			return false
 		}
-		if cloneHost != "" && host == cloneHost {
+		if cloneOrigin != "" && normalizedOrigin(u) == cloneOrigin {
 			continue
 		}
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {

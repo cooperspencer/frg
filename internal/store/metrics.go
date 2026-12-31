@@ -37,8 +37,8 @@ func (s *Store) Counts(ctx context.Context) (*Counts, error) {
 		sql string
 		to  map[string]int
 	}{
-		{`SELECT status, COUNT(*) FROM jobs WHERE status IN ('blocked','queued','running') GROUP BY status`, c.Jobs},
-		{`SELECT status, COUNT(*) FROM pipeline_runs WHERE status IN ('pending','running') GROUP BY status`, c.Runs},
+		{`SELECT status, COUNT(*) FROM jobs WHERE status IN ('blocked','queued','running','delayed','manual','review','approval') GROUP BY status`, c.Jobs},
+		{`SELECT status, COUNT(*) FROM pipeline_runs WHERE status IN ('pending','running','approval') GROUP BY status`, c.Runs},
 	} {
 		rows, err := tx.QueryContext(ctx, q.sql)
 		if err != nil {

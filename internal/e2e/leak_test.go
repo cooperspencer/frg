@@ -29,6 +29,7 @@ func openFDs() (int, bool) {
 // post-GC live heap memory remain bounded.
 func TestNoResourceLeaks(t *testing.T) {
 	e := webEnv(t, nil)
+	e.f.DisableRateLimit = true
 	ctx := context.Background()
 	rp, err := e.f.CreateRepo(ctx, e.admin, "admin", "leaks", "leak check", false)
 	if err != nil {

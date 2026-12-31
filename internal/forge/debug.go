@@ -29,6 +29,8 @@ var (
 const (
 	defaultDebugRendezvousTimeout = 20 * time.Second
 	maxDebugSessionsPerJob        = 2
+	maxDebugSessionsPerUser       = 2
+	debugReauthInterval           = 30 * time.Second
 )
 
 // WindowSize is a terminal dimension update forwarded to a debug PTY.
@@ -50,6 +52,7 @@ type debugEntry struct {
 	req       ci.DebugSessionRequest
 	jobID     int64
 	attempt   int
+	userID    int64
 	attaching bool
 	attached  chan io.ReadWriteCloser
 	conn      io.ReadWriteCloser
@@ -64,7 +67,7 @@ type debugHub struct {
 	sessions map[string]*debugEntry
 }
 
-func (h *debugHub) register(jobID int64, attempt int, req ci.DebugSessionRequest, maxTotal, maxPerJob int, cancel context.CancelFunc) (*debugEntry, error) {
+func (h *debugHub) register(jobID int64, attempt int, userID int64, req ci.DebugSessionRequest, maxTotal, maxPerJob, maxPerUser int, cancel context.CancelFunc) (*debugEntry, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -74,13 +77,20 @@ func (h *debugHub) register(jobID int64, attempt int, req ci.DebugSessionRequest
 		return nil, ErrDebugLimit
 	}
 	perJob := 0
+	perUser := 0
 	for _, e := range h.sessions {
 		if e.jobID == jobID {
 			perJob++
 		}
+		if userID > 0 && e.userID == userID {
+			perUser++
+		}
 	}
 	if perJob >= maxPerJob {
 		return nil, fmt.Errorf("%w for job #%d", ErrDebugLimit, jobID)
+	}
+	if maxPerUser > 0 && perUser >= maxPerUser {
+		return nil, fmt.Errorf("%w for this user", ErrDebugLimit)
 	}
 	if h.sessions == nil {
 		h.sessions = map[string]*debugEntry{}
@@ -89,6 +99,7 @@ func (h *debugHub) register(jobID int64, attempt int, req ci.DebugSessionRequest
 		req:      req,
 		jobID:    jobID,
 		attempt:  attempt,
+		userID:   userID,
 		attached: make(chan io.ReadWriteCloser, 1),
 		cancel:   cancel,
 	}
@@ -178,6 +189,39 @@ func (h *debugHub) closeJob(jobID int64) {
 	for _, c := range toClose {
 		c.Close()
 	}
+}
+
+func (h *debugHub) closeUser(userID int64) {
+	if userID <= 0 {
+		return
+	}
+	h.mu.Lock()
+	var toClose []io.ReadWriteCloser
+	var toCancel []context.CancelFunc
+	for _, e := range h.sessions {
+		if e.userID == userID {
+			if e.cancel != nil {
+				toCancel = append(toCancel, e.cancel)
+			}
+			if e.conn != nil {
+				toClose = append(toClose, e.conn)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for _, cancel := range toCancel {
+		cancel()
+	}
+	for _, c := range toClose {
+		c.Close()
+	}
+}
+
+// CloseUserDebugSessions forcibly terminates every active interactive CI debug
+// session owned by userID (called on account suspension, deletion, token
+// revocation, or collaborator removal).
+func (f *Forge) CloseUserDebugSessions(userID int64) {
+	f.debug.closeUser(userID)
 }
 
 func (h *debugHub) Close() {
@@ -275,6 +319,40 @@ func (s *DebugSession) writeResize(cols, rows int) error {
 	return ci.WriteDebugResize(s.conn, cols, rows)
 }
 
+// watchAccess periodically re-verifies that the debugging user is not
+// suspended and still retains sufficient repository access for this job,
+// closing the session promptly if privileges were revoked.
+func (s *DebugSession) watchAccess(ctx context.Context, cancel context.CancelFunc) {
+	if s.actor == nil || s.f == nil || s.f.Store == nil {
+		return
+	}
+	t := time.NewTicker(debugReauthInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			u, err := s.f.Store.UserByID(ctx, s.actor.ID)
+			if err != nil || u.Suspended {
+				s.setReason("revoked")
+				cancel()
+				return
+			}
+			u.Grant = s.actor.Grant
+			need := store.AccessWrite
+			if jobNeedsAdminForDebug(s.run, s.job) {
+				need = store.AccessAdmin
+			}
+			if s.f.AccessLevel(ctx, u, s.repo) < need {
+				s.setReason("revoked")
+				cancel()
+				return
+			}
+		}
+	}
+}
+
 // Run streams raw terminal I/O between (in, out, resize) and the runner debug
 // process until the process exits, the session times out, the job ends, or
 // ctx is cancelled.
@@ -285,6 +363,7 @@ func (s *DebugSession) Run(ctx context.Context, in io.Reader, out io.Writer, res
 	defer stopParent()
 	stopConn := context.AfterFunc(runCtx, func() { _ = s.conn.Close() })
 	defer stopConn()
+	go s.watchAccess(runCtx, cancel)
 
 	if in != nil {
 		go func() {
@@ -384,6 +463,7 @@ func (s *DebugSession) Bridge(ctx context.Context, clientConn io.ReadWriteCloser
 		_ = clientConn.Close()
 	})
 	defer stopConns()
+	go s.watchAccess(runCtx, cancel)
 
 	errCh := make(chan error, 2)
 	// client -> runner
@@ -543,7 +623,7 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 	}
 
 	sessCtx, cancel := context.WithTimeout(ctx, maxDur)
-	entry, err := f.debug.register(j.ID, j.Attempt, req, maxTotal, maxDebugSessionsPerJob, cancel)
+	entry, err := f.debug.register(j.ID, j.Attempt, actor.ID, req, maxTotal, maxDebugSessionsPerJob, maxDebugSessionsPerUser, cancel)
 	if err != nil {
 		cancel()
 		return nil, err

@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cooperspencer/frg/internal/store"
@@ -20,9 +23,76 @@ var ErrRateLimited = errors.New("too many requests; please wait and try again")
 // access resources.
 var ErrAccountSuspended = store.ErrAccountSuspended
 
+// ------------------------------------------------------------------ security metrics counters
+
+// SecurityMetricsSnapshot reports process-wide security event counters for
+// Prometheus /metrics (strictly bounded low-cardinality labels).
+type SecurityMetricsSnapshot struct {
+	AuthEvents    map[string]uint64 // "<kind>|<outcome>" -> count
+	RateLimitHits map[string]uint64 // "<scope>" -> count
+	SSHActive     int64
+}
+
+type securityMetrics struct {
+	mu            sync.Mutex
+	authEvents    map[string]uint64
+	rateLimitHits map[string]uint64
+	sshActive     atomic.Int64
+}
+
+func (m *securityMetrics) incAuth(kind, outcome string) {
+	if kind == "" || outcome == "" {
+		return
+	}
+	key := kind + "|" + outcome
+	m.mu.Lock()
+	if m.authEvents == nil {
+		m.authEvents = make(map[string]uint64, 16)
+	}
+	m.authEvents[key]++
+	m.mu.Unlock()
+}
+
+func (m *securityMetrics) incRateLimit(scope string) {
+	if scope == "" {
+		scope = "other"
+	}
+	m.mu.Lock()
+	if m.rateLimitHits == nil {
+		m.rateLimitHits = make(map[string]uint64, 12)
+	}
+	m.rateLimitHits[scope]++
+	m.mu.Unlock()
+}
+
+// SecurityMetrics returns a copy of security counters for /metrics.
+func (f *Forge) SecurityMetrics() SecurityMetricsSnapshot {
+	f.secMetrics.mu.Lock()
+	auth := make(map[string]uint64, len(f.secMetrics.authEvents))
+	for k, v := range f.secMetrics.authEvents {
+		auth[k] = v
+	}
+	rl := make(map[string]uint64, len(f.secMetrics.rateLimitHits))
+	for k, v := range f.secMetrics.rateLimitHits {
+		rl[k] = v
+	}
+	f.secMetrics.mu.Unlock()
+	return SecurityMetricsSnapshot{
+		AuthEvents:    auth,
+		RateLimitHits: rl,
+		SSHActive:     f.secMetrics.sshActive.Load(),
+	}
+}
+
+// TrackSSHConnection updates the active SSH connection gauge.
+func (f *Forge) TrackSSHConnection(delta int64) { f.secMetrics.sshActive.Add(delta) }
+
 // ------------------------------------------------------------------ bounded rate limiter
 
-const maxRateBuckets = 8192
+const (
+	maxIPRateBuckets   = 8192
+	maxUserRateBuckets = 4096
+)
 
 type rateBucket struct {
 	tokens   float64
@@ -31,42 +101,75 @@ type rateBucket struct {
 }
 
 // rateLimiter is a lightweight, zero-goroutine, bounded-memory token bucket
-// limiter keyed by "<scope>:<key>". Expired entries are evicted lazily when the
-// map grows so memory consumption remains strictly bounded under flood traffic.
+// limiter with isolated maps for IP-keyed and user-keyed scopes so an IP flood
+// can never evict per-user brute-force lockouts. When full, strictly the
+// oldest (earliest windowTo) entries are evicted rather than random keys.
 type rateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]rateBucket
+	mu          sync.Mutex
+	ipBuckets   map[string]rateBucket
+	userBuckets map[string]rateBucket
+}
+
+func evictOldestBuckets(m map[string]rateBucket, maxSize int, now time.Time) {
+	if len(m) < maxSize {
+		return
+	}
+	for k, b := range m {
+		if now.After(b.windowTo) {
+			delete(m, k)
+		}
+	}
+	if len(m) < maxSize {
+		return
+	}
+	// Evict strictly the oldest (earliest windowTo) 25% of entries.
+	target := maxSize * 3 / 4
+	for len(m) > target {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, b := range m {
+			if first || b.windowTo.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = b.windowTo
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(m, oldestKey)
+	}
 }
 
 // Allow consumes one token from the bucket for key. burst is the maximum
 // accumulated tokens; refillPerSec is the steady refill rate.
 func (rl *rateLimiter) Allow(key string, burst int, refillPerSec float64) bool {
+	return rl.allow(key, burst, refillPerSec, false)
+}
+
+func (rl *rateLimiter) allow(key string, burst int, refillPerSec float64, perUser bool) bool {
 	if burst <= 0 || refillPerSec <= 0 {
 		return true
 	}
 	now := time.Now()
 	rl.mu.Lock()
 	defer rl.mu.Unlock()
-	if rl.buckets == nil {
-		rl.buckets = make(map[string]rateBucket, 64)
-	}
-	if len(rl.buckets) >= maxRateBuckets {
-		for k, b := range rl.buckets {
-			if now.After(b.windowTo) {
-				delete(rl.buckets, k)
-			}
+	var m map[string]rateBucket
+	if perUser {
+		if rl.userBuckets == nil {
+			rl.userBuckets = make(map[string]rateBucket, 64)
 		}
-		// If still full under a massive spoofed-IP flood, shed oldest entries.
-		if len(rl.buckets) >= maxRateBuckets {
-			for k := range rl.buckets {
-				delete(rl.buckets, k)
-				if len(rl.buckets) < maxRateBuckets*3/4 {
-					break
-				}
-			}
+		evictOldestBuckets(rl.userBuckets, maxUserRateBuckets, now)
+		m = rl.userBuckets
+	} else {
+		if rl.ipBuckets == nil {
+			rl.ipBuckets = make(map[string]rateBucket, 64)
 		}
+		evictOldestBuckets(rl.ipBuckets, maxIPRateBuckets, now)
+		m = rl.ipBuckets
 	}
-	b, ok := rl.buckets[key]
+	b, ok := m[key]
 	if !ok {
 		b = rateBucket{tokens: float64(burst), last: now}
 	} else {
@@ -82,11 +185,11 @@ func (rl *rateLimiter) Allow(key string, burst int, refillPerSec float64) bool {
 	ttl := time.Duration(float64(burst)/refillPerSec*float64(time.Second)) + time.Minute
 	b.windowTo = now.Add(ttl)
 	if b.tokens < 1.0 {
-		rl.buckets[key] = b
+		m[key] = b
 		return false
 	}
 	b.tokens -= 1.0
-	rl.buckets[key] = b
+	m[key] = b
 	return true
 }
 
@@ -96,39 +199,108 @@ func ClientIP(remoteAddr string) string {
 	if remoteAddr == "" {
 		return ""
 	}
-	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
-		return host
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
 	}
-	return remoteAddr
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Unmap().String()
+	}
+	return host
+}
+
+// RequestIP returns the client IP for an HTTP request. It uses the rightmost
+// untrusted IP from X-Forwarded-For ONLY when r.RemoteAddr matches an entry in
+// http.trusted_proxies; otherwise it ignores forwarding headers and returns
+// ClientIP(r.RemoteAddr).
+func (f *Forge) RequestIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	peer := ClientIP(r.RemoteAddr)
+	if f == nil || f.Cfg == nil || !f.Cfg.IsTrustedProxy(peer) {
+		return peer
+	}
+	xff := r.Header.Get("X-Forwarded-For")
+	if xff == "" {
+		return peer
+	}
+	parts := strings.Split(xff, ",")
+	for i := len(parts) - 1; i >= 0; i-- {
+		cand := ClientIP(parts[i])
+		if cand == "" {
+			continue
+		}
+		if _, err := netip.ParseAddr(cand); err != nil {
+			continue
+		}
+		if !f.Cfg.IsTrustedProxy(cand) {
+			return cand
+		}
+	}
+	return peer
+}
+
+// rateLimitIPKey canonicalizes IPv4 addresses and buckets IPv6 clients by /64
+// prefix so rotating the lower 64 bits of an IPv6 allocation cannot bypass
+// IP-keyed rate limits.
+func rateLimitIPKey(raw string) string {
+	raw = strings.TrimSpace(strings.ToLower(raw))
+	if raw == "" {
+		return "unknown"
+	}
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return raw
+	}
+	addr = addr.Unmap()
+	if addr.Is6() {
+		if pfx, err := addr.Prefix(64); err == nil {
+			return pfx.Masked().String()
+		}
+	}
+	return addr.String()
 }
 
 // AllowAuthRequest enforces per-scope rate limits on authentication, MFA, OIDC,
-// passkey challenge, and runner registration endpoints.
+// passkey challenge, token auth failures, runner registration, and SSH auth.
 func (f *Forge) AllowAuthRequest(scope, key string) bool {
 	if f.DisableRateLimit {
 		return true
 	}
-	key = strings.TrimSpace(strings.ToLower(key))
-	if key == "" {
-		key = "unknown"
+	perUser := scope == "login-user" || scope == "ldap-user"
+	if perUser {
+		key = strings.TrimSpace(strings.ToLower(key))
+		if key == "" {
+			key = "unknown"
+		}
+	} else {
+		key = rateLimitIPKey(key)
 	}
 	bucketKey := scope + ":" + key
+	var ok bool
 	switch scope {
-	case "login-ip", "ldap-ip":
-		return f.rateLimit.Allow(bucketKey, 20, 0.25) // 20 burst, 15/min sustained
+	case "login-ip", "ldap-ip", "mfa-verify":
+		ok = f.rateLimit.allow(bucketKey, 20, 0.25, false) // 20 burst, 15/min sustained
 	case "login-user", "ldap-user":
-		return f.rateLimit.Allow(bucketKey, 10, 0.1) // 10 burst, 6/min sustained
-	case "oidc-start":
-		return f.rateLimit.Allow(bucketKey, 20, 0.5) // 20 burst, 30/min sustained
-	case "passkey-options":
-		return f.rateLimit.Allow(bucketKey, 20, 0.5)
+		ok = f.rateLimit.allow(bucketKey, 10, 0.1, true) // 10 burst, 6/min sustained
+	case "oidc-start", "passkey-options":
+		ok = f.rateLimit.allow(bucketKey, 20, 0.5, false) // 20 burst, 30/min sustained
 	case "runner-register":
-		return f.rateLimit.Allow(bucketKey, 10, 0.1)
-	case "ssh-auth":
-		return f.rateLimit.Allow(bucketKey, 30, 0.5)
+		ok = f.rateLimit.allow(bucketKey, 10, 0.1, false)
+	case "ssh-auth", "ssh-kbd":
+		ok = f.rateLimit.allow(bucketKey, 30, 0.5, false)
+	case "token-fail":
+		ok = f.rateLimit.allow(bucketKey, 30, 0.25, false)
+	case "search":
+		ok = f.rateLimit.allow(bucketKey, 20, 0.5, false)
 	default:
-		return f.rateLimit.Allow(bucketKey, 20, 0.5)
+		ok = f.rateLimit.allow(bucketKey, 20, 0.5, false)
 	}
+	if !ok {
+		f.secMetrics.incRateLimit(scope)
+	}
+	return ok
 }
 
 // ------------------------------------------------------------------ structured persistent audit logs
@@ -140,10 +312,8 @@ func (f *Forge) AuditEvent(ctx context.Context, actor *store.User, action, targe
 		outcome = "ok"
 	}
 	by := "system"
-	var actorID int64
 	if actor != nil {
 		by = actor.Name
-		actorID = actor.ID
 	}
 	ev := f.auditLog.Info().
 		Str("by", by).
@@ -159,22 +329,38 @@ func (f *Forge) AuditEvent(ctx context.Context, actor *store.User, action, targe
 		ev = ev.Str("detail", detail)
 	}
 	ev.Msg("audit")
-
-	if f.Store != nil {
-		dbCtx := context.WithoutCancel(ctx)
-		if dbCtx == nil {
-			dbCtx = context.Background()
-		}
-		_ = f.Store.RecordAuditLog(dbCtx, store.AuditEntry{
-			ActorID:  actorID,
-			Actor:    by,
-			Action:   action,
-			Target:   target,
-			Outcome:  outcome,
-			RemoteIP: remoteIP,
-			Detail:   detail,
-		})
+	if strings.HasPrefix(action, "auth.") {
+		f.secMetrics.incAuth(strings.TrimPrefix(action, "auth."), outcome)
 	}
+	f.recordAuditDB(ctx, actor, action, target, outcome, remoteIP, detail)
+}
+
+func (f *Forge) recordAuditDB(ctx context.Context, actor *store.User, action, target, outcome, remoteIP, detail string) {
+	if f.Store == nil {
+		return
+	}
+	if outcome == "" {
+		outcome = "ok"
+	}
+	by := "system"
+	var actorID int64
+	if actor != nil {
+		by = actor.Name
+		actorID = actor.ID
+	}
+	dbCtx := context.WithoutCancel(ctx)
+	if dbCtx == nil {
+		dbCtx = context.Background()
+	}
+	_ = f.Store.RecordAuditLog(dbCtx, store.AuditEntry{
+		ActorID:  actorID,
+		Actor:    by,
+		Action:   action,
+		Target:   target,
+		Outcome:  outcome,
+		RemoteIP: remoteIP,
+		Detail:   detail,
+	})
 }
 
 // ListAuditLogs returns recent security audit entries (site admin only).
@@ -210,12 +396,46 @@ func (f *Forge) SuspendUser(ctx context.Context, actor, target *store.User, susp
 	target.Suspended = suspended
 	if suspended {
 		target.SuspendedAt = time.Now()
+		f.CloseUserDebugSessions(target.ID)
+		f.revokeUserSessions(target.ID)
 		f.AuditEvent(ctx, actor, "user.suspend", target.Name, "ok", "", "sessions and tokens revoked")
 	} else {
 		target.SuspendedAt = time.Time{}
 		f.AuditEvent(ctx, actor, "user.unsuspend", target.Name, "ok", "", "")
 	}
 	return nil
+}
+
+func (f *Forge) revokeUserSessions(userID int64) {
+	if f.OnRevokeUser != nil {
+		f.OnRevokeUser(userID)
+	}
+}
+
+func (f *Forge) revokeKeySessions(keyID int64) {
+	if f.OnRevokeKey != nil {
+		f.OnRevokeKey(keyID)
+	}
+}
+
+// VisibleForkOf returns r.ForkOfName only if the parent repository is visible
+// to actor (hiding private parent repository names on public forks consistently
+// across REST API, Web UI, TUI, and SSH CLI).
+func (f *Forge) VisibleForkOf(ctx context.Context, actor *store.User, r *store.Repo) string {
+	if r == nil || r.ForkOf == 0 || r.ForkOfName == "" {
+		return ""
+	}
+	parent, err := f.Store.RepoByID(ctx, r.ForkOf)
+	if err != nil {
+		return ""
+	}
+	if !parent.Private {
+		return r.ForkOfName
+	}
+	if actor == nil || f.AccessLevel(ctx, actor, parent) < store.AccessRead {
+		return ""
+	}
+	return r.ForkOfName
 }
 
 // RevokeUserSessions terminates all active web sessions of target (self or site admin).
@@ -250,6 +470,7 @@ func (f *Forge) RevokeUserTokens(ctx context.Context, actor, target *store.User)
 	if err := f.Store.DeleteAllAccessTokens(ctx, target.ID); err != nil {
 		return err
 	}
+	f.CloseUserDebugSessions(target.ID)
 	f.AuditEvent(ctx, actor, "tokens.revoke_all", target.Name, "ok", "", "")
 	return nil
 }
@@ -293,6 +514,7 @@ func (f *Forge) AdminDeleteUserKey(ctx context.Context, actor, target *store.Use
 	if err := f.Store.DeleteSSHKey(ctx, target.ID, keyID); err != nil {
 		return err
 	}
+	f.revokeKeySessions(keyID)
 	f.AuditEvent(ctx, actor, "ssh_key.admin_delete", target.Name, "ok", "", fmt.Sprintf("key_id=%d", keyID))
 	return nil
 }

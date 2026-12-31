@@ -51,23 +51,23 @@ type Repo struct {
 
 func Open(path string) *Repo { return &Repo{Path: path} }
 
-// CleanEnv returns os.Environ() with server/runner secrets stripped so git
-// subprocesses and hooks cannot read FRG_SECRET_KEY or runner credentials.
+// CleanEnv returns a minimal allowlisted environment so git subprocesses and
+// repository hooks cannot read server or runner secrets (FRG_SECRET_KEY,
+// FRG_SMTP_PASSWORD, FRG_STORAGE_S3_*, FRG_METRICS_TOKEN, cloud credentials).
 func CleanEnv() []string {
 	env := os.Environ()
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, 16)
 	for _, kv := range env {
-		if secretEnv(kv) {
-			continue
+		if allowedGitEnv(kv) {
+			out = append(out, kv)
 		}
-		out = append(out, kv)
 	}
 	return out
 }
 
 func (r *Repo) cmd(ctx context.Context, args ...string) *exec.Cmd {
 	c := exec.CommandContext(ctx, "git", append([]string{"--git-dir", r.Path}, args...)...)
-	c.Env = append(CleanEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	c.Env = append(CleanEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1", "LC_ALL=C")
 	return c
 }
 
@@ -945,13 +945,20 @@ func (r *Repo) CommitTreeAs(ctx context.Context, tree string, parents []string, 
 	return strings.TrimSpace(string(out)), nil
 }
 
-// secretEnv reports whether kv is a server or runner credential (FRG_* or
-// the FORGE_* names from before the rename).
-func secretEnv(kv string) bool {
-	for _, p := range []string{"FRG_SECRET_", "FRG_RUNNER_", "FORGE_SECRET_", "FORGE_RUNNER_"} {
-		if strings.HasPrefix(kv, p) {
-			return true
-		}
+// allowedGitEnv returns true only for minimal non-secret OS environment
+// variables required by git subprocesses.
+func allowedGitEnv(kv string) bool {
+	k, _, ok := strings.Cut(kv, "=")
+	if !ok {
+		return false
+	}
+	if strings.HasPrefix(k, "LC_") {
+		return true
+	}
+	switch k {
+	case "PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "TEMP", "TMP",
+		"LANG", "TZ", "SYSTEMROOT", "COMSPEC", "WINDIR", "SSH_AUTH_SOCK":
+		return true
 	}
 	return false
 }

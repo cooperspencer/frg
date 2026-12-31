@@ -612,7 +612,7 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 	var closeDec func() error
 	switch strings.ToLower(strings.TrimSpace(compression)) {
 	case "zstd", "zst":
-		zr, err := zstd.NewReader(lr)
+		zr, err := zstd.NewReader(lr, zstd.WithDecoderMaxMemory(64<<20), zstd.WithDecoderMaxWindow(16<<20))
 		if err != nil {
 			return fmt.Errorf("zstd header: %w", err)
 		}
@@ -642,6 +642,11 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 			}
 			return nil
 		}
+	}
+	if maxUnpacked > 0 {
+		// Allow tar framing overhead (512B/entry + 64 MiB cap) on top of maxUnpacked.
+		streamCap := maxUnpacked + int64(maxEntries)*1024 + (64 << 20)
+		dec = io.LimitReader(dec, streamCap+1)
 	}
 	tr := tar.NewReader(dec)
 

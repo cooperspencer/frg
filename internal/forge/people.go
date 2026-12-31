@@ -107,6 +107,7 @@ func (f *Forge) SetAdmin(ctx context.Context, actor, u *store.User, on bool) err
 	}
 	u.IsAdmin = on
 	f.audit(actor).Str("user", u.Name).Bool("admin", on).Msg("site admin changed")
+	f.recordAuditDB(ctx, actor, "user.set_admin", u.Name, "ok", "", fmt.Sprintf("admin=%v", on))
 	return nil
 }
 
@@ -269,7 +270,7 @@ func (f *Forge) CreateRunnerRegToken(ctx context.Context, actor *store.User, sco
 	if err != nil {
 		return "", nil, err
 	}
-	f.audit(actor).Str("scope", scope).Int64("owner_id", ownerID).Int64("repo_id", repoID).Bool("protected", protected).Msg("runner registration token created")
+	f.AuditEvent(ctx, actor, "runner.reg_token.create", scope, "ok", "", fmt.Sprintf("owner_id=%d repo_id=%d protected=%v", ownerID, repoID, protected))
 	return tok, rt, nil
 }
 
@@ -280,7 +281,7 @@ func (f *Forge) RegisterRunner(ctx context.Context, regToken, name string, label
 	if err != nil {
 		return nil, "", err
 	}
-	f.Log.Info().Str("runner", rn.Name).Str("scope", rn.Scope).Msg("runner registered via registration token")
+	f.AuditEvent(ctx, nil, "runner.register", rn.Name, "ok", "", "scope="+rn.Scope)
 	return rn, tok, nil
 }
 
@@ -299,6 +300,17 @@ func (f *Forge) changeRunner(ctx context.Context, actor *store.User, id int64, c
 		return err
 	}
 	e.Msg("runner changed")
+	if f.Store != nil {
+		by := "system"
+		var actorID int64
+		if actor != nil {
+			by = actor.Name
+			actorID = actor.ID
+		}
+		_ = f.Store.RecordAuditLog(context.WithoutCancel(ctx), store.AuditEntry{
+			ActorID: actorID, Actor: by, Action: "runner.change", Target: r.Name, Outcome: "ok",
+		})
+	}
 	f.CI.Runners.Changed(id) // it may take other jobs now, or none
 	return nil
 }

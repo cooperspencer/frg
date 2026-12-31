@@ -51,6 +51,7 @@ type Forge struct {
 	box          *secretbox.Box         // encrypts CI secrets at rest
 	ticketBox    *secretbox.Box         // isolated AES-GCM subkey for ephemeral auth tickets
 	auditLog     zerolog.Logger         // always-on structured security audit logger
+	secMetrics   securityMetrics        // low-cardinality security counters for /metrics
 	rateLimit    rateLimiter            // bounded-memory auth & endpoint rate limiter
 	mfaTries     tries                  // in-memory fallback for MFA tries
 	usedTickets  usedTickets            // in-memory fallback for consumed tickets
@@ -83,6 +84,12 @@ type Forge struct {
 	gitSlotOnce  sync.Once
 	gitSlotSem   chan struct{} // global concurrency cap for heavy git pack transport
 	claiming     sync.Map      // jobID -> struct{}; avoids duplicate Assign tx contention across runners
+
+	// Optional session revocation callbacks (wired by sshd.Server) so account
+	// suspension, user deletion, or SSH key deletion/downgrade terminates live
+	// SSH sessions immediately.
+	OnRevokeUser func(userID int64)
+	OnRevokeKey  func(keyID int64)
 
 	// Optional overrides for tests (0 uses configured defaults).
 	DebugMaxDuration       time.Duration
@@ -465,8 +472,10 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	if err := f.Store.DeleteUser(ctx, target.ID); err != nil {
 		return err
 	}
+	f.CloseUserDebugSessions(target.ID)
+	f.revokeUserSessions(target.ID)
 	f.removeSchedules(repoIDs...)
-	f.audit(actor).Str("user", target.Name).Bool("org", target.IsOrg).Msg("user deleted")
+	f.AuditEvent(ctx, actor, "user.delete", target.Name, "ok", "", fmt.Sprintf("org=%v", target.IsOrg))
 	for _, id := range jobs {
 		f.CI.RemoveJobFiles(id)
 	}
@@ -1052,7 +1061,13 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 
 // OpenPR creates a pull request from headRepo:headBranch into base:baseBranch.
 func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo, baseBranch string, head *store.Repo, headBranch, title, body string) (*store.Issue, error) {
-	if actor == nil || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
+	if actor == nil || actor.Suspended || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
+		return nil, ErrForbidden
+	}
+	// Same-repository PRs run unheld with repository secrets, so they require
+	// write access on base (preventing read-only users from triggering CI with
+	// non-protected secrets against existing WIP branches).
+	if head.ID == base.ID && f.AccessLevel(ctx, actor, base) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	if head.ID != base.ID && head.ForkOf != base.ID {
@@ -1200,12 +1215,13 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 
 // PRStatus summarises mergeability for display.
 type PRStatus struct {
-	HeadSHA          string // the commit everything below is about
-	BaseSHA          string // target base branch HEAD when status was computed
-	MergeSHA         string // synthetic merge-result commit SHA, when enabled and clean
-	MergeResult      bool   // merge-result pipelines are enabled on the base branch
-	MergeResultStale bool   // older merge-result checks exist for this head, but none for BaseSHA
-	Pusher           string // who pushed it ("" if frg doesn't know, as for old pull requests)
+	HeadSHA          string          // the commit everything below is about
+	BaseSHA          string          // target base branch HEAD when status was computed
+	MergeSHA         string          // synthetic merge-result commit SHA, when enabled and clean
+	MergeResult      bool            // merge-result pipelines are enabled on the base branch
+	MergeResultStale bool            // older merge-result checks exist for this head, but none for BaseSHA
+	Pusher           string          // who pushed it ("" if frg doesn't know, as for old pull requests)
+	AllPushers       map[string]bool // every user who pushed any revision to this PR
 	// PusherLost: the pull request's pushes are recorded, but not this one.
 	PusherLost bool
 	Commits    []gitx.Commit
@@ -1293,6 +1309,12 @@ afterGit:
 		return st, err
 	}
 	if n := len(revs); n > 0 {
+		st.AllPushers = make(map[string]bool, n)
+		for _, rev := range revs {
+			if rev.Pusher != "" {
+				st.AllPushers[rev.Pusher] = true
+			}
+		}
 		if revs[n-1].HeadSHA == headSHA {
 			st.Pusher = revs[n-1].Pusher
 		} else {
@@ -1371,10 +1393,21 @@ afterGit:
 	} else {
 		runs, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
 	}
-	// keep only the latest run per pipeline
+	// keep only the latest eligible run per pipeline. Never let manual,
+	// scheduled, or cross-project pipeline runs (which can skip pull_request
+	// jobs or carry custom env overrides) satisfy or supersede PR required checks.
 	seen := map[string]bool{}
 	var latestRuns []*store.Run
 	for _, run := range runs {
+		switch run.Trigger {
+		case "pull_request":
+			if run.PRNumber != 0 && run.PRNumber != i.Number {
+				continue
+			}
+		case "push":
+		default:
+			continue
+		}
 		if !seen[run.Pipeline] {
 			seen[run.Pipeline] = true
 			latestRuns = append(latestRuns, run)
@@ -1604,7 +1637,7 @@ func (f *Forge) trusted(ctx context.Context, userID int64, r *store.Repo) bool {
 		return false
 	}
 	u, err := f.Store.UserByID(ctx, userID)
-	return err == nil && f.Store.AccessLevel(ctx, u, r) >= store.AccessWrite
+	return err == nil && !u.Suspended && f.Store.AccessLevel(ctx, u, r) >= store.AccessWrite
 }
 
 // ApproveRun lets a run that waits for approval proceed. It needs write

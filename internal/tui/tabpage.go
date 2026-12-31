@@ -80,6 +80,16 @@ type TabPage struct {
 	// onRefresh, if set, decides whether a refreshMsg invalidates cached tabs
 	// (returning false ignores unrelated broker events).
 	onRefresh func(refreshMsg) bool
+	// recheckFn, if set, re-verifies live authorization on every key press;
+	// returning false pops this page from the TUI stack immediately.
+	recheckFn func() bool
+}
+
+func (p *TabPage) recheck() bool {
+	if p.recheckFn != nil {
+		return p.recheckFn()
+	}
+	return true
 }
 
 func NewTabPage(ctx *Ctx, title string, tabs []*Tab) *TabPage {

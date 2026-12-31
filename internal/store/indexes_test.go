@@ -87,8 +87,7 @@ var wholeTable = regexp.MustCompile(`^SCAN (\w+)`)
 // TestNoTableScans: what frg looks up all the time doesn't get slower with
 // everything else that is in the database.
 func TestNoTableScans(t *testing.T) {
-	t.Parallel()
-
+	// Not parallel: shares package-level SQL driver statement recorder.
 	s := recordingStore(t)
 	ctx := context.Background()
 	lookups := map[string]func(){

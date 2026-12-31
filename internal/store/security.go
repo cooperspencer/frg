@@ -59,6 +59,9 @@ func (s *Store) SetUserSuspended(ctx context.Context, userID int64, suspended bo
 		if _, err := tx.ExecContext(ctx, `DELETE FROM oidc_states WHERE link_user_id=?`, userID); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM watches WHERE user_id=?`, userID); err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -167,6 +170,36 @@ func (s *Store) ListAuditLogs(ctx context.Context, limit int) ([]AuditEntry, err
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// PruneAuditLogs deletes audit log rows older than cutoff and caps the total
+// row count at maxRows (keeping the newest rows) so audit_logs stays bounded.
+func (s *Store) PruneAuditLogs(ctx context.Context, cutoff time.Time, maxRows int) (int64, error) {
+	if s.schemaVer > 0 && s.schemaVer < 49 {
+		return 0, nil
+	}
+	var total int64
+	if !cutoff.IsZero() {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM audit_logs WHERE created_at < ?`, cutoff.Unix())
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	if maxRows > 0 {
+		res, err := s.db.ExecContext(ctx, `DELETE FROM audit_logs WHERE id <= (
+			SELECT id FROM audit_logs ORDER BY id DESC LIMIT 1 OFFSET ?
+		)`, maxRows)
+		if err != nil {
+			return total, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	return total, nil
 }
 
 // ------------------------------------------------------------------ persistent anti-replay tickets

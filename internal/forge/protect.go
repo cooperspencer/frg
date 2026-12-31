@@ -95,22 +95,33 @@ func (f *Forge) protectAccess(ctx context.Context, actor *store.User, r *store.R
 }
 
 // PushHook returns the git config and environment that make a push to r
-// enforce its rules; both are empty for repositories without rules.
+// enforce disallowed refs (refs/replace/*, refs/pull/*, HEAD), live user
+// suspension/access checks, and branch/tag protection rules inside pre-receive.
 func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) (config, env []string, err error) {
 	rules, err := f.rules(ctx, r)
-	if err != nil || len(rules) == 0 {
+	if err != nil {
 		return nil, nil, err
 	}
 	if !f.HooksReady() {
-		return nil, nil, errors.New("push refused: protection hook unavailable")
+		if len(rules) > 0 {
+			return nil, nil, errors.New("push refused: protection hook unavailable")
+		}
+		return nil, nil, nil
 	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
-	env = protect.HookEnv(rules, f.protectAccess(ctx, actor, r), hint)
-	for _, rule := range rules {
-		if rule.RequireSigned {
-			env = append(env, protect.EnvDB+"="+dbPath(f.Cfg))
-			break
+	access := f.protectAccess(ctx, actor, r)
+	env = protect.HookEnv(rules, access, hint)
+	env = append(env,
+		protect.EnvDB+"="+dbPath(f.Cfg),
+		fmt.Sprintf("%s=%d", protect.EnvRepoID, r.ID),
+	)
+	if actor != nil {
+		env = append(env, fmt.Sprintf("%s=%d", protect.EnvActorID, actor.ID))
+		grantAdmin := "1"
+		if actor.Grant != nil && (actor.Grant.Cap() < store.AccessAdmin || !actor.Grant.Covers(r.Owner, r.Name)) {
+			grantAdmin = "0"
 		}
+		env = append(env, protect.EnvGrantAdmin+"="+grantAdmin)
 	}
 	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env, nil
 }
@@ -120,11 +131,12 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 func (f *Forge) checkSigned(ctx context.Context, r *store.Repo, rules []protect.Rule, access string, u protect.Update) error {
 	git := func(stdin []byte, args ...string) ([]byte, error) {
 		c := exec.CommandContext(ctx, "git", append([]string{"--git-dir", f.RepoPath(r)}, args...)...)
-		c.Env = append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0")
+		c.Env = append(gitx.CleanEnv(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 		c.Stdin = bytes.NewReader(stdin)
 		return c.Output()
 	}
-	return protect.CheckSigned(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) })
+	caseFold := protect.IsCaseInsensitiveDir(f.RepoPath(r))
+	return protect.CheckSignedFold(rules, access, u, git, func() (*sigverify.Keyring, error) { return f.LoadKeyring(ctx) }, caseFold)
 }
 
 // checkTag applies the rules to a tag the server creates (old is ZeroSHA) or
@@ -156,7 +168,8 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	if name == r.DefaultBranch {
+	caseFold := protect.IsCaseInsensitiveDir(f.RepoPath(r))
+	if name == r.DefaultBranch || (caseFold && strings.EqualFold(name, r.DefaultBranch)) {
 		return fmt.Errorf("cannot delete the default branch")
 	}
 	if r.Mirror {
@@ -172,7 +185,7 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 	if err != nil {
 		return err
 	}
-	if err := protect.CheckPush(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: protect.ZeroSHA, Ref: ref}, nil); err != nil {
+	if err := protect.CheckPushFold(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: protect.ZeroSHA, Ref: ref}, nil, caseFold); err != nil {
 		return err
 	}
 	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: old, New: gitx.ZeroSHA},
@@ -208,14 +221,16 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 		out = append(out, fmt.Sprintf("only repository admins may merge into %s", i.PR.BaseBranch))
 	}
 	if rule.Approvals > 0 {
-		// Nobody approves their own changes: not the author, and not whoever
-		// pushed the latest commits to somebody else's pull request.
+		// Nobody approves their own changes: not the author, and not anyone who
+		// pushed commits to this pull request.
 		n, why := 0, ""
 		for _, u := range st.Approvals {
-			switch u {
-			case i.Author:
-			case st.Pusher:
+			switch {
+			case u == i.Author:
+			case u == st.Pusher:
 				why = fmt.Sprintf(" (%s pushed the latest commits, so their approval doesn't count)", u)
+			case st.AllPushers[u]:
+				why = fmt.Sprintf(" (%s pushed commits to this pull request, so their approval doesn't count)", u)
 			default:
 				n++
 			}

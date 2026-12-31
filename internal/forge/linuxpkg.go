@@ -306,6 +306,10 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 		os.Remove(tmp)
 		return nil, nil, err
 	}
+	if len(metaJSON) > 4<<20 {
+		os.Remove(tmp)
+		return nil, nil, fmt.Errorf("rpm metadata exceeds maximum size (4 MB)")
+	}
 	digest, size, err := f.HashFile(tmp, "")
 	if err != nil {
 		os.Remove(tmp)
@@ -317,6 +321,10 @@ func (f *Forge) UploadRPM(ctx context.Context, actor PkgActor, owner *store.User
 	var replacedDigest string
 	var replacedSize int64
 	if old, err := f.Store.LinuxFileRPM(ctx, owner.ID, group, meta.Arch, meta.Filename()); err == nil {
+		if old.PackageName != meta.Name {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: filename %s collides with existing package %s", store.ErrExists, meta.Filename(), old.PackageName)
+		}
 		if !replace {
 			os.Remove(tmp)
 			return nil, nil, fmt.Errorf("%w: %s/%s %s (%s); delete it first", store.ErrExists, owner.Name, meta.Name, meta.FullVersion(), meta.Arch)
@@ -397,6 +405,10 @@ func (f *Forge) UploadAlpine(ctx context.Context, actor PkgActor, owner *store.U
 	var replacedDigest string
 	var replacedSize int64
 	if old, err := f.Store.LinuxFileAlpine(ctx, owner.ID, branch, repo, meta.Arch, meta.Filename()); err == nil {
+		if old.PackageName != meta.Name {
+			os.Remove(tmp)
+			return nil, nil, fmt.Errorf("%w: filename %s collides with existing package %s", store.ErrExists, meta.Filename(), old.PackageName)
+		}
 		if !replace {
 			os.Remove(tmp)
 			return nil, nil, fmt.Errorf("%w: %s/%s %s (%s/%s/%s); delete it first", store.ErrExists, owner.Name, meta.Name, meta.Version, branch, repo, meta.Arch)

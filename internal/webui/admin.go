@@ -124,7 +124,7 @@ func (u *UI) saveUser(w http.ResponseWriter, r *http.Request) error {
 	if x.IsOrg && do != "rename" && do != "delete" && do != "pkg-quota" {
 		return errors.New("an organization has no keys and can't be an admin")
 	}
-	if do == "key" || do == "delete-key" || do == "admin" || do == "mfa" || do == "suspend" || do == "unsuspend" || do == "revoke-sessions" || do == "revoke-tokens" || do == "delete" { // sensitive account controls
+	if do == "key" || do == "delete-key" || do == "gpg" || do == "rename" || do == "admin" || do == "mfa" || do == "suspend" || do == "unsuspend" || do == "revoke-sessions" || do == "revoke-tokens" || do == "delete" { // sensitive account controls
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (u *UI) runners(w http.ResponseWriter, r *http.Request) error {
 
 func (u *UI) saveRunner(w http.ResponseWriter, r *http.Request) error {
 	ctx, me, do := r.Context(), viewer(r), r.PostFormValue("do")
-	if do == "create" || do == "reg-token" || do == "rotate" || do == "delete" {
+	if do == "create" || do == "reg-token" || do == "rotate" || do == "delete" || do == "access" || do == "labels" || do == "enable" || do == "disable" || do == "drain" || do == "undrain" {
 		if err := u.fresh(r); err != nil {
 			return err
 		}

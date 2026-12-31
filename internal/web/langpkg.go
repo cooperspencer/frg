@@ -300,6 +300,7 @@ func (s *Server) pypiDispatch(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, store.ErrNotFound)
 			return
 		}
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		normName, files, err := s.F.PyPISimpleProject(r.Context(), a, owner, name)
 		if err != nil {
 			writeLangErr(w, a, false, err)

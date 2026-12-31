@@ -132,23 +132,74 @@ type RestoreOptions struct {
 	WithoutKey bool   // do without
 }
 
-// Restore fills cfg's data directory, which must be empty, from a backup, and
-// allowedRestoreEntry enforces a strict allowlist of paths permitted in a
-// backup archive, preventing injection of pushes/*.json, hooks/*, or secret
-// keys when BackupInfo.Keys is false.
+// allowedRestoreEntry enforces a strict allowlist of normalized paths permitted
+// in a backup archive, preventing internal ".." traversal bypasses (e.g.
+// repos/../secret.key), injection of pushes/*.json, hooks/*, bare-repo
+// hooks/alternates, or secret keys when BackupInfo.Keys is false.
 func allowedRestoreEntry(name string, allowKeys bool) bool {
-	if name == "frg.db" {
+	cleaned, err := storage.CleanKey(name)
+	if err != nil || cleaned != name {
+		return false
+	}
+	if name == "frg.db" || name == "mirrors_known_hosts" {
 		return true
 	}
 	if allowKeys && (name == "secret.key" || name == "ssh_host_ed25519" || name == "ssh_host_ed25519.pub") {
 		return true
 	}
-	for _, prefix := range []string{"repos/", "packages/", "lfs/", "artifacts/", "caches/", "logs/", "avatars/"} {
+	if strings.HasPrefix(name, "repos/") {
+		// Reject repository-local hooks and object alternates on restore.
+		if strings.Contains(name, ".git/hooks/") || strings.HasSuffix(name, ".git/objects/info/alternates") {
+			return false
+		}
+		return true
+	}
+	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/", "logs/", "avatars/"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
 	}
 	return false
+}
+
+// validateRestoredGitConfig rejects bare-repository git config files containing
+// command-execution or external-include directives that git could execute
+// automatically during verification or normal operations.
+func validateRestoredGitConfig(b []byte) error {
+	if len(b) > 256<<10 {
+		return errors.New("restored git config exceeds 256 KiB")
+	}
+	var section string
+	for _, rawLine := range strings.Split(string(b), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.TrimSpace(line[1 : len(line)-1]))
+			if idx := strings.IndexAny(section, " \t\""); idx >= 0 {
+				section = section[:idx]
+			}
+			switch section {
+			case "include", "includeif", "alias", "filter", "credential", "diff", "merge", "gpg", "url":
+				return fmt.Errorf("disallowed git config section [%s] in backup archive", section)
+			}
+			continue
+		}
+		k, _, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(k))
+		switch key {
+		case "fsmonitor", "sshcommand", "alternaterefscommand", "hookspath",
+			"askpass", "editor", "pager", "textconv", "command", "driver",
+			"smudge", "clean", "process", "uploadpack", "receivepack",
+			"proxy", "helper", "program", "external":
+			return fmt.Errorf("disallowed git config key %q in backup archive", key)
+		}
+	}
+	return nil
 }
 
 func isObjectStoreEntry(name string) bool {
@@ -227,7 +278,20 @@ func Restore(ctx context.Context, cfg *config.Config, log zerolog.Logger, r io.R
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(f, r)
+		if strings.HasPrefix(h.Name, "repos/") && strings.HasSuffix(h.Name, ".git/config") {
+			cfgBytes, rerr := io.ReadAll(io.LimitReader(r, (256<<10)+1))
+			if rerr != nil {
+				f.Close()
+				return rerr
+			}
+			if verr := validateRestoredGitConfig(cfgBytes); verr != nil {
+				f.Close()
+				return verr
+			}
+			_, err = f.Write(cfgBytes)
+		} else {
+			_, err = io.Copy(f, r)
+		}
 		if err = errors.Join(err, f.Close()); err != nil {
 			return err
 		}

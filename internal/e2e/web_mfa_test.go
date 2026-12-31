@@ -319,6 +319,7 @@ func TestWebAppCodes(t *testing.T) {
 	b.ok("add key", 200, "/-/account/keys")(b.post("/-/account/keys", "do", "add", "key", pubKey(t, "mine"), "access", "full"))
 
 	// guessing is limited, also over several links
+	e.f.DisableRateLimit = true
 	n, step = first()
 	for range 10 {
 		n.post("/-/login", "step", step, "code", "000000")

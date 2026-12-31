@@ -237,6 +237,9 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 			return err
 		}
 		d.NewHook, d.Secret = newHookForm(&store.Webhook{Events: []string{"push"}, Active: true}), secret
+		if secret != "" {
+			noStore(w)
+		}
 	default:
 		return store.ErrNotFound
 	}
@@ -250,6 +253,11 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	at := p.Repo.Path() + "/settings"
 	section, do := r.PathValue("section"), r.PostFormValue("do")
+	if section == "secrets" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || (section == "" && do == "delete") {
+		if err := u.fresh(r); err != nil {
+			return err
+		}
+	}
 	switch section {
 	case "":
 		switch do {

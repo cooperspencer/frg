@@ -70,6 +70,7 @@ func (f *Forge) SetCollaborator(ctx context.Context, actor *store.User, r *store
 	if err := f.Store.SetCollaborator(ctx, r.ID, u.ID, role); err != nil {
 		return err
 	}
+	f.AuditEvent(ctx, actor, "repo.collaborator.set", r.FullName(), "ok", "", fmt.Sprintf("user=%s role=%s", u.Name, role))
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "access", fmt.Sprintf("%s granted %s %s access", actor.Name, u.Name, role))
 	return nil
 }
@@ -85,8 +86,10 @@ func (f *Forge) RemoveCollaborator(ctx context.Context, actor *store.User, r *st
 	if err := f.Store.RemoveCollaborator(ctx, r.ID, userID); err != nil {
 		return err
 	}
+	f.CloseUserDebugSessions(userID)
 	for _, c := range cs {
 		if c.User.ID == userID {
+			f.AuditEvent(ctx, actor, "repo.collaborator.remove", r.FullName(), "ok", "", "user="+c.User.Name)
 			f.Store.RecordEvent(ctx, r.ID, actor.ID, "access", fmt.Sprintf("%s removed the %s access of %s", actor.Name, c.Role, c.User.Name))
 		}
 	}
@@ -107,6 +110,7 @@ func (f *Forge) SetOrgMember(ctx context.Context, actor, org *store.User, name, 
 		return err
 	}
 	f.audit(actor).Str("org", org.Name).Str("user", u.Name).Str("role", role).Msg("organization member set")
+	f.recordAuditDB(ctx, actor, "org.member.set", org.Name, "ok", "", fmt.Sprintf("user=%s role=%s", u.Name, role))
 	return nil
 }
 
@@ -117,11 +121,13 @@ func (f *Forge) RemoveOrgMember(ctx context.Context, actor, org *store.User, use
 	if err := f.Store.RemoveOrgMember(ctx, org.ID, userID); err != nil {
 		return err
 	}
+	f.CloseUserDebugSessions(userID)
 	name := fmt.Sprint(userID)
 	if u, err := f.Store.UserByID(ctx, userID); err == nil {
 		name = u.Name
 	}
 	f.audit(actor).Str("org", org.Name).Str("user", name).Msg("organization member removed")
+	f.recordAuditDB(ctx, actor, "org.member.remove", org.Name, "ok", "", "user="+name)
 	return nil
 }
 
@@ -134,6 +140,9 @@ func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, acces
 	if err := f.Store.ChangeOwnKey(ctx, u.ID, id, access); err != nil {
 		return err
 	}
+	if access != store.KeyAccessFull {
+		f.revokeKeySessions(id)
+	}
 	f.AuditEvent(ctx, u, "ssh_key.access", u.Name, "ok", "", fmt.Sprintf("key_id=%d access=%s", id, access))
 	return nil
 }
@@ -142,6 +151,7 @@ func (f *Forge) DeleteKey(ctx context.Context, u *store.User, id int64) error {
 	if err := f.Store.ChangeOwnKey(ctx, u.ID, id, ""); err != nil {
 		return err
 	}
+	f.revokeKeySessions(id)
 	f.AuditEvent(ctx, u, "ssh_key.delete", u.Name, "ok", "", fmt.Sprintf("key_id=%d", id))
 	return nil
 }

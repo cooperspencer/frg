@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -174,10 +175,7 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	noStore(w)
 	ctx, next := r.Context(), localPath(r.PostFormValue("next"))
-	if r.PostFormValue("step") != "" {
-		return u.loginStep(w, r, next)
-	}
-	ip := forge.ClientIP(r.RemoteAddr)
+	ip := u.F.RequestIP(r)
 	if !u.F.AllowAuthRequest("login-ip", ip) {
 		u.F.AuditEvent(ctx, nil, "auth.login", "", "denied", ip, "rate limited")
 		return u.render(w, http.StatusTooManyRequests, "login", func() loginPage {
@@ -185,6 +183,9 @@ func (u *UI) loginPost(w http.ResponseWriter, r *http.Request) error {
 			d.Err = "Too many sign-in attempts. Wait a moment and try again."
 			return d
 		}())
+	}
+	if r.PostFormValue("step") != "" {
+		return u.loginStep(w, r, next)
 	}
 	if r.PostFormValue("do") == "ldap" {
 		return u.loginLDAP(w, r, next)
@@ -237,7 +238,7 @@ func (u *UI) loginLDAP(w http.ResponseWriter, r *http.Request, next string) erro
 		return store.ErrNotFound
 	}
 	ctx := r.Context()
-	ip := forge.ClientIP(r.RemoteAddr)
+	ip := u.F.RequestIP(r)
 	user := strings.TrimSpace(r.PostFormValue("username"))
 	if !u.F.AllowAuthRequest("ldap-ip", ip) || !u.F.AllowAuthRequest("ldap-user", user) {
 		u.F.AuditEvent(ctx, nil, "auth.ldap", user, "denied", ip, "rate limited")
@@ -285,7 +286,7 @@ func (u *UI) oidcStart(w http.ResponseWriter, r *http.Request) error {
 	if r.URL.Query().Get("link") == "1" {
 		return errCrossSite
 	}
-	ip := forge.ClientIP(r.RemoteAddr)
+	ip := u.F.RequestIP(r)
 	if !u.F.AllowAuthRequest("oidc-start", ip) {
 		u.F.AuditEvent(r.Context(), nil, "auth.oidc.start", provider, "denied", ip, "rate limited")
 		d := u.loginPage(r, next)
@@ -315,7 +316,7 @@ func (u *UI) oidcLink(w http.ResponseWriter, r *http.Request) error {
 	if r.PostFormValue("next") == "" {
 		next = "/-/account"
 	}
-	ip := forge.ClientIP(r.RemoteAddr)
+	ip := u.F.RequestIP(r)
 	if !u.F.AllowAuthRequest("oidc-start", ip) {
 		return forge.ErrRateLimited
 	}
@@ -325,7 +326,7 @@ func (u *UI) oidcLink(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		u.F.Log.Error().Err(err).Str("provider", provider).Msg("web ui: oidc link start failed")
-		return err
+		return errors.New("could not start account linking with that provider; try again later")
 	}
 	u.setOIDCStateCookie(w, state, 600)
 	http.Redirect(w, r, authURL, http.StatusSeeOther)
@@ -344,7 +345,7 @@ func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	stateCookie, cerr := r.Cookie(u.oidcStateCookieName())
 	u.setOIDCStateCookie(w, "", -1)
 	if cerr != nil || state == "" || subtle.ConstantTimeCompare([]byte(stateCookie.Value), []byte(store.HashToken(state))) != 1 {
-		u.F.AuditEvent(r.Context(), viewer(r), "auth.oidc.callback", provider, "denied", forge.ClientIP(r.RemoteAddr), "missing or mismatched state cookie")
+		u.F.AuditEvent(r.Context(), viewer(r), "auth.oidc.callback", provider, "denied", u.F.RequestIP(r), "missing or mismatched state cookie")
 		return u.loginFailed(w, r, "/", "Sign-in could not be verified or has expired. Please try again.")
 	}
 	if idpErr := r.URL.Query().Get("error"); idpErr != "" {
@@ -409,7 +410,7 @@ func (u *UI) logout(w http.ResponseWriter, r *http.Request) error {
 	if err := u.F.Store.DeleteWebSession(r.Context(), me.ID, sessionID(r)); err != nil {
 		return err
 	}
-	u.F.AuditEvent(r.Context(), me, "session.logout", me.Name, "ok", forge.ClientIP(r.RemoteAddr), "")
+	u.F.AuditEvent(r.Context(), me, "session.logout", me.Name, "ok", u.F.RequestIP(r), "")
 	u.setCookie(w, "", -1)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 	return nil
@@ -435,13 +436,15 @@ func (u *UI) sessions(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (u *UI) endSession(w http.ResponseWriter, r *http.Request) error {
+	me := viewer(r)
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		return store.ErrNotFound
 	}
-	if err := u.F.Store.DeleteWebSession(r.Context(), viewer(r).ID, id); err != nil {
+	if err := u.F.Store.DeleteWebSession(r.Context(), me.ID, id); err != nil {
 		return err
 	}
+	u.F.AuditEvent(r.Context(), me, "session.revoke", me.Name, "ok", u.F.RequestIP(r), fmt.Sprintf("session_id=%d", id))
 	http.Redirect(w, r, "/-/sessions", http.StatusSeeOther)
 	return nil
 }

@@ -83,7 +83,10 @@ func TestCommitAccounts(t *testing.T) {
 	}
 	want("two claim it, bob's key", "bob", "")
 	setMail("bob", "")
-	want("only the impostor has it", "bob", "eve")
+	// Once bob clears their account email, bob's GPG key no longer verifies
+	// bob@example.com (preventing self-asserted GPG UID email spoofing), so
+	// both commits fall back to eve while eve uniquely claims that address.
+	want("only eve has the profile email", "eve", "eve")
 	setMail("eve", "")
 
 	// commits made here, by someone without an address

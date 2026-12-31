@@ -227,6 +227,7 @@ func (f *Forge) SetRepoSecret(ctx context.Context, actor *store.User, r *store.R
 	if err := f.setSecret(ctx, store.SecretScope{RepoID: r.ID}, name, value, protected); err != nil {
 		return err
 	}
+	f.AuditEvent(ctx, actor, "secret.repo.set", r.FullName(), "ok", "", "name="+secretName(name)+protection(protected))
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s set secret %s%s", actor.Name, secretName(name), protection(protected)))
 	return nil
 }
@@ -261,6 +262,7 @@ func (f *Forge) DeleteRepoSecret(ctx context.Context, actor *store.User, r *stor
 	if err := f.deleteSecret(ctx, store.SecretScope{RepoID: r.ID}, name); err != nil {
 		return err
 	}
+	f.AuditEvent(ctx, actor, "secret.repo.delete", r.FullName(), "ok", "", "name="+secretName(name))
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed secret %s", actor.Name, secretName(name)))
 	return nil
 }
@@ -298,7 +300,11 @@ func (f *Forge) SetOwnerSecret(ctx context.Context, actor, owner *store.User, na
 	if !f.CanManageOwnerSecrets(ctx, actor, owner) {
 		return ErrForbidden
 	}
-	return f.setSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, value, protected)
+	if err := f.setSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, value, protected); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, actor, "secret.owner.set", owner.Name, "ok", "", "name="+secretName(name)+protection(protected))
+	return nil
 }
 
 // ProtectOwnerSecret is ProtectRepoSecret for a user or organization.
@@ -309,7 +315,7 @@ func (f *Forge) ProtectOwnerSecret(ctx context.Context, actor, owner *store.User
 	if err := f.protectSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name, on); err != nil {
 		return err
 	}
-	f.audit(actor).Str("owner", owner.Name).Str("secret", secretName(name)).Bool("protected", on).Msg("changed who gets a CI secret")
+	f.AuditEvent(ctx, actor, "secret.owner.protect", owner.Name, "ok", "", fmt.Sprintf("name=%s protected=%v", secretName(name), on))
 	return nil
 }
 
@@ -317,7 +323,11 @@ func (f *Forge) DeleteOwnerSecret(ctx context.Context, actor, owner *store.User,
 	if !f.CanManageOwnerSecrets(ctx, actor, owner) {
 		return ErrForbidden
 	}
-	return f.deleteSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name)
+	if err := f.deleteSecret(ctx, store.SecretScope{OwnerID: owner.ID}, name); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, actor, "secret.owner.delete", owner.Name, "ok", "", "name="+secretName(name))
+	return nil
 }
 
 func (f *Forge) OwnerSecrets(ctx context.Context, actor, owner *store.User) ([]SecretInfo, error) {

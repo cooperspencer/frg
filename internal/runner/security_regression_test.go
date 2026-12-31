@@ -78,7 +78,8 @@ func TestSecuritySafeSubmodulesBlocksSSRF(t *testing.T) {
 		want    bool
 	}{
 		{"relative", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n", true},
-		{"same-host", "[submodule \"lib\"]\n\tpath = lib\n\turl = http://127.0.0.1:23232/a/b.git\n", true},
+		{"same-origin", "[submodule \"lib\"]\n\tpath = lib\n\turl = http://127.0.0.1:23232/a/b.git\n", true},
+		{"same-host-different-port", "[submodule \"docker\"]\n\tpath = docker\n\turl = http://127.0.0.1:2375/containers/json\n", false},
 		{"file-scheme", "[submodule \"x\"]\n\tpath = x\n\turl = file:///etc/passwd\n", false},
 		{"metadata-ip", "[submodule \"x\"]\n\tpath = x\n\turl = http://169.254.169.254/latest/meta-data/\n", false},
 		{"private-rfc1918", "[submodule \"x\"]\n\tpath = x\n\turl = http://10.0.0.1/internal.git\n", false},
@@ -93,6 +94,41 @@ func TestSecuritySafeSubmodulesBlocksSSRF(t *testing.T) {
 		if got != tc.want {
 			t.Errorf("%s: safeSubmodules = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+func TestSecurityCheckoutHardeningAndLFSConfigSSRF(t *testing.T) {
+	t.Parallel()
+
+	env := checkoutGitEnv("https://git.example.com/org/repo.git", "dXNlcjpwYXNz")
+	joined := strings.Join(env, "\n")
+	for _, want := range []string{
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_NO_REPLACE_OBJECTS=1",
+		"http.followRedirects",
+		"lfs.url",
+		"https://git.example.com/org/repo.git/info/lfs",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("checkoutGitEnv missing %q", want)
+		}
+	}
+
+	dir := t.TempDir()
+	evilLFS := filepath.Join(dir, "evil.lfsconfig")
+	if err := os.WriteFile(evilLFS, []byte("[lfs]\n\turl = http://169.254.169.254/latest/meta-data/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if safeLFSConfig(evilLFS, "https://git.example.com/org/repo.git") {
+		t.Fatal("safeLFSConfig allowed cloud metadata URL in .lfsconfig")
+	}
+
+	okLFS := filepath.Join(dir, "ok.lfsconfig")
+	if err := os.WriteFile(okLFS, []byte("[lfs]\n\turl = https://git.example.com/org/repo.git/info/lfs\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !safeLFSConfig(okLFS, "https://git.example.com/org/repo.git") {
+		t.Fatal("safeLFSConfig rejected matching origin URL in .lfsconfig")
 	}
 }
 

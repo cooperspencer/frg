@@ -22,8 +22,9 @@ import (
 const maxPkgInfoSize = 2 << 20 // 2 MiB cap for .PKGINFO
 
 var (
-	apkNameRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
-	apkBranchRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	apkNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	apkVersionRe = regexp.MustCompile(`^[0-9][A-Za-z0-9._+~]{0,110}(-r[0-9]{1,10})?$`)
+	apkBranchRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 )
 
 // ValidAPKBranchOrRepo checks an Alpine branch, repository, or architecture segment.
@@ -203,10 +204,19 @@ func parsePKGINFO(data []byte) (*APKMeta, error) {
 		v = strings.TrimSpace(v)
 		switch k {
 		case "pkgname":
+			if m.Name != "" {
+				return nil, fmt.Errorf("duplicate apk pkgname field")
+			}
 			m.Name = v
 		case "pkgver":
+			if m.Version != "" {
+				return nil, fmt.Errorf("duplicate apk pkgver field")
+			}
 			m.Version = v
 		case "arch":
+			if m.Arch != "" {
+				return nil, fmt.Errorf("duplicate apk arch field")
+			}
 			m.Arch = v
 		case "pkgdesc":
 			m.Description = v
@@ -246,7 +256,7 @@ func parsePKGINFO(data []byte) (*APKMeta, error) {
 	if !apkNameRe.MatchString(m.Name) {
 		return nil, fmt.Errorf("invalid apk pkgname %q", m.Name)
 	}
-	if !apkNameRe.MatchString(m.Version) {
+	if !apkVersionRe.MatchString(m.Version) {
 		return nil, fmt.Errorf("invalid apk pkgver %q", m.Version)
 	}
 	if !apkBranchRe.MatchString(m.Arch) {

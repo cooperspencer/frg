@@ -193,12 +193,14 @@ func TestBranchProtection(t *testing.T) {
 		}
 	}
 
-	// --- removing the rules makes the repository hook-free again
+	// --- removing the rules still keeps the live pre-receive hook installed
+	// (enforcing refs/replace/* blocks and live suspension/access checks), while
+	// allowing deletion of the now-unprotected release/1 branch.
 	f.RemoveProtection(ctx, e.admin, r, "main")
 	f.RemoveProtection(ctx, e.admin, r, "release/*")
 	f.RemoveProtection(ctx, e.admin, r, "refs/tags/v*") // every new repository has it
-	if cfg, env, err := f.PushHook(ctx, e.admin, r); cfg != nil || env != nil || err != nil {
-		t.Errorf("hook without rules: %v %v %v", cfg, env, err)
+	if cfg, env, err := f.PushHook(ctx, e.admin, r); err != nil || len(cfg) == 0 || len(env) == 0 {
+		t.Errorf("live hook without rules: %v %v %v", cfg, env, err)
 	}
 	if out, err := push(writer, ":release/1"); err != nil {
 		t.Errorf("delete after unprotecting: %v\n%s", err, out)

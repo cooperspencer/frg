@@ -200,21 +200,30 @@ func (a *App) contentSize() (int, int) {
 }
 
 // reauth reloads the session's account before every key press, so a removed
-// key, a deleted account or lost admin rights take effect right away instead
-// of when the SSH session ends. It reports false when the session must end.
+// key, a suspended/deleted account, lost admin rights, or revoked repository
+// permissions take effect right away instead of when the SSH session ends. It
+// reports false when the session must end.
 func (a *App) reauth() bool {
 	c := a.ctx
-	if c.User == nil {
-		return true
+	if c.User != nil {
+		u, err := c.F.SessionUser(c.Ctx, c.User.ID, c.PubKey, (*store.SSHKey).AllowsTUI)
+		switch {
+		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrAccountSuspended):
+			return false
+		case err != nil:
+			return true // a database hiccup: keep what we had
+		}
+		*c.User = *u // in place: pages hold this pointer
 	}
-	u, err := c.F.SessionUser(c.Ctx, c.User.ID, c.PubKey, (*store.SSHKey).AllowsTUI)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return false
-	case err != nil:
-		return true // a database hiccup: keep what we had
+	// Re-verify access on open stack pages (e.g., if a repo became private or
+	// collaborator/org membership was revoked mid-session).
+	for len(a.stack) > 1 {
+		if rc, ok := a.stack[len(a.stack)-1].(interface{ recheck() bool }); ok && !rc.recheck() {
+			a.stack = a.stack[:len(a.stack)-1]
+			continue
+		}
+		break
 	}
-	*c.User = *u // in place: pages hold this pointer
 	return true
 }
 

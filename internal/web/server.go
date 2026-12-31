@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/cgi"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,9 +31,11 @@ import (
 )
 
 type Server struct {
-	F   *forge.Forge
-	srv *http.Server
-	ui  *webui.UI // nil unless web.enabled
+	F          *forge.Forge
+	srv        *http.Server
+	baseCtx    context.Context
+	cancelBase context.CancelFunc
+	ui         *webui.UI // nil unless web.enabled
 	// metrics counts requests and connections; nil unless metrics.enabled
 	metrics *metrics
 	// runnerState holds bounded in-memory log sequence deduplication and
@@ -47,7 +50,8 @@ type Server struct {
 const idleTimeout = 2 * time.Minute
 
 func New(f *forge.Forge) *Server {
-	s := &Server{F: f, reportSem: make(chan struct{}, 8)}
+	baseCtx, cancelBase := context.WithCancel(context.Background())
+	s := &Server{F: f, baseCtx: baseCtx, cancelBase: cancelBase, reportSem: make(chan struct{}, 8)}
 	if f.Cfg.Metrics.Enabled {
 		s.metrics = newMetrics()
 	}
@@ -58,8 +62,16 @@ func New(f *forge.Forge) *Server {
 	s.routes(mux)
 	// No ReadTimeout or WriteTimeout: pushes, clones and followed logs can
 	// take long. IdleTimeout closes kept-alive connections that wait for a
-	// next request; without it they stay open as long as the client wants.
-	s.srv = &http.Server{Addr: f.Cfg.HTTP.Listen, Handler: s.logging(s.compress(mux)), ReadHeaderTimeout: 15 * time.Second, IdleTimeout: idleTimeout}
+	// next request; BaseContext lets Shutdown cancel long-polling claims and
+	// streaming log followers immediately so handlers finish before SQLite closes.
+	s.srv = &http.Server{
+		Addr:              f.Cfg.HTTP.Listen,
+		Handler:           s.logging(s.compress(mux)),
+		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    256 << 10,
+		BaseContext:       func(net.Listener) context.Context { return s.baseCtx },
+	}
 	if s.metrics != nil {
 		s.srv.ConnState = s.metrics.connState
 	}
@@ -76,7 +88,16 @@ func (s *Server) ListenAndServe() error {
 	return err
 }
 
-func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+func (s *Server) Shutdown(ctx context.Context) error {
+	// Cancel long-lived request contexts (runner claim long-polls, FollowLog
+	// streams) first so Shutdown completes cleanly before SQLite closes.
+	s.cancelBase()
+	err := s.srv.Shutdown(ctx)
+	if err != nil {
+		_ = s.srv.Close()
+	}
+	return err
+}
 
 type statusWriter struct {
 	http.ResponseWriter
@@ -156,14 +177,18 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 		if id, attempt, ok := s.F.VerifyJobToken(tok); ok {
 			return principal{jobID: id, jobAttempt: attempt}, nil
 		}
+		ip := s.F.RequestIP(r)
+		if !s.F.AllowAuthRequest("token-fail", ip) {
+			return principal{}, forge.ErrRateLimited
+		}
 		return principal{}, errors.New("invalid job token")
 	}
 	u, err := s.F.Store.UserByToken(r.Context(), tok)
 	if errors.Is(err, store.ErrTokenExpired) || errors.Is(err, store.ErrAccountSuspended) {
 		return principal{}, err
 	} else if err != nil {
+		ip := s.F.RequestIP(r)
 		if isBasic && user != "" && s.F.Cfg.Auth.LDAP.Enabled && !isFRGTokenPrefix(tok) {
-			ip := forge.ClientIP(r.RemoteAddr)
 			if !s.F.AllowAuthRequest("ldap-ip", ip) || !s.F.AllowAuthRequest("ldap-user", user) {
 				s.F.AuditEvent(r.Context(), nil, "auth.ldap_basic", user, "denied", ip, "rate limited")
 				return principal{}, forge.ErrRateLimited
@@ -181,6 +206,9 @@ func (s *Server) authenticate(r *http.Request) (principal, error) {
 				return principal{user: lu}, nil
 			}
 			s.F.AuditEvent(r.Context(), nil, "auth.ldap_basic", user, "failed", ip, "invalid credentials")
+		} else if !s.F.AllowAuthRequest("token-fail", ip) {
+			s.F.AuditEvent(r.Context(), nil, "auth.token", "", "denied", ip, "rate limited")
+			return principal{}, forge.ErrRateLimited
 		}
 		return principal{}, errors.New("invalid token")
 	}
@@ -197,6 +225,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
+	msg := err.Error()
 	switch {
 	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled), errors.Is(err, store.ErrAccountSuspended):
 		code = http.StatusForbidden
@@ -210,10 +239,23 @@ func writeErr(w http.ResponseWriter, err error) {
 		code = http.StatusTooManyRequests
 	case errors.Is(err, forge.ErrDebugTimeout):
 		code = http.StatusGatewayTimeout
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "s3 ") && strings.Contains(msg, "<?xml") {
-		msg = "storage backend error"
+	default:
+		// Never expose internal filesystem paths, S3/network URLs, or SQLite
+		// internals to API callers; emit 500 so 5xx alerting reflects faults.
+		var pathErr *os.PathError
+		var urlErr *url.Error
+		var netErr *net.OpError
+		lower := strings.ToLower(msg)
+		switch {
+		case strings.Contains(lower, "s3 "), strings.Contains(lower, "<?xml"):
+			code = http.StatusBadGateway
+			msg = "storage backend error"
+		case errors.As(err, &pathErr), errors.As(err, &urlErr), errors.As(err, &netErr),
+			strings.Contains(lower, "sqlite"), strings.Contains(lower, "database is locked"),
+			strings.Contains(lower, "sql:"):
+			code = http.StatusInternalServerError
+			msg = "internal server error"
+		}
 	}
 	writeJSON(w, code, map[string]string{"error": msg})
 }
@@ -358,6 +400,7 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 		Env: []string{
 			"GIT_PROJECT_ROOT=" + root,
 			"GIT_HTTP_EXPORT_ALL=1",
+			"GIT_NO_REPLACE_OBJECTS=1",
 			"PATH_INFO=/" + filepath.ToSlash(rel) + rest,
 			"REMOTE_USER=" + remote,
 		},
@@ -367,11 +410,19 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	if push {
 		receivePack = "true"
 	}
-	gitCfg := []string{"receive.hideRefs=refs/pull", "http.receivepack=" + receivePack}
+	gitCfg := []string{
+		"receive.hideRefs=refs/pull",
+		"receive.hideRefs=refs/replace",
+		"http.receivepack=" + receivePack,
+	}
+	if s.F.Cfg.Git.MaxPackMB > 0 {
+		gitCfg = append(gitCfg, fmt.Sprintf("receive.maxInputSize=%dm", s.F.Cfg.Git.MaxPackMB))
+	}
 	var pu *forge.Push
 	if rest == "/git-receive-pack" {
 		if pu, err = s.F.BeginPush(ctx, pr.user, repo, isWiki); err != nil {
-			http.Error(w, err.Error(), 500)
+			s.F.Log.Error().Err(err).Str("repo", repo.FullName()).Msg("git receive-pack BeginPush failed")
+			http.Error(w, "push could not be started", http.StatusInternalServerError)
 			return
 		}
 		gitCfg = append(gitCfg, pu.Config...)
@@ -395,6 +446,12 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 			return
 		}
 		defer release()
+		if s.F.Cfg.Git.TimeoutSeconds > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
 	}
 	if pu != nil {
 		h.ServeHTTP(w, r)
@@ -449,10 +506,6 @@ func (s *Server) routes(mux *http.ServeMux) {
 		http.NotFound(w, r)
 	})
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
-		if !s.F.HooksReady() {
-			http.Error(w, "branch protection unavailable", http.StatusServiceUnavailable)
-			return
-		}
 		w.Write([]byte("ok\n"))
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {

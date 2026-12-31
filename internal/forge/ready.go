@@ -16,15 +16,31 @@ import (
 const readyFor = 5 * time.Second
 
 type readiness struct {
-	mu       sync.Mutex
+	once     sync.Once
+	sem      chan struct{} // 1-slot semaphore so callers honor ctx.Done() while waiting
 	at       time.Time
 	last     error
 	draining atomic.Bool
 }
 
+func (r *readiness) lock(ctx context.Context) bool {
+	r.once.Do(func() { r.sem = make(chan struct{}, 1) })
+	select {
+	case r.sem <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (r *readiness) unlock() { <-r.sem }
+
 // MarkDraining marks the server as shutting down so /readyz immediately
 // returns 503 to load balancers before listeners stop accepting traffic.
 func (f *Forge) MarkDraining() { f.readiness.draining.Store(true) }
+
+// Draining reports whether graceful shutdown has started.
+func (f *Forge) Draining() bool { return f.readiness.draining.Load() }
 
 // CloseDebugSessions closes any active hijacked CI interactive debug sessions.
 func (f *Forge) CloseDebugSessions() { f.debug.Close() }
@@ -37,8 +53,10 @@ func (f *Forge) Ready(ctx context.Context) error {
 	if r.draining.Load() {
 		return errors.New("server is shutting down")
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	if !r.lock(ctx) {
+		return errors.New("readiness check timed out")
+	}
+	defer r.unlock()
 	if time.Since(r.at) < readyFor {
 		return r.last
 	}

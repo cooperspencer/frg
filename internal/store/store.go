@@ -58,7 +58,7 @@ func (s *Store) clearAvatarCache() {
 }
 
 // pragmas are for every connection to the database.
-const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+const pragmas = "_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)"
 
 // sqliteURI builds a safe SQLite file: URI, escaping characters that would
 // otherwise truncate or inject URI query parameters (?, #, %).
@@ -83,11 +83,13 @@ func open(path string, prepare func(*Store, string) error) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	// Strip world-readable bits from newly created database files when DataDir
-	// relies on a permissive umask (preserving owner/group mode like 0640).
+	// Strip world-readable bits from newly created database and WAL/SHM files
+	// when DataDir relies on a permissive umask (preserving owner/group mode).
 	if path != "" && path != ":memory:" {
-		if fi, statErr := os.Stat(path); statErr == nil && fi.Mode().Perm()&0o007 != 0 {
-			_ = os.Chmod(path, fi.Mode().Perm()&0o660)
+		for _, p := range []string{path, path + "-wal", path + "-shm"} {
+			if fi, statErr := os.Stat(p); statErr == nil && fi.Mode().Perm()&0o007 != 0 {
+				_ = os.Chmod(p, fi.Mode().Perm()&0o660)
+			}
 		}
 	}
 	if s.read, err = sql.Open(driverName, sqliteURI(path, pragmas+"&_pragma=query_only(1)")); err != nil {
@@ -475,10 +477,10 @@ func (s *Store) SetEmailNotifications(ctx context.Context, userID int64, on bool
 }
 
 // SetAdmin makes a user a site admin or takes that away, but not from the
-// last one.
+// last active (non-suspended) one.
 func (s *Store) SetAdmin(ctx context.Context, userID int64, on bool) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE users SET is_admin=?1 WHERE id=?2
-		AND (?1=1 OR is_org=1 OR EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND is_org=0 AND id<>?2))`, b2i(on), userID)
+		AND (?1=1 OR is_org=1 OR EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND is_org=0 AND suspended=0 AND id<>?2))`, b2i(on), userID)
 	if err != nil {
 		return err
 	}

@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/gitx"
@@ -32,7 +33,7 @@ func (f *Forge) AddGPGKey(ctx context.Context, actor, u *store.User, armored str
 	if err != nil {
 		return nil, err
 	}
-	f.audit(actor).Str("user", u.Name).Str("key", k.Fingerprint).Msg("GPG key added")
+	f.AuditEvent(ctx, actor, "gpg_key.add", u.Name, "ok", "", "fingerprint="+k.Fingerprint)
 	return k, nil
 }
 
@@ -43,10 +44,14 @@ func (f *Forge) GPGKeys(ctx context.Context, userID int64) ([]store.GPGKey, erro
 
 // DeleteGPGKey removes one of u's GPG keys.
 func (f *Forge) DeleteGPGKey(ctx context.Context, u *store.User, keyID int64) error {
-	if u == nil || (u.Grant != nil && len(u.Grant.Repos) > 0) {
+	if u == nil || u.Suspended || (u.Grant != nil && len(u.Grant.Repos) > 0) {
 		return ErrForbidden
 	}
-	return f.Store.DeleteGPGKey(ctx, u.ID, keyID)
+	if err := f.Store.DeleteGPGKey(ctx, u.ID, keyID); err != nil {
+		return err
+	}
+	f.AuditEvent(ctx, u, "gpg_key.delete", u.Name, "ok", "", fmt.Sprintf("key_id=%d", keyID))
+	return nil
 }
 
 // LoadKeyring builds a verification keyring from all registered GPG and SSH keys,

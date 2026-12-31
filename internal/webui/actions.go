@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -736,6 +738,10 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 		d.Back = localPath(ref.RequestURI())
 	}
 	var tooBig *http.MaxBytesError
+	var pathErr *os.PathError
+	var urlErr *url.Error
+	var netErr *net.OpError
+	lower := strings.ToLower(d.Msg)
 	switch {
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound), errors.Is(err, forge.ErrNotFound):
 		u.fail(w, r, err)
@@ -749,6 +755,10 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 		if strings.HasPrefix(r.URL.Path, picturePath) {
 			d.Msg = fmt.Sprintf("The picture is larger than %d MB.", forge.MaxAvatarUpload>>20)
 		}
+	case errors.As(err, &pathErr), errors.As(err, &urlErr), errors.As(err, &netErr),
+		strings.Contains(lower, "s3 "), strings.Contains(lower, "sqlite"), strings.Contains(lower, "sql:"):
+		u.F.Log.Error().Err(err).Str("path", r.URL.Path).Msg("web ui post error")
+		d.Code, d.Msg = http.StatusInternalServerError, "Something went wrong. The server log has the details."
 	}
 	if r.Header.Get("X-Requested-With") == "fetch" {
 		http.Error(w, d.Msg, d.Code)

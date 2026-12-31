@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -21,6 +23,7 @@ type Git func(stdin []byte, args ...string) ([]byte, error)
 
 func hookGit(stdin []byte, args ...string) ([]byte, error) {
 	c := exec.Command("git", args...)
+	c.Env = append(os.Environ(), "GIT_NO_REPLACE_OBJECTS=1")
 	c.Stdin = bytes.NewReader(stdin)
 	return c.Output()
 }
@@ -32,15 +35,20 @@ const signedBatch = 1000
 // signature to a branch that requires them. The pre-receive hook checks
 // pushes with it, and the server the branches it creates itself.
 func CheckSigned(rules []Rule, access string, u Update, git Git, loadKeyring func() (*sigverify.Keyring, error)) error {
+	return CheckSignedFold(rules, access, u, git, loadKeyring, false)
+}
+
+// CheckSignedFold is CheckSigned with optional case-insensitive branch matching.
+func CheckSignedFold(rules []Rule, access string, u Update, git Git, loadKeyring func() (*sigverify.Keyring, error), caseFold bool) error {
 	branch, ok := strings.CutPrefix(u.Ref, "refs/heads/")
 	if !ok || u.New == ZeroSHA {
 		return nil
 	}
-	r, ok := Effective(rules, branch)
+	r, ok := EffectiveFold(rules, branch, caseFold)
 	if !ok || !r.RequireSigned || (access == PushAdmin && r.AdminBypass) {
 		return nil
 	}
-	shas, err := listNewCommits(git, rules, u.Old, u.New)
+	shas, err := listNewCommits(git, rules, u.Old, u.New, caseFold)
 	if err != nil {
 		return fmt.Errorf("%s is protected: could not inspect pushed commits: %v", branch, err)
 	}
@@ -91,7 +99,7 @@ func shortSHA(sha string) string {
 // signatures. For a new branch those are the ones that are neither on the
 // default branch nor on another branch that requires signatures: being on any
 // other branch or tag says nothing about a commit, anyone may push those.
-func listNewCommits(git Git, rules []Rule, oldSHA, newSHA string) ([]string, error) {
+func listNewCommits(git Git, rules []Rule, oldSHA, newSHA string, caseFold bool) ([]string, error) {
 	revs := newSHA + "\n"
 	if oldSHA != ZeroSHA && oldSHA != "" {
 		revs += "^" + oldSHA + "\n"
@@ -103,7 +111,7 @@ func listNewCommits(git Git, rules []Rule, oldSHA, newSHA string) ([]string, err
 		}
 		for _, l := range strings.Fields(string(out)) {
 			ref, isDefault := strings.CutPrefix(l, "*")
-			r, ok := Effective(rules, strings.TrimPrefix(ref, "refs/heads/"))
+			r, ok := EffectiveFold(rules, strings.TrimPrefix(ref, "refs/heads/"), caseFold)
 			if isDefault || ok && r.RequireSigned {
 				revs += "^" + ref + "\n"
 			}
@@ -154,12 +162,108 @@ func readRawCommits(git Git, shas []string) (map[string][]byte, error) {
 	return res, nil
 }
 
+func sqliteReadOnlyDSN(dbPath string) string {
+	esc := strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23").Replace(dbPath)
+	return "file:" + esc + "?_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+}
+
+// loadLivePushState re-evaluates repository mirror state, actor suspension,
+// live repository access level, and current branch/tag protection rules from
+// SQLite right before refs move in pre-receive (eliminating the BeginPush ->
+// pre-receive TOCTOU window).
+func loadLivePushState(dbPath string, repoID, actorID int64, grantAdmin bool) ([]Rule, string, error) {
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
+	if err != nil {
+		return nil, "", fmt.Errorf("could not open database: %v", err)
+	}
+	defer db.Close()
+
+	var ownerID int64
+	if err := db.QueryRow(`SELECT owner_id FROM repos WHERE id=?`, repoID).Scan(&ownerID); err != nil {
+		return nil, "", errors.New("repository no longer exists")
+	}
+	var mirror int
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM mirrors WHERE repo_id=? AND direction='pull')`, repoID).Scan(&mirror); err == nil && mirror != 0 {
+		return nil, "", errors.New("repository is a read-only pull mirror")
+	}
+
+	access := PushWrite
+	if actorID > 0 {
+		var isAdmin, suspended int
+		if err := db.QueryRow(`SELECT is_admin, suspended FROM users WHERE id=?`, actorID).Scan(&isAdmin, &suspended); err != nil {
+			return nil, "", errors.New("account no longer exists")
+		}
+		if suspended != 0 {
+			return nil, "", errors.New("account is suspended")
+		}
+		level := 0 // 0=none, 1=read, 2=write, 3=admin
+		if isAdmin != 0 || actorID == ownerID {
+			level = 3
+		} else {
+			var orgRole string
+			if err := db.QueryRow(`SELECT role FROM org_members WHERE org_id=? AND user_id=?`, ownerID, actorID).Scan(&orgRole); err == nil {
+				switch orgRole {
+				case "owner":
+					level = 3
+				case "member":
+					if level < 2 {
+						level = 2
+					}
+				}
+			}
+			var collabRole string
+			if err := db.QueryRow(`SELECT role FROM collaborators WHERE repo_id=? AND user_id=?`, repoID, actorID).Scan(&collabRole); err == nil {
+				switch collabRole {
+				case "admin":
+					level = 3
+				case "write":
+					if level < 2 {
+						level = 2
+					}
+				case "read":
+					if level < 1 {
+						level = 1
+					}
+				}
+			}
+		}
+		if level < 2 {
+			return nil, "", errors.New("permission denied: repository write access was revoked")
+		}
+		if level >= 3 && grantAdmin {
+			access = PushAdmin
+		}
+	}
+
+	rows, err := db.Query(`SELECT pattern, push, allow_force, allow_delete, approvals, checks, block_changes, admin_bypass, require_signed, merge_result
+		FROM branch_protections WHERE repo_id=? ORDER BY pattern`, repoID)
+	if err != nil {
+		return nil, "", fmt.Errorf("could not load protection rules: %v", err)
+	}
+	defer rows.Close()
+	var rules []Rule
+	for rows.Next() {
+		var r Rule
+		var checks string
+		if err := rows.Scan(&r.Pattern, &r.Push, &r.AllowForce, &r.AllowDelete, &r.Approvals, &checks, &r.BlockOnChanges, &r.AdminBypass, &r.RequireSigned, &r.MergeResult); err != nil {
+			return nil, "", fmt.Errorf("could not read protection rules: %v", err)
+		}
+		if checks != "" {
+			r.Checks = strings.Split(checks, ",")
+		}
+		rules = append(rules, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+	return rules, access, nil
+}
+
 func loadKeyringFromDB(dbPath string) (*sigverify.Keyring, error) {
 	if dbPath == "" {
 		return sigverify.NewKeyring(nil, nil), nil
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=query_only(1)&_pragma=busy_timeout(5000)", dbPath)
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +271,7 @@ func loadKeyringFromDB(dbPath string) (*sigverify.Keyring, error) {
 
 	var gpgRecs []sigverify.GPGKeyRecord
 	rows, err := db.Query(`SELECT k.user_id,u.name,u.email,k.key_id,k.fingerprint,k.subkey_ids,k.emails,k.public_key,k.expires_at
-		FROM gpg_keys k JOIN users u ON u.id=k.user_id`)
+		FROM gpg_keys k JOIN users u ON u.id=k.user_id WHERE u.suspended=0`)
 	if err != nil {
 		return nil, err
 	}
@@ -200,7 +304,7 @@ func loadKeyringFromDB(dbPath string) (*sigverify.Keyring, error) {
 
 	var sshRecs []sigverify.SSHKeyRecord
 	rows, err = db.Query(`SELECT k.user_id,u.name,u.email,k.fingerprint,k.public_key
-		FROM ssh_keys k JOIN users u ON u.id=k.user_id`)
+		FROM ssh_keys k JOIN users u ON u.id=k.user_id WHERE u.suspended=0`)
 	if err != nil {
 		return nil, err
 	}

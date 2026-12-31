@@ -11,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -43,7 +44,28 @@ type Config struct {
 		Listen string `yaml:"listen"`
 		// PublicURL is the externally reachable base URL (clone URLs, runner API).
 		PublicURL string `yaml:"public_url"`
+		// TrustedProxies lists reverse-proxy IP addresses or CIDRs whose
+		// X-Forwarded-For / X-Forwarded-Proto headers are trusted (empty = trust
+		// none, always use TCP RemoteAddr).
+		TrustedProxies []string `yaml:"trusted_proxies"`
 	} `yaml:"http"`
+
+	Git struct {
+		// MaxPackMB caps incoming git-receive-pack size via receive.maxInputSize
+		// (default 512 MB; 0 = unlimited).
+		MaxPackMB int `yaml:"max_pack_mb"`
+		// TimeoutSeconds bounds git-upload-pack / git-receive-pack / archive
+		// subprocess execution (default 900s = 15m; 0 = unlimited).
+		TimeoutSeconds int `yaml:"timeout_seconds"`
+	} `yaml:"git"`
+
+	Audit struct {
+		// KeepDays retains persistent audit_logs rows for this many days
+		// (default 90; 0 = unlimited).
+		KeepDays int `yaml:"keep_days"`
+		// MaxRows caps total rows retained in audit_logs (default 100000; 0 = unlimited).
+		MaxRows int `yaml:"max_rows"`
+	} `yaml:"audit"`
 
 	TUI struct {
 		// Enabled serves the terminal UI to interactive SSH sessions (default
@@ -187,8 +209,8 @@ type Config struct {
 
 	Pprof struct {
 		// Enabled serves Go pprof endpoints at /debug/pprof/* (default false).
-		// Readers need the metrics token or a site admin's access token with
-		// the site-admin scope. Never mounted when false.
+		// Readers strictly need a site admin's access token with the site-admin
+		// scope (metrics.token is refused). Never mounted when false.
 		Enabled bool `yaml:"enabled"`
 		// BlockRate sets runtime.SetBlockProfileRate when pprof.enabled is true
 		// (0 = disabled, default 0; e.g. 1000000 for 1 ms nanosecond sampling).
@@ -206,9 +228,11 @@ type Config struct {
 		Host string `yaml:"host"`
 		// Port is the SMTP server port (default 587).
 		Port int `yaml:"port"`
-		// Username and Password are optional SMTP PLAIN authentication credentials.
-		Username string `yaml:"username"`
-		Password string `yaml:"password"`
+		// Username, Password, and PasswordFile are optional SMTP PLAIN
+		// authentication credentials. PasswordFile (mode 0600) is preferred.
+		Username     string `yaml:"username"`
+		Password     string `yaml:"password"`
+		PasswordFile string `yaml:"password_file"`
 		// From is the sender email address (e.g. "frg@example.com" or "frg <frg@example.com>").
 		From string `yaml:"from"`
 		// TLS mode: "starttls" (default), "tls" (implicit TLS), or "none".
@@ -351,8 +375,13 @@ func Default() *Config {
 	c := &Config{Name: "frg", DataDir: "./data", AnonymousRead: true, InitialAdminName: "admin"}
 	c.SSH.Listen = ":23231"
 	c.SSH.PublicAddr = "localhost:23231"
+	c.SSH.IdleTimeout = 1800
 	c.HTTP.Listen = ":23232"
 	c.HTTP.PublicURL = "http://localhost:23232"
+	c.Git.MaxPackMB = 512
+	c.Git.TimeoutSeconds = 900
+	c.Audit.KeepDays = 90
+	c.Audit.MaxRows = 100000
 	c.TUI.Enabled = true
 	c.CI.StaleSeconds = 90
 	c.Packages.Enabled = true
@@ -415,8 +444,17 @@ func Load(path string) (*Config, error) {
 	env("FRG_SMTP_HOST", &c.SMTP.Host)
 	env("FRG_SMTP_USERNAME", &c.SMTP.Username)
 	env("FRG_SMTP_PASSWORD", &c.SMTP.Password)
+	env("FRG_SMTP_PASSWORD_FILE", &c.SMTP.PasswordFile)
 	env("FRG_SMTP_FROM", &c.SMTP.From)
 	env("FRG_SMTP_TLS", &c.SMTP.TLS)
+	if v := os.Getenv("FRG_HTTP_TRUSTED_PROXIES"); v != "" {
+		c.HTTP.TrustedProxies = nil
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				c.HTTP.TrustedProxies = append(c.HTTP.TrustedProxies, p)
+			}
+		}
+	}
 	env("FRG_AUTH_LDAP_URL", &c.Auth.LDAP.URL)
 	env("FRG_AUTH_LDAP_BIND_DN", &c.Auth.LDAP.BindDN)
 	env("FRG_AUTH_LDAP_BIND_PASSWORD_FILE", &c.Auth.LDAP.BindPasswordFile)
@@ -634,6 +672,22 @@ func (c *Config) SecurityWarnings() []string {
 	checkFilePerm("metrics.token_file", c.Metrics.TokenFile)
 	checkFilePerm("storage.s3.secret_key_file", c.Storage.S3.SecretKeyFile)
 	checkFilePerm("auth.ldap.bind_password_file", c.Auth.LDAP.BindPasswordFile)
+	checkFilePerm("smtp.password_file", c.SMTP.PasswordFile)
+	if c.AllowFirstAdmin {
+		warns = append(warns, "allow_first_admin is true; disable it once an administrator account exists")
+	}
+	if c.AllowRegistration {
+		warns = append(warns, "allow_registration is true; unknown SSH keys can self-register accounts")
+	}
+	if c.CI.AllowDebug {
+		warns = append(warns, "ci.allow_debug is true; interactive shells into running CI jobs are enabled")
+	}
+	if c.Mirror.AllowLoopback || c.Mirror.AllowPrivate {
+		warns = append(warns, "mirror.allow_loopback or mirror.allow_private is true; outbound SSRF protections are relaxed")
+	}
+	if strings.TrimSpace(c.HTTP.PublicURL) == "" {
+		warns = append(warns, "http.public_url is empty; Secure/__Host- cookies and Passkeys require an https:// public_url")
+	}
 	for _, p := range c.Auth.OIDC {
 		checkFilePerm("auth.oidc["+p.Name+"].client_secret_file", p.ClientSecretFile)
 		if strings.HasPrefix(strings.ToLower(p.Issuer), "http://") {
@@ -860,9 +914,37 @@ func (c *Config) loadMetricsToken() error {
 }
 
 func (c *Config) validateSMTP() error {
+	for _, raw := range c.HTTP.TrustedProxies {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if _, err := parseTrustedProxy(raw); err != nil {
+			return fmt.Errorf("config: invalid http.trusted_proxies entry %q: %w", raw, err)
+		}
+	}
+	if c.Git.MaxPackMB < 0 {
+		return fmt.Errorf("config: git.max_pack_mb must be >= 0, got %d", c.Git.MaxPackMB)
+	}
+	if c.Git.TimeoutSeconds < 0 {
+		return fmt.Errorf("config: git.timeout_seconds must be >= 0, got %d", c.Git.TimeoutSeconds)
+	}
+	if c.Audit.KeepDays < 0 || c.Audit.MaxRows < 0 {
+		return errors.New("config: audit.keep_days and audit.max_rows must be >= 0")
+	}
 	c.SMTP.Host = strings.TrimSpace(c.SMTP.Host)
 	c.SMTP.From = strings.TrimSpace(c.SMTP.From)
 	c.SMTP.TLS = strings.ToLower(strings.TrimSpace(c.SMTP.TLS))
+	if c.SMTP.Password == "" && c.SMTP.PasswordFile != "" {
+		b, err := os.ReadFile(c.SMTP.PasswordFile)
+		if err != nil {
+			return fmt.Errorf("config: smtp.password_file: %w", err)
+		}
+		c.SMTP.Password = strings.TrimRight(string(b), "\r\n")
+		if c.SMTP.Password == "" {
+			return fmt.Errorf("config: smtp.password_file: %s is empty", c.SMTP.PasswordFile)
+		}
+	}
 	if c.SMTP.TLS == "" {
 		c.SMTP.TLS = "starttls"
 	}
@@ -1016,7 +1098,7 @@ metrics:
   # token_file: /etc/frg/metrics.token
 pprof:
   # Optional Go pprof endpoints at /debug/pprof/* (default false).
-  # Authenticated with metrics.token or a site-admin access token.
+  # Authenticated strictly with a site-admin access token (metrics.token is refused).
   enabled: false
   block_rate: 0          # runtime.SetBlockProfileRate (0 = off; e.g. 1000000 for 1ms)
   mutex_fraction: 0      # runtime.SetMutexProfileFraction (0 = off; e.g. 5 for 1/5)
@@ -1065,4 +1147,43 @@ func (c *Config) RegistryHost() string {
 		h = h[i+3:]
 	}
 	return strings.TrimRight(h, "/")
+}
+
+func parseTrustedProxy(s string) (netip.Prefix, error) {
+	if strings.Contains(s, "/") {
+		return netip.ParsePrefix(s)
+	}
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		return netip.Prefix{}, err
+	}
+	addr = addr.Unmap()
+	bits := 32
+	if addr.Is6() {
+		bits = 128
+	}
+	return netip.PrefixFrom(addr, bits), nil
+}
+
+// IsTrustedProxy reports whether remoteAddr (host:port or bare IP) matches any
+// configured http.trusted_proxies IP/CIDR entry.
+func (c *Config) IsTrustedProxy(remoteAddr string) bool {
+	if c == nil || len(c.HTTP.TrustedProxies) == 0 {
+		return false
+	}
+	host := strings.TrimSpace(remoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, raw := range c.HTTP.TrustedProxies {
+		if pfx, err := parseTrustedProxy(strings.TrimSpace(raw)); err == nil && pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }

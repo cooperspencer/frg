@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -255,15 +256,24 @@ func (s *Store) DeliveryResult(ctx context.Context, d *Delivery, next time.Time)
 	return err
 }
 
-// Redeliver stores a copy of delivery id that is due now.
+// Redeliver stores a copy of delivery id that is due now, enforcing
+// MaxPendingDeliveries per webhook to prevent queue-flood DoS.
 func (s *Store) Redeliver(ctx context.Context, id int64) (int64, error) {
 	t := time.Now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(hook_id,repo_id,event,payload,status,next_at,redelivery_of,created_at)
-		SELECT hook_id, repo_id, event, payload, 'pending', ?, id, ? FROM webhook_deliveries WHERE id=?`, t.UnixMilli(), t.Unix(), id)
+		SELECT d.hook_id, d.repo_id, d.event, d.payload, 'pending', ?, d.id, ?
+		FROM webhook_deliveries d
+		WHERE d.id=?
+		AND (SELECT COUNT(*) FROM webhook_deliveries p WHERE p.hook_id=d.hook_id AND p.status='pending') < ?`,
+		t.UnixMilli(), t.Unix(), id, MaxPendingDeliveries)
 	if err != nil {
 		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var exists int
+		if s.read.QueryRowContext(ctx, `SELECT 1 FROM webhook_deliveries WHERE id=?`, id).Scan(&exists) == nil {
+			return 0, fmt.Errorf("too many pending deliveries for this webhook (limit %d)", MaxPendingDeliveries)
+		}
 		return 0, ErrNotFound
 	}
 	return res.LastInsertId()
@@ -288,15 +298,24 @@ func (s *Store) HasWebhooks(ctx context.Context, repoID, ownerID int64, event st
 	return n > 0, err
 }
 
-// PingDelivery stores a delivery of a ping to one webhook, due now.
+// PingDelivery stores a delivery of a ping to one webhook, due now, enforcing
+// MaxPendingDeliveries per webhook to prevent queue-flood DoS.
 func (s *Store) PingDelivery(ctx context.Context, hookID int64, payload string) (int64, error) {
 	t := time.Now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO webhook_deliveries(hook_id,repo_id,event,payload,status,next_at,created_at)
-		SELECT id, repo_id, 'ping', ?, 'pending', ?, ? FROM webhooks WHERE id=?`, payload, t.UnixMilli(), t.Unix(), hookID)
+		SELECT w.id, w.repo_id, 'ping', ?, 'pending', ?, ?
+		FROM webhooks w
+		WHERE w.id=?
+		AND (SELECT COUNT(*) FROM webhook_deliveries p WHERE p.hook_id=w.id AND p.status='pending') < ?`,
+		payload, t.UnixMilli(), t.Unix(), hookID, MaxPendingDeliveries)
 	if err != nil {
 		return 0, err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var exists int
+		if s.read.QueryRowContext(ctx, `SELECT 1 FROM webhooks WHERE id=?`, hookID).Scan(&exists) == nil {
+			return 0, fmt.Errorf("too many pending deliveries for this webhook (limit %d)", MaxPendingDeliveries)
+		}
 		return 0, ErrNotFound
 	}
 	return res.LastInsertId()

@@ -340,6 +340,10 @@ func TestSignedCommitsOnNewBranch(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
 	f := e.f
+	e.admin.Email = "admin@example.com"
+	if err := f.Store.SetProfile(ctx, e.admin.ID, e.admin.FullName, e.admin.Email); err != nil {
+		t.Fatal(err)
+	}
 	key, pub := genGPGKey(t, "Admin", "admin@example.com")
 	if _, err := f.AddGPGKey(ctx, e.admin, e.admin, pub); err != nil {
 		t.Fatal(err)

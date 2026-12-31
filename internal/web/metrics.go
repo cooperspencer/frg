@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	rtmetrics "runtime/metrics"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,11 +101,11 @@ func (s *Server) serveMetrics(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	bw := bufio.NewWriter(w)
-	s.metrics.write(bw, c)
+	s.metrics.write(bw, c, s.F.SecurityMetrics())
 	bw.Flush()
 }
 
-func (m *metrics) write(w *bufio.Writer, c *store.Counts) {
+func (m *metrics) write(w *bufio.Writer, c *store.Counts, sec forge.SecurityMetricsSnapshot) {
 	p := promWriter{w}
 	p.family("frg_build_info", "gauge", "The version of frg that is running.")
 	p.sampleInt("frg_build_info", 1, "version", Version, "goversion", runtime.Version())
@@ -131,12 +132,36 @@ func (m *metrics) write(w *bufio.Writer, c *store.Counts) {
 	p.sampleInt("frg_runners", int64(c.RunnersEnabled), "state", "enabled")
 	p.sampleInt("frg_runners", int64(c.RunnersSeen), "state", "seen")
 	p.family("frg_ci_jobs", "gauge", "Jobs that haven't finished, by status.")
-	for _, st := range []string{store.StatusBlocked, store.StatusQueued, store.StatusRunning} {
+	for _, st := range []string{store.StatusBlocked, store.StatusQueued, store.StatusRunning, store.StatusDelayed, store.StatusManual, store.StatusReview, store.StatusApproval} {
 		p.sampleInt("frg_ci_jobs", int64(c.Jobs[st]), "status", st)
 	}
 	p.family("frg_ci_runs", "gauge", "Pipeline runs that haven't finished, by status.")
-	for _, st := range []string{store.StatusPending, store.StatusRunning} {
+	for _, st := range []string{store.StatusPending, store.StatusRunning, store.StatusApproval} {
 		p.sampleInt("frg_ci_runs", int64(c.Runs[st]), "status", st)
+	}
+	p.oneInt("frg_ssh_connections_active", "gauge", "Currently open SSH connections.", sec.SSHActive)
+	if len(sec.AuthEvents) > 0 {
+		p.family("frg_auth_events_total", "counter", "Security authentication audit events by kind and outcome.")
+		keys := make([]string, 0, len(sec.AuthEvents))
+		for k := range sec.AuthEvents {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			kind, outcome, _ := strings.Cut(k, "|")
+			p.sampleUint("frg_auth_events_total", sec.AuthEvents[k], "kind", kind, "outcome", outcome)
+		}
+	}
+	if len(sec.RateLimitHits) > 0 {
+		p.family("frg_rate_limit_hits_total", "counter", "Requests rejected by built-in rate limiters, by scope.")
+		keys := make([]string, 0, len(sec.RateLimitHits))
+		for k := range sec.RateLimitHits {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			p.sampleUint("frg_rate_limit_hits_total", sec.RateLimitHits[k], "scope", k)
+		}
 	}
 	p.family("frg_db_connections", "gauge", "Open database connections by pool (one writer, several readers) and use.")
 	p.sampleInt("frg_db_connections", int64(c.Writer.InUse), "pool", "write", "use", "in_use")

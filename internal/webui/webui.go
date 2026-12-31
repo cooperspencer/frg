@@ -502,13 +502,15 @@ func (u *UI) repo(r *http.Request, tab, title string) (page, *gitx.Repo, error) 
 		}
 		return page{}, nil, store.ErrNotFound
 	}
-	full := rp.FullName()
+	rpCopy := *rp
+	rpCopy.ForkOfName = u.F.VisibleForkOf(ctx, viewer(r), rp)
+	full := rpCopy.FullName()
 	if title != "" {
 		title += " · "
 	}
 	p := u.page(r, title+full)
-	p.Repo = &repoHead{Repo: rp, Tab: tab, Access: acc, SignedIn: p.Me != nil, HasWiki: u.F.HasWiki(rp),
-		HTTPURL: u.F.Cfg.HTTPCloneURL(full), Pull: u.mirrorOf(ctx, rp), Packages: u.F.Cfg.Packages.Enabled}
+	p.Repo = &repoHead{Repo: &rpCopy, Tab: tab, Access: acc, SignedIn: p.Me != nil, HasWiki: u.F.HasWiki(&rpCopy),
+		HTTPURL: u.F.Cfg.HTTPCloneURL(full), Pull: u.mirrorOf(ctx, &rpCopy), Packages: u.F.Cfg.Packages.Enabled}
 	if p.Me != nil {
 		p.Repo.SSHURL = u.F.Cfg.SSHCloneURL(full)
 		p.Repo.Watching = u.F.Store.IsWatching(ctx, p.Me.ID, rp.ID)

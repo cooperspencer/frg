@@ -64,7 +64,10 @@ func (f *Forge) MFA(ctx context.Context, userID int64) (MFA, error) {
 // ResetMFA removes a user's second factors, for when they lost them. Users
 // may do it for themselves over SSH, site admins for everyone.
 func (f *Forge) ResetMFA(ctx context.Context, actor, target *store.User) error {
-	if actor == nil || (actor.ID != target.ID && !actor.SiteAdmin()) {
+	if actor == nil || actor.Suspended || actor.Grant != nil || target == nil {
+		return ErrForbidden
+	}
+	if actor.ID != target.ID && !actor.SiteAdmin() {
 		return ErrForbidden
 	}
 	if err := f.Store.ResetMFA(ctx, target.ID); err != nil {

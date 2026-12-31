@@ -460,21 +460,39 @@ func (s *Store) RunnerByToken(ctx context.Context, token string) (*Runner, error
 func (s *Store) RunnerSeen(ctx context.Context, id int64, version string, labels []string) {
 	every := int64(RunnerSeenEvery / time.Second)
 	if labels != nil {
-		s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1, version=?2, labels=?3 WHERE id=?4 AND (last_seen<=?1-?5 OR version<>?2 OR labels<>?3)`,
-			now(), version, strings.Join(labels, ","), id, every)
+		joined := strings.Join(labels, ",")
+		// Preserve high-risk reported labels ("shell", "docker-socket") so a
+		// compromised runner cannot clear them to bypass runnerNeedsRepos.
+		s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1, version=?2,
+			labels=trim(
+				CASE WHEN (',' || labels || ',') LIKE '%,shell,%' AND (',' || ?3 || ',') NOT LIKE '%,shell,%' THEN 'shell,' ELSE '' END ||
+				CASE WHEN (',' || labels || ',') LIKE '%,docker-socket,%' AND (',' || ?3 || ',') NOT LIKE '%,docker-socket,%' THEN 'docker-socket,' ELSE '' END ||
+				?3, ',')
+			WHERE id=?4 AND (last_seen<=?1-?5 OR version<>?2 OR labels<>?3)`,
+			now(), version, joined, id, every)
 		return
 	}
 	s.db.ExecContext(ctx, `UPDATE runners SET last_seen=?1 WHERE id=?2 AND last_seen<=?1-?3`, now(), id, every)
 }
 
 // RunnerSeenMeta updates last_seen and reported runner metadata/capabilities
-// when changed or when RunnerSeenEvery has elapsed.
+// when changed or when RunnerSeenEvery has elapsed. High-risk executor/label
+// markers ("shell", "docker-socket") are sticky once observed so a compromised
+// runner cannot downgrade its reported capabilities to bypass repository
+// allowlists.
 func (s *Store) RunnerSeenMeta(ctx context.Context, id int64, m RunnerMeta) {
 	every := int64(RunnerSeenEvery / time.Second)
 	labels := strings.Join(m.Labels, ",")
 	features := strings.Join(m.Features, ",")
 	s.db.ExecContext(ctx, `UPDATE runners
-		SET last_seen=?1, version=?2, labels=?3, features=?4, os=?5, arch=?6, executor=?7, concurrency=?8, max_memory=?9, max_cpus=?10
+		SET last_seen=?1, version=?2,
+			labels=trim(
+				CASE WHEN (',' || labels || ',') LIKE '%,shell,%' AND (',' || ?3 || ',') NOT LIKE '%,shell,%' THEN 'shell,' ELSE '' END ||
+				CASE WHEN (',' || labels || ',') LIKE '%,docker-socket,%' AND (',' || ?3 || ',') NOT LIKE '%,docker-socket,%' THEN 'docker-socket,' ELSE '' END ||
+				?3, ','),
+			features=?4, os=?5, arch=?6,
+			executor=CASE WHEN lower(executor)='shell' THEN executor ELSE ?7 END,
+			concurrency=?8, max_memory=?9, max_cpus=?10
 		WHERE id=?11 AND (last_seen<=?1-?12 OR version<>?2 OR labels<>?3 OR features<>?4 OR os<>?5 OR arch<>?6 OR executor<>?7 OR concurrency<>?8 OR max_memory<>?9 OR max_cpus<>?10)`,
 		now(), m.Version, labels, features, m.OS, m.Arch, m.Executor, m.Concurrency, m.MaxMemory, m.MaxCPUs, id, every)
 }
@@ -940,7 +958,7 @@ func (s *Store) ApproveRun(ctx context.Context, runID int64) error {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE jobs SET status = CASE WHEN needs='' AND environment='' AND trigger_json='' AND (NOT json_valid(spec) OR (
-			COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0
+			COALESCE(json_extract(spec,'$.condition'),'')='' AND COALESCE(json_extract(spec,'$.when'),'')='' AND COALESCE(json_extract(spec,'$.delay'),0)=0 AND COALESCE(json_extract(spec,'$.skip_by_paths'),0)=0
 		)) THEN 'queued' ELSE 'blocked' END
 		WHERE run_id=? AND archived=0 AND status=?`, runID, StatusApproval); err != nil {
 		return err

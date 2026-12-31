@@ -109,7 +109,8 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 		at += "/" + section
 	}
 	what := section + ":" + r.PostFormValue("do")
-	if what == "keys:add" || what == "keys:access" || what == "tokens:create" || what == "tokens:rotate" || section == "secrets" { // sensitive account controls
+	if what == "keys:add" || what == "keys:access" || what == "keys:remove" || what == "keys:gpg" || what == "keys:gpg-remove" ||
+		what == "tokens:create" || what == "tokens:rotate" || what == ":unlink" || what == ":rename" || section == "secrets" { // sensitive account controls
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -260,7 +261,12 @@ func (u *UI) signingKey(w http.ResponseWriter, r *http.Request) error {
 	if kind != store.SigningKeyPGP && kind != store.SigningKeyRSA {
 		return store.ErrNotFound
 	}
-	k, err := u.F.SigningPublicKey(r.Context(), o, kind)
+	var k *store.PkgSigningKey
+	if u.F.CanManageOwnerSecrets(r.Context(), viewer(r), o) {
+		k, err = u.F.SigningPublicKey(r.Context(), o, kind)
+	} else {
+		k, err = u.F.ExistingSigningPublicKey(r.Context(), o, kind)
+	}
 	if err != nil {
 		return err
 	}
@@ -346,6 +352,9 @@ func (u *UI) org(w http.ResponseWriter, r *http.Request) error {
 
 func (u *UI) saveOrg(w http.ResponseWriter, r *http.Request) error {
 	ctx, me := r.Context(), viewer(r)
+	if err := u.fresh(r); err != nil {
+		return err
+	}
 	o, err := u.orgOf(r)
 	if err != nil {
 		return err

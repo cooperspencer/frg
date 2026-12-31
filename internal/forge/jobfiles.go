@@ -333,6 +333,15 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 				f.Log.Warn().Err(perr).Msg("expiring old packages")
 			}
 		}
+		if f.Cfg.Audit.KeepDays > 0 || f.Cfg.Audit.MaxRows > 0 {
+			var cutoff time.Time
+			if f.Cfg.Audit.KeepDays > 0 {
+				cutoff = time.Now().AddDate(0, 0, -f.Cfg.Audit.KeepDays)
+			}
+			if _, aerr := f.Store.PruneAuditLogs(ctx, cutoff, f.Cfg.Audit.MaxRows); aerr != nil && ctx.Err() == nil {
+				f.Log.Warn().Err(aerr).Msg("pruning old audit logs")
+			}
+		}
 		if logs+artifacts+caches+reports+stoppedEnvs > 0 || expiredPkgs+prunedEnvs > 0 {
 			f.Log.Info().Int("logs", logs).Int("artifacts", artifacts).Int("caches", caches).Int("reports", reports).Int("stopped_envs", stoppedEnvs).Int64("pruned_envs", prunedEnvs).Int64("packages", expiredPkgs).Msg("deleted old logs, artifacts, caches, reports, environments and package versions")
 		}

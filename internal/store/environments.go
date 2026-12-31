@@ -627,14 +627,53 @@ func (s *Store) RejectDeployment(ctx context.Context, runID, jobID int64, actor 
 
 // DeploymentApprover re-verifies the approval grant at runner claim time,
 // including that the environment policy and secrets have not changed since
-// approval and the approver is still listed.
+// approval and the approver is still listed and not suspended.
 func (s *Store) DeploymentApprover(ctx context.Context, j *Job, r *Run, e Environment) (*User, error) {
-	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE id=(
+	return scanUser(s.read.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE suspended=0 AND id=(
 		SELECT j.approver_id FROM jobs j JOIN environments e ON e.id=j.environment_id
 		JOIN environment_approvers a ON a.environment_id=e.id AND a.user_id=j.approver_id
 		WHERE j.id=? AND j.run_id=? AND j.attempt=? AND j.archived=0 AND j.status='running' AND j.cancel_req=0
 		AND j.approved_sha=? AND e.repo_id=? AND e.id=? AND e.revision=? AND j.env_revision=e.revision)`,
 		j.ID, r.ID, j.Attempt, r.SHA, r.RepoID, e.ID, e.Revision))
+}
+
+// DeploymentApprovers returns all distinct non-suspended eligible approvers who
+// approved this deployment attempt and remain listed in environment_approvers
+// at the same environment revision and commit SHA.
+func (s *Store) DeploymentApprovers(ctx context.Context, j *Job, r *Run, e Environment) ([]*User, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT DISTINCT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.suspended, u.suspended_at, u.created_at
+		FROM jobs j
+		JOIN environments e ON e.id=j.environment_id
+		JOIN deployment_approvals da ON da.job_id=j.id
+		JOIN environment_approvers a ON a.environment_id=e.id AND a.user_id=da.user_id
+		JOIN users u ON u.id=da.user_id
+		WHERE j.id=? AND j.run_id=? AND j.attempt=? AND j.archived=0 AND j.status='running' AND j.cancel_req=0
+		AND j.approved_sha=? AND e.repo_id=? AND e.id=? AND e.revision=? AND j.env_revision=e.revision
+		AND u.suspended=0`,
+		j.ID, r.ID, j.Attempt, r.SHA, r.RepoID, e.ID, e.Revision)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*User
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Backwards-compatibility fallback for jobs approved prior to
+	// deployment_approvals tracking (when j.approver_id is set directly).
+	if len(out) == 0 && j.ApproverID != 0 {
+		if u, err := s.DeploymentApprover(ctx, j, r, e); err == nil && u != nil {
+			out = append(out, u)
+		}
+	}
+	return out, nil
 }
 
 // VerifyEnvironmentGrant re-verifies a running deployment attempt when the

@@ -140,8 +140,13 @@ func (f IssueFilter) where(repoID int64) (string, []any) {
 		q += ` AND i.state IN ('closed','merged')`
 	}
 	if f.Query != "" {
-		q += ` AND (i.title LIKE ? OR i.body LIKE ?)`
-		like := "%" + f.Query + "%"
+		query := f.Query
+		if len(query) > 256 {
+			query = query[:256]
+		}
+		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
+		q += ` AND (i.title LIKE ? ESCAPE '\' OR i.body LIKE ? ESCAPE '\')`
+		like := "%" + esc + "%"
 		args = append(args, like, like)
 	}
 	return q, args
@@ -273,6 +278,14 @@ func (s *Store) Comments(ctx context.Context, issueID int64) ([]Comment, error) 
 	return out, rows.Err()
 }
 
+// DismissPRApprovals invalidates prior approval reviews on issueID (e.g. when
+// a stacked pull request is automatically retargeted onto a different base
+// branch with stricter protection rules) while preserving comment history.
+func (s *Store) DismissPRApprovals(ctx context.Context, issueID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE comments SET commit_sha='retargeted' WHERE issue_id=? AND review='approve'`, issueID)
+	return err
+}
+
 // ------------------------------------------------------------------ releases
 
 type Release struct {
@@ -402,7 +415,7 @@ func (s *Store) notificationEmailData(ctx context.Context, eventID int64) (Event
 	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.email
 		FROM notifications n
 		JOIN users u ON u.id=n.user_id
-		WHERE n.event_id=? AND u.is_org=0 AND u.email_notifications=1 AND trim(u.email)<>''`, eventID)
+		WHERE n.event_id=? AND u.is_org=0 AND u.suspended=0 AND u.email_notifications=1 AND trim(u.email)<>''`, eventID)
 	if err != nil {
 		return Event{}, nil, err
 	}

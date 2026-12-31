@@ -1238,12 +1238,15 @@ func (s *Server) listIssues(prs bool) apiFunc {
 				return nil
 			}
 			filter.Offset, filter.Limit = from, to-from
+		} else {
+			// Cap unpaginated responses so large repositories cannot OOM the server.
+			filter.Limit = 500
 		}
 		is, err := s.F.Store.ListIssues(r.Context(), rp.ID, filter)
 		if err != nil {
 			return err
 		}
-		if filter.Limit == 0 {
+		if q.Get("limit") == "" && q.Get("page") == "" {
 			w.Header().Set("X-Total-Count", strconv.Itoa(len(is)))
 		}
 		out := []issueDTO{}
@@ -2560,7 +2563,7 @@ func (s *Server) drainRunner(w http.ResponseWriter, r *http.Request, u *store.Us
 		return store.ErrNotFound
 	}
 	if !s.F.CanManageRunner(r.Context(), u, rn) {
-		return forge.ErrForbidden
+		return store.ErrNotFound
 	}
 	if err := s.checkRunnerManageScope(u, rn); err != nil {
 		return err
@@ -2597,7 +2600,7 @@ func (s *Server) rotateRunnerToken(w http.ResponseWriter, r *http.Request, u *st
 		return store.ErrNotFound
 	}
 	if !s.F.CanManageRunner(r.Context(), u, rn) {
-		return forge.ErrForbidden
+		return store.ErrNotFound
 	}
 	if err := s.checkRunnerManageScope(u, rn); err != nil {
 		return err

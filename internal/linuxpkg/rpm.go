@@ -17,17 +17,20 @@ import (
 )
 
 const (
-	rpmLeadSize    = 96
-	rpmHeaderMax   = 32 << 20 // 32 MiB cap for RPM header store
-	rpmMaxIndexCnt = 65536
+	rpmLeadSize          = 96
+	rpmHeaderMax         = 32 << 20 // 32 MiB cap for RPM header store
+	rpmMaxIndexCnt       = 65536
+	rpmMaxFilePathsBytes = 2 << 20 // 2 MiB total cap across reconstructed file paths
+	rpmMaxSinglePathLen  = 4096
 )
 
 var (
 	rpmLeadMagic   = [4]byte{0xed, 0xab, 0xee, 0xdb}
 	rpmHeaderMagic = [4]byte{0x8e, 0xad, 0xe8, 0x01}
 
-	rpmNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
-	rpmGroupRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
+	rpmNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+	rpmVersionRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~^]{0,127}$`) // RPM spec forbids '-' in Version and Release
+	rpmGroupRe   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$`)
 )
 
 // ValidRPMGroup checks an optional RPM repository group path (empty = default root repo).
@@ -419,13 +422,13 @@ func ParseRPM(filePath string) (*RPMMeta, error) {
 	if !rpmNameRe.MatchString(m.Name) {
 		return nil, fmt.Errorf("invalid rpm Name %q", m.Name)
 	}
-	if !rpmNameRe.MatchString(m.Version) {
+	if !rpmVersionRe.MatchString(m.Version) {
 		return nil, fmt.Errorf("invalid rpm Version %q", m.Version)
 	}
-	if !rpmNameRe.MatchString(m.Release) {
+	if !rpmVersionRe.MatchString(m.Release) {
 		return nil, fmt.Errorf("invalid rpm Release %q", m.Release)
 	}
-	if !rpmNameRe.MatchString(m.Arch) {
+	if !rpmVersionRe.MatchString(m.Arch) {
 		return nil, fmt.Errorf("invalid rpm Arch %q", m.Arch)
 	}
 
@@ -434,16 +437,27 @@ func ParseRPM(filePath string) (*RPMMeta, error) {
 	m.Conflicts = parseRPMDeps(hdr, rpmTagConflictName, rpmTagConflictFlags, rpmTagConflictVersion, false)
 	m.Obsoletes = parseRPMDeps(hdr, rpmTagObsoleteName, rpmTagObsoleteFlags, rpmTagObsoleteVersion, false)
 
-	// Reconstruct file paths from DIRNAMES + DIRINDEXES + BASENAMES.
+	// Reconstruct file paths from DIRNAMES + DIRINDEXES + BASENAMES, bounding
+	// per-path and total allocated bytes to prevent quadratic OOM expansion
+	// (e.g. one large dirName repeated across 65,536 baseNames).
 	dirNames := hdr.getStrings(rpmTagDirNames)
 	dirIndexes := hdr.getUint32s(rpmTagDirIndexes)
 	baseNames := hdr.getStrings(rpmTagBaseNames)
 	fileModes := hdr.getUint16s(rpmTagFileModes)
 	fileFlags := hdr.getUint32s(rpmTagFileFlags)
+	var totalPathBytes int
 	for i, base := range baseNames {
 		var dir string
 		if i < len(dirIndexes) && int(dirIndexes[i]) < len(dirNames) {
 			dir = dirNames[dirIndexes[i]]
+		}
+		pathLen := len(dir) + len(base)
+		if pathLen > rpmMaxSinglePathLen {
+			return nil, fmt.Errorf("rpm file path exceeds maximum length (%d bytes)", rpmMaxSinglePathLen)
+		}
+		totalPathBytes += pathLen
+		if totalPathBytes > rpmMaxFilePathsBytes {
+			return nil, fmt.Errorf("rpm file list exceeds maximum total size (%d bytes)", rpmMaxFilePathsBytes)
 		}
 		typ := ""
 		if i < len(fileFlags) && fileFlags[i]&(1<<6) != 0 { // RPMFILE_GHOST

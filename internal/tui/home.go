@@ -364,7 +364,7 @@ func accountTab(ctx *Ctx) *Tab {
 					case "secret":
 						return f.DeleteOwnerSecret(c, ctx.User, ctx.User, it.name)
 					}
-					return f.Store.DeleteAccessToken(c, ctx.User.ID, it.id)
+					return f.RevokeAccessToken(c, ctx.User, ctx.User, it.id)
 				}, "deleted", refreshCmd)
 			})), true
 		}

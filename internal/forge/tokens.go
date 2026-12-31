@@ -20,7 +20,7 @@ type TokenSpec struct {
 
 // CreateToken creates an access token for actor and returns it (shown once).
 func (f *Forge) CreateToken(ctx context.Context, actor *store.User, spec TokenSpec) (string, error) {
-	if actor == nil || actor.Grant != nil {
+	if actor == nil || actor.IsOrg || actor.Suspended || actor.Grant != nil {
 		return "", ErrForbidden // tokens don't mint tokens
 	}
 	spec.Name = strings.TrimSpace(spec.Name)

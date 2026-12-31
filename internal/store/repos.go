@@ -172,6 +172,9 @@ func ParseAccess(s string) (Access, error) {
 
 // AccessLevel resolves the effective permission of u (nil = anonymous) on r.
 func (s *Store) AccessLevel(ctx context.Context, u *User, r *Repo) Access {
+	if u != nil && u.Suspended {
+		return AccessNone
+	}
 	if u != nil && u.Grant != nil {
 		// tokens: nothing beyond anonymous outside their repositories, and
 		// nothing beyond what their scopes can use inside
@@ -184,6 +187,9 @@ func (s *Store) AccessLevel(ctx context.Context, u *User, r *Repo) Access {
 }
 
 func (s *Store) accessLevel(ctx context.Context, u *User, r *Repo) Access {
+	if u != nil && u.Suspended {
+		return AccessNone
+	}
 	base := AccessNone
 	if !r.Private {
 		base = AccessRead
@@ -292,11 +298,13 @@ func (s *Store) IsWatching(ctx context.Context, userID, repoID int64) bool {
 // userCanReadRepoSQL evaluates whether user row `u` currently has read access
 // to repo row `r`.
 const userCanReadRepoSQL = `(
-	r.private=0
-	OR u.is_admin=1
-	OR r.owner_id=u.id
-	OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repo_id=r.id AND c.user_id=u.id)
-	OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=r.owner_id AND m.user_id=u.id)
+	u.suspended=0 AND (
+		r.private=0
+		OR u.is_admin=1
+		OR r.owner_id=u.id
+		OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repo_id=r.id AND c.user_id=u.id)
+		OR EXISTS (SELECT 1 FROM org_members m WHERE m.org_id=r.owner_id AND m.user_id=u.id)
+	)
 )`
 
 // PruneWatches removes watch subscriptions where the user no longer has read

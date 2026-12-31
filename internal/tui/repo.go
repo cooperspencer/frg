@@ -45,6 +45,17 @@ func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
 	p.top = s.summary
 	p.global = s.globalKeys
 	p.globalKeys = []Key{{"w", "watch"}, {"f", "fork"}, {"S", "search code"}}
+	p.recheckFn = func() bool {
+		cur, err := ctx.F.Store.RepoByID(ctx.Ctx, s.repo.ID)
+		if err != nil {
+			return false
+		}
+		if ctx.F.AccessLevel(ctx.Ctx, ctx.User, cur) < store.AccessRead {
+			return false
+		}
+		*s.repo = *cur
+		return true
+	}
 	return p
 }
 
@@ -66,8 +77,8 @@ func (s *repoState) summary() string {
 	if r.LFS {
 		tags = append(tags, st.Accent.Render("LFS"))
 	}
-	if r.ForkOfName != "" {
-		tags = append(tags, st.Faint.Render("⑂ fork of "+r.ForkOfName))
+	if forkOf := s.ctx.F.VisibleForkOf(s.ctx.Ctx, s.ctx.User, r); forkOf != "" {
+		tags = append(tags, st.Faint.Render("⑂ fork of "+SanitizeLine(forkOf)))
 	}
 	if s.ctx.User != nil && s.ctx.F.Store.IsWatching(s.ctx.Ctx, s.ctx.User.ID, r.ID) {
 		tags = append(tags, st.Label.Render("◉ watching"))
@@ -831,8 +842,8 @@ func (s *repoState) newPRForm(head string) Page {
 		return NewConfirm(s.ctx, "Push a branch first.", func() tea.Cmd { return nil })
 	}
 	targets := []string{s.repo.FullName()}
-	if s.repo.ForkOfName != "" {
-		targets = []string{s.repo.ForkOfName, s.repo.FullName()}
+	if forkOf := s.ctx.F.VisibleForkOf(s.ctx.Ctx, s.ctx.User, s.repo); forkOf != "" {
+		targets = []string{forkOf, s.repo.FullName()}
 	}
 	base := s.repo.DefaultBranch
 	return NewForm(s.ctx, "Open pull request", []*Field{

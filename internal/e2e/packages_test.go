@@ -58,10 +58,16 @@ func (c *reg) pushBlob(name string, data []byte) int {
 	loc := resp.Header.Get("Location")
 	half := len(data) / 2
 	resp, _ = c.do("PATCH", loc, data[:half], map[string]string{"Content-Range": fmt.Sprintf("0-%d", half-1)})
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		return resp.StatusCode
+	}
 	if resp.StatusCode != 202 || resp.Header.Get("Range") != fmt.Sprintf("0-%d", half-1) {
 		c.t.Fatalf("PATCH 1: %d range %q", resp.StatusCode, resp.Header.Get("Range"))
 	}
 	resp, _ = c.do("PATCH", resp.Header.Get("Location"), data[half:], map[string]string{"Content-Range": fmt.Sprintf("%d-%d", half, len(data)-1)})
+	if resp.StatusCode == http.StatusRequestEntityTooLarge {
+		return resp.StatusCode
+	}
 	if resp.StatusCode != 202 {
 		c.t.Fatalf("PATCH 2: %d", resp.StatusCode)
 	}

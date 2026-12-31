@@ -189,6 +189,9 @@ func (f *Forge) CheckPasskey(ctx context.Context, ticket, answer string) (*store
 	}
 	parsed, err := protocol.ParseCredentialRequestResponseBytes([]byte(answer))
 	if err != nil {
+		if errors.Is(err, store.ErrAccountSuspended) {
+			return nil, 0, store.ErrAccountSuspended
+		}
 		return nil, 0, f.passkeyErr(err)
 	}
 	var p *passkeyUser
@@ -204,6 +207,9 @@ func (f *Forge) CheckPasskey(ctx context.Context, ticket, answer string) (*store
 		return p, err
 	}, session, parsed)
 	if err != nil {
+		if errors.Is(err, store.ErrAccountSuspended) {
+			return nil, 0, store.ErrAccountSuspended
+		}
 		return nil, 0, f.passkeyErr(err)
 	}
 	if cred.Authenticator.CloneWarning {

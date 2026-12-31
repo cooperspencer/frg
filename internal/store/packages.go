@@ -207,6 +207,23 @@ func (s *Store) DeleteUpload(ctx context.Context, id string) error {
 	return err
 }
 
+// OwnerPendingUploadStats returns the number of active OCI upload sessions and
+// their combined size in bytes for ownerID.
+func (s *Store) OwnerPendingUploadStats(ctx context.Context, ownerID int64) (count int, totalBytes int64, err error) {
+	err = s.read.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(u.size), 0)
+		FROM oci_uploads u JOIN packages p ON p.id=u.package_id
+		WHERE p.owner_id=?`, ownerID).Scan(&count, &totalBytes)
+	return count, totalBytes, err
+}
+
+// TotalPendingUploadBytes returns the combined size in bytes of all active OCI
+// upload sessions across the server.
+func (s *Store) TotalPendingUploadBytes(ctx context.Context) (int64, error) {
+	var total int64
+	err := s.read.QueryRowContext(ctx, `SELECT COALESCE(SUM(size), 0) FROM oci_uploads`).Scan(&total)
+	return total, err
+}
+
 type Manifest struct {
 	PackageID     int64
 	Digest        string

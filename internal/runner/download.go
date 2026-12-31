@@ -93,6 +93,14 @@ func localPath(dir, name string) (string, error) {
 	return joined, nil
 }
 
+func maxArtifactStreamBytes(payloadBudget int64) int64 {
+	if payloadBudget <= 0 {
+		return 64 << 20
+	}
+	// Allow generous tar framing overhead (512B/file + 64 MiB) above payload budget.
+	return payloadBudget + (64 << 20)
+}
+
 // unpack extracts a .tar.gz archive with directories and regular files only,
 // verifying the gzip trailer (CRC32/ISIZE) on completion.
 func (u *unpacker) unpack(dir string, r io.Reader) error {
@@ -104,7 +112,7 @@ func (u *unpacker) unpackCompressed(dir, compression string, r io.Reader) error 
 	var closeDec func() error
 	switch strings.ToLower(strings.TrimSpace(compression)) {
 	case "zstd", "zst":
-		zr, err := zstd.NewReader(r)
+		zr, err := zstd.NewReader(r, zstd.WithDecoderMaxMemory(64<<20), zstd.WithDecoderMaxWindow(16<<20))
 		if err != nil {
 			return err
 		}
@@ -127,14 +135,25 @@ func (u *unpacker) unpackCompressed(dir, compression string, r io.Reader) error 
 			return errors.Join(derr, gz.Close())
 		}
 	}
-	tr := tar.NewReader(dec)
+	// Bound total decompressed tar stream (headers + padding + payloads) to
+	// defeat decompression bombs with zero-byte/PAX-padded entries.
+	streamLim := maxArtifactStreamBytes(u.bytes)
+	limDec := &io.LimitedReader{R: dec, N: streamLim + 1}
+	tr := tar.NewReader(limDec)
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
+			if limDec.N == 0 {
+				_ = closeDec()
+				return fmt.Errorf("artifact exceeds decompressed size limit (%d bytes)", streamLim)
+			}
 			return closeDec()
 		}
 		if err != nil {
 			_ = closeDec()
+			if limDec.N == 0 {
+				return fmt.Errorf("artifact exceeds decompressed size limit (%d bytes)", streamLim)
+			}
 			return err
 		}
 		rel, err := localPath(dir, hdr.Name)

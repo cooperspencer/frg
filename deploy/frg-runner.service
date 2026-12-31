@@ -12,14 +12,20 @@ Group=frg-runner
 SupplementaryGroups=docker
 UMask=0077
 EnvironmentFile=/etc/frg/runner.env
-ExecStart=/usr/local/bin/frg runner --token-file /etc/frg/runner.token --concurrency 2 --workdir /var/lib/frg-runner --cap-drop ALL
+ExecStart=/usr/local/bin/frg runner --token-file /etc/frg/runner.token --concurrency 2 --workdir /var/lib/frg-runner --cap-drop ALL --memory 4g --cpus 2
 Restart=always
 RestartSec=5
 # Must exceed runner drain_timeout (default 10m) so in-flight jobs finish cleanly.
 TimeoutStopSec=660s
 NoNewPrivileges=true
+CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictSUIDSGID=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/frg-runner
 

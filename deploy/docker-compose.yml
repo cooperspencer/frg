@@ -55,7 +55,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    stop_grace_period: 30s
+    stop_grace_period: 45s
     networks: [frg]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:23232/readyz"]
@@ -103,6 +103,11 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/frg-runner:/var/lib/frg-runner
+    tmpfs:
+      - /tmp
+    read_only: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 11m

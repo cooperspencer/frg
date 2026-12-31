@@ -21,6 +21,7 @@ FROM alpine:3.25 AS runner
 RUN apk add --no-cache git git-lfs docker-cli docker-cli-buildx ca-certificates && \
     adduser -D -u 1000 -h /tmp frg-runner
 COPY --from=build /frg /usr/local/bin/frg
+USER frg-runner
 ENV FRG_RUNNER_EXECUTOR=docker FRG_LOG_FORMAT=json HOME=/tmp
 ENTRYPOINT ["frg", "runner"]
 

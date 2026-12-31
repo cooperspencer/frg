@@ -373,7 +373,30 @@ func TestRunnerAttemptProtocol(t *testing.T) {
 		}
 	}
 	post("claim", "{}", 400, nil)
-	post("claim", `{"protocol":2,"labels":["docker-socket"]}`, 400, nil)
+	// A runner that reports docker-socket without a repo allowlist is refused,
+	// and cannot clear that sticky high-risk marker on a later claim.
+	sockTok, err := f.Store.CreateRunner(ctx, "sock-runner", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postAs := func(token, path, body string, want int) {
+		t.Helper()
+		req, err := http.NewRequest("POST", e.srv.URL+"/api/v1/runner/"+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: got %d want %d", path, resp.StatusCode, want)
+		}
+	}
+	postAs(sockTok, "claim", `{"protocol":2,"labels":["docker-socket"]}`, 400)
+	postAs(sockTok, "claim", `{"protocol":2,"labels":["docker"]}`, 400)
 	var p ci.JobPayload
 	post("claim", `{"protocol":2,"labels":["docker"]}`, 200, &p)
 	if p.Attempt != 1 {

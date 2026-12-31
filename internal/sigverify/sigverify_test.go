@@ -199,6 +199,7 @@ func TestVerifyGPGSubkey(t *testing.T) {
 	kr := NewKeyring([]GPGKeyRecord{{
 		UserID:      1,
 		Username:    "alice",
+		UserEmail:   "alice@example.com",
 		KeyID:       parsed.KeyID,
 		Fingerprint: parsed.Fingerprint,
 		SubkeyIDs:   parsed.SubkeyIDs,
@@ -213,6 +214,23 @@ func TestVerifyGPGSubkey(t *testing.T) {
 	v := VerifyRawCommit(raw, kr)
 	if !v.Verified || v.Reason != ReasonValid || v.Signer != "alice" {
 		t.Fatalf("subkey signature: got %+v", v)
+	}
+
+	// Regression: a GPG key with UID "alice@example.com" uploaded by a user
+	// whose account email is different (or empty) must NOT verify as valid.
+	spoofKR := NewKeyring([]GPGKeyRecord{{
+		UserID:      2,
+		Username:    "mallory",
+		UserEmail:   "mallory@evil.example",
+		KeyID:       parsed.KeyID,
+		Fingerprint: parsed.Fingerprint,
+		SubkeyIDs:   parsed.SubkeyIDs,
+		Emails:      parsed.Emails,
+		PublicKey:   parsed.PublicKey,
+	}}, nil)
+	spoofKR.Now = func() time.Time { return signTime }
+	if sv := VerifyRawCommit(raw, spoofKR); sv.Verified || sv.Reason != ReasonEmailMismatch {
+		t.Fatalf("expected unowned GPG UID email to be rejected, got %+v", sv)
 	}
 }
 
