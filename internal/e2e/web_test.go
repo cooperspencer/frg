@@ -201,7 +201,7 @@ func TestWebPages(t *testing.T) {
 		}
 	}
 
-	for _, a := range []string{"app.css", "app.js", "icon.svg"} {
+	for _, a := range []string{"app.css", "app.js", "icon-default.svg", "icon-nord.svg"} {
 		if code, body, _ := e.page("/-/assets/" + a); code != 200 || body == "" {
 			t.Errorf("asset %s: %d", a, code)
 		}

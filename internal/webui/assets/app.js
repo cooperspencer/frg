@@ -4,7 +4,10 @@
 
   // live-preview theme changes in account settings before saving
   $("[data-theme-preview]")?.addEventListener("change", (e) => {
-    document.documentElement.dataset.theme = e.target.value || e.target.dataset.themePreview;
+    const theme = e.target.value || e.target.dataset.themePreview;
+    document.documentElement.dataset.theme = theme;
+    const icon = $("link[rel=icon]");
+    icon.href = icon.href.replace(/icon-[^/]+\.svg/, `icon-${theme}.svg`);
   });
 
   // "Done." belongs to the change just made, not to a reload

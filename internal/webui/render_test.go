@@ -1,11 +1,14 @@
 package webui
 
 import (
+	"encoding/xml"
 	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/cooperspencer/frg/internal/config"
+	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
@@ -101,6 +104,36 @@ func TestThemeCSS(t *testing.T) {
 	}
 	if strings.Contains(css, "transparent") {
 		t.Error("a theme colour is missing")
+	}
+}
+
+// TestLogo: the logo is inline in the page, where it takes the theme's colours,
+// and the favicon has them built in, for every theme.
+func TestLogo(t *testing.T) {
+	u := New(&forge.Forge{Cfg: &config.Config{Name: "frg"}})
+	for _, theme := range tui.Themes {
+		w := httptest.NewRecorder()
+		if err := u.render(w, 200, "error", errorPage{page: page{Site: "frg", Theme: theme.Name, Ver: u.ver}}); err != nil {
+			t.Fatal(err)
+		}
+		body, href := w.Body.String(), "/-/assets/icon-"+theme.Name+".svg?v="+u.ver
+		if !strings.Contains(body, `<link rel="icon" href="`+href+`"`) || !strings.Contains(body, `fill="var(--accent,#FA570B)"`) {
+			t.Fatalf("%s: no logo or favicon in the page: %s", theme.Name, body)
+		}
+		w = httptest.NewRecorder()
+		u.ServeHTTP(w, httptest.NewRequest("GET", href, nil))
+		if w.Code != 200 || !strings.Contains(w.Body.String(), theme.LogoCSS()) {
+			t.Errorf("%s: favicon: %d %s", theme.Name, w.Code, w.Body)
+		}
+		if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "style-src 'unsafe-inline'") || strings.Contains(csp, "script-src") {
+			t.Errorf("%s: favicon policy %q", theme.Name, csp)
+		}
+		if err := xml.Unmarshal(w.Body.Bytes(), new(struct{})); err != nil {
+			t.Errorf("%s: favicon: %v", theme.Name, err)
+		}
+	}
+	if css := tui.DefaultTheme.LogoCSS(); !strings.Contains(css, "prefers-color-scheme:dark") {
+		t.Errorf("the default favicon doesn't follow the browser: %s", css)
 	}
 }
 

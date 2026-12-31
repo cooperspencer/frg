@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}} · {{.Site}}</title>
-<link rel="icon" href="/-/assets/icon.svg?v={{.Ver}}" type="image/svg+xml">
+<link rel="icon" href="/-/assets/icon-{{.Theme}}.svg?v={{.Ver}}" type="image/svg+xml">
 <link rel="stylesheet" href="/-/assets/app.css?v={{.Ver}}">
 <script src="/-/assets/app.js?v={{.Ver}}" defer></script>
 </head>
@@ -12,7 +12,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="top">
   <div class="wrap top-in">
-    <a class="brand" href="/"><span class="cursor" aria-hidden="true"></span>{{.Site}}</a>
+    <a class="brand" href="/">{{template "logo.svg"}}{{.Site}}</a>
     <form class="search" action="/-/search" role="search">
       <input type="search" name="q" value="{{.Query}}" placeholder="{{if .Repo}}Search code in {{.Repo.Name}}{{else}}Search code{{end}}" aria-label="Search code" data-hotkey="/">
       {{if .Repo}}<input type="hidden" name="in" value="{{.Repo.FullName}}">{{end}}
