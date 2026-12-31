@@ -4,7 +4,7 @@ name: test
 
 on:
   push:
-    branches: ["**"]
+    branches: ["main"] # pull requests test the others; both would run everything twice
     tags: ["v*"]
   pull_request: {}
   manual: true
