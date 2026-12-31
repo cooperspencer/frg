@@ -6,6 +6,7 @@ git push -u origin {{.Repo.DefaultBranch}}</pre>
 {{if .CanEdit}}<div class="acts"><a class="btn primary" href="{{path (printf "%s/new/%s" .Repo.Path .Repo.DefaultBranch)}}">Create a new file</a></div>{{end}}</div>
 {{else}}
 {{$base := printf "%s/" .Repo.Path}}
+{{if not .Ref.Path}}{{template "suggest" .}}{{end}}
 <div class="cols">
 <div class="maincol">
   <div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}<span class="grow"></span>

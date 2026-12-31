@@ -141,8 +141,13 @@ Off by default. Turn it on with `web.enabled: true` (`FRG_WEB_ENABLED=true`) and
 in a browser: `https://git.example.com/acme/api` shows a repository, and a pasted clone URL works too.
 
 - Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
-  requests (conversation, commits, files with review comments, checks), the board, pipelines with
-  live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+  requests (conversation, commits, files with review comments, checks, all pipelines with their jobs), the board,
+  pipelines with live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+- Every page of a repository says next to its name how many pipelines are running or waiting for a runner, and
+  keeps that up to date. Runs that only wait for a person, such as for a manual job, don't count.
+- After you push a branch, the repository's start page and its pull requests offer to open one for it, for a day: in
+  the parent if it is a fork, and not if the branch had one or has nothing new. The TUI's *Pull requests* tab does too.
+- Signed-in users see the version of frg at the bottom of every page.
 - Profile pictures for users and organizations, under *Settings*. The server cuts them to 256 × 256 and removes
   photo metadata such as the location; nothing is fetched from Gravatar.
 - Commits show the account of their author, here and in the TUI: whose verified signature it is, or who has
@@ -216,7 +221,7 @@ ssh -p 23231 host pr revisions acme/api 4                       # every push, in
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
 ssh -p 23231 host pr merge --method squash acme/api 4
 ssh -p 23231 host pr merge --head <full SHA> acme/api 4         # only the commit you looked at (also: pr approve)
-ssh -p 23231 host ci runs acme/api
+ssh -p 23231 host ci runs acme/api                       # --pr 4: those of pull request #4
 ssh -p 23231 host ci logs -f acme/api 17                 # stream logs of all jobs of run #17
 ssh -t -p 23231 host ci debug acme/api 17 42             # attach a debug shell to running job #42 (when ci.allow_debug is enabled)
 ssh -p 23231 host ci approve acme/api 18                 # run a held PR from a fork

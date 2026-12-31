@@ -1306,4 +1306,21 @@ WHERE instr(summary, '?') > 0 AND (
 ALTER TABLE ref_changes ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
 ALTER TABLE pipeline_runs ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
 `,
+	// 53: the runs of a pull request, newest first.
+	`
+CREATE INDEX pipeline_runs_pr ON pipeline_runs(repo_id, pr_number, id DESC) WHERE pr_number > 0;
+`,
+	// 54: which branches somebody pushed to lately, to suggest pull requests.
+	// Only those of the last day are kept.
+	`
+CREATE TABLE recent_pushes (
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	branch     TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (user_id, repo_id, branch)
+) WITHOUT ROWID;
+CREATE INDEX recent_pushes_repo ON recent_pushes(repo_id);
+CREATE INDEX recent_pushes_age ON recent_pushes(created_at);
+`,
 }

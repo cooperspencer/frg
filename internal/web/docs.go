@@ -255,7 +255,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../releases                         {tag, target?, title?, notes?}
 
 ## CI/CD
-    GET    .../runs?limit=                      includes parent_run_id, parent_repo, parent_run_number when triggered by a readable parent run
+    GET    .../runs?limit=&pr=                  pr = only those of pull request number pr, also of its earlier versions; includes parent_run_id, parent_repo, parent_run_number when triggered by a readable parent run
     POST   .../runs                             {ref?, pipeline?}   manual trigger
     GET    .../runs/{n}                         run + jobs + previous_attempts + reports; includes parent_run_id/parent_repo/parent_run_number and per-job child_run_id/child_repo/child_run_number/child_status for child and cross-project triggers; "warnings" lists parts of the pipeline file that have no effect
     POST   .../runs/{n}/approve                 run a held fork PR run (write access)

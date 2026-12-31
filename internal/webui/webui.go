@@ -286,6 +286,7 @@ func (u *UI) routes() {
 	me("POST", R+"/pulls/{n}/{action}", u.issueAction)
 	me("POST", R+"/runs", u.trigger)
 	h(R+"/runs/lint", u.lint)
+	h(R+"/runs/active", u.active)
 	h(R+"/runs/trends", u.reportTrends)
 	h(R+"/runs/{n}/jobs/{id}/spec", u.spec)
 	h(R+"/activity", u.repoActivity)
@@ -408,6 +409,9 @@ type page struct {
 	Login  string // where to sign in and come back
 	Saved  bool   // the change just made worked
 	Pkgs   bool   // the package registry is on
+	// Version of frg, for signed-in users: strangers needn't know which
+	// version's weaknesses to try.
+	Version string
 }
 
 type repoHead struct {
@@ -422,6 +426,13 @@ type repoHead struct {
 	SignedIn    bool
 	Pull        *store.Mirror // what it follows, if it is a mirror
 	Packages    bool
+	Active      activeRuns
+}
+
+// activeRuns are the pipelines at work in a repository.
+type activeRuns struct {
+	Path            string // of the repository
+	Running, Queued int
 }
 
 func (h *repoHead) IsAdmin() bool { return h.SignedIn && h.Access >= store.AccessAdmin }
@@ -446,6 +457,7 @@ func (u *UI) page(r *http.Request, title string) page {
 		Saved: r.URL.Query().Has("saved"), Pkgs: u.F.Cfg.Packages.Enabled}
 	if me != nil {
 		p.Unread = u.F.UnreadCount(r.Context(), me)
+		p.Version = Version
 	}
 	return p
 }
@@ -515,8 +527,55 @@ func (u *UI) repo(r *http.Request, tab, title string) (page, *gitx.Repo, error) 
 		p.Repo.SSHURL = u.F.Cfg.SSHCloneURL(full)
 		p.Repo.Watching = u.F.Store.IsWatching(ctx, p.Me.ID, rp.ID)
 	}
+	if p.Repo.Active, err = u.activeRuns(ctx, &rpCopy); err != nil {
+		return page{}, nil, err
+	}
 	p.Repo.Issues, p.Repo.PRs, err = u.F.Store.CountOpen(ctx, rp.ID)
 	return p, u.F.Git(rp), err
+}
+
+func (u *UI) activeRuns(ctx context.Context, rp *store.Repo) (a activeRuns, err error) {
+	a.Path = "/" + rp.FullName()
+	a.Running, a.Queued, err = u.F.Store.ActiveRuns(ctx, rp.ID)
+	return a, err
+}
+
+// active is the part of a repository's header that open pages keep up to date.
+func (u *UI) active(w http.ResponseWriter, r *http.Request) error {
+	rp, _, err := u.F.ResolveRepo(r.Context(), viewer(r), r.PathValue("owner")+"/"+r.PathValue("repo"), store.AccessRead)
+	if err != nil {
+		return err
+	}
+	a, err := u.activeRuns(r.Context(), rp)
+	if err != nil {
+		return err
+	}
+	var b bytes.Buffer
+	if err := u.pages["runs"].ExecuteTemplate(&b, "active", a); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(b.Bytes())
+	return nil
+}
+
+// suggestion is a forge.PRSuggestion with the page to open the pull request on.
+type suggestion struct {
+	forge.PRSuggestion
+	Link string
+}
+
+// suggestions are the pull requests that whoever looks at p may want to open.
+// Without them, the page is still fine.
+func (u *UI) suggestions(ctx context.Context, p page) (out []suggestion) {
+	ss, err := u.F.PRSuggestions(ctx, p.Me, p.Repo.Repo)
+	if err != nil {
+		u.F.Log.Warn().Err(err).Str("repo", p.Repo.FullName()).Msg("web ui: suggesting pull requests")
+	}
+	for _, s := range ss {
+		out = append(out, suggestion{s, escapePath("/"+s.Into+"/pulls/new") + "?" + url.Values{"head": {s.Head}}.Encode()})
+	}
+	return out
 }
 
 // ---------------------------------------------------------------- refs in URLs

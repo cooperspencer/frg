@@ -1739,8 +1739,16 @@ func (s *Server) listRuns(w http.ResponseWriter, r *http.Request, u *store.User)
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	runs, err := s.F.Store.Runs(r.Context(), rp.ID, limit)
-	if err != nil {
+	var runs []*store.Run
+	if v := r.URL.Query().Get("pr"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return fmt.Errorf("pr must be the number of a pull request")
+		}
+		if runs, err = s.F.PRRunList(r.Context(), u, rp, n, limit); err != nil {
+			return err
+		}
+	} else if runs, err = s.F.Store.Runs(r.Context(), rp.ID, limit); err != nil {
 		return err
 	}
 	out := []runDTO{}

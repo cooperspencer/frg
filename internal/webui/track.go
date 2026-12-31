@@ -67,7 +67,12 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 		Filter string
 		List   []*store.Issue
 		Total  int
+
+		Suggest []suggestion
 	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list, Total: total}
+	if prs {
+		data.Suggest = u.suggestions(r.Context(), p)
+	}
 	return u.render(w, 200, "issues", data)
 }
 
@@ -84,7 +89,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		tab = "pulls"
 	}
 	view := r.PathValue("view")
-	if view != "" && view != "commits" && view != "files" && view != "revisions" {
+	if view != "" && view != "commits" && view != "files" && view != "revisions" && view != "pipelines" {
 		return store.ErrNotFound
 	}
 	p, g, err := u.repo(r, tab, "")
@@ -131,6 +136,9 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Inter        *interdiff
 		Below, Above []*store.Issue // the stack: pull requests this one builds on, and those built on it
 		Apply        *applyForm     // to revert or cherry-pick it
+
+		Runs []forge.PRRun
+		Live bool // some of them aren't finished
 	}{page: p, Issue: i, View: view, Body: comments(i.Body, p.Repo.FullName())}
 	for _, c := range cs {
 		data.Comments = append(data.Comments, comment{c, comments(c.Body, p.Repo.FullName())})
@@ -150,6 +158,18 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	if i.IsPR {
+		if view == "pipelines" {
+			if data.Runs, err = u.F.PRRuns(ctx, p.Me, p.Repo.Repo, i); err != nil {
+				return err
+			}
+			for _, run := range data.Runs {
+				data.Live = data.Live || !store.IsTerminal(run.Status)
+			}
+			if r.URL.Query().Has("part") {
+				// an open page asks for its live part only: spare git the rest
+				return u.render(w, 200, "issue", data)
+			}
+		}
 		if data.Revisions, err = u.F.PRRevisions(ctx, p.Me, p.Repo.Repo, i); err != nil {
 			return err
 		}

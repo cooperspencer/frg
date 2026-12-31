@@ -191,15 +191,24 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 		files := newViewPane(ctx.St, "Files", s.renderFiles)
 		files.keys = []Key{{"v", "review comment"}}
 
-		checks := &Tab{Name: "Checks", List: NewList(ctx.St, Column{Title: "", Width: 1}, Column{Title: "PIPELINE", Flex: 1}, Column{Title: "RUN", Width: 6}, Column{Title: "STATUS", Width: 12}, Column{Title: "DURATION", Width: 9, Right: true})}
-		checks.List.Empty = "No pipeline runs for the head commit."
+		checks := &Tab{Name: "Pipelines", List: NewList(ctx.St, Column{Title: "", Width: 1}, Column{Title: "PIPELINE", Flex: 1}, Column{Title: "RUN", Width: 6}, Column{Title: "STATUS", Width: 12},
+			Column{Title: "JOBS", Width: 12}, Column{Title: "VERSION", Width: 16}, Column{Title: "DURATION", Width: 9, Right: true})}
+		checks.List.Empty = "No pipeline ran for this pull request."
 		checks.Load = func() []Row {
 			s.ensureLoaded()
+			runs, _ := ctx.F.PRRuns(ctx.Ctx, ctx.User, r, s.issue)
 			var rows []Row
-			if s.prs != nil {
-				for _, run := range s.prs.Checks {
-					rows = append(rows, Row{Cols: []string{ctx.St.StatusIcon(run.Status), ctx.St.Bold.Render(run.Pipeline), fmt.Sprintf("#%d", run.Number), ctx.St.StatusText(run.Status), dur(run.Duration())}, Data: run})
+			for _, run := range runs {
+				ver := run.SHA
+				if run.HeadSHA != "" {
+					ver = run.HeadSHA
 				}
+				ver = ctx.St.Faint.Render(shortSHA(ver))
+				if run.Current {
+					ver += ctx.St.Subtle.Render(" latest")
+				}
+				rows = append(rows, Row{Cols: []string{ctx.St.StatusIcon(run.Status), ctx.St.Bold.Render(run.Pipeline), fmt.Sprintf("#%d", run.Number), ctx.St.StatusText(run.Status),
+					ctx.St.JobStrip(run.Jobs), ver, dur(run.Duration())}, Data: run.Run})
 			}
 			return rows
 		}

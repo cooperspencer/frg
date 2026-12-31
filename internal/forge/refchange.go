@@ -175,6 +175,12 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 	if err != nil {
 		return err
 	}
+	if !isTag && c.ActorID != 0 && c.MergedPR == 0 && name != r.DefaultBranch {
+		// only for a suggestion: nothing else has to wait or fail for it
+		if err := f.Store.AddRecentPush(ctx, c.ActorID, r.ID, name); err != nil {
+			f.Log.Warn().Err(err).Str("repo", r.FullName()).Msg("remembering a push")
+		}
+	}
 	f.step("push event")
 	if err := f.pushWebhook(ctx, r, c, who, commits); err != nil {
 		return err

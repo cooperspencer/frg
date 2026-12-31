@@ -56,6 +56,7 @@ type runArgs struct {
 
 type ciRunsCmd struct {
 	N    int    `short:"n" name:"limit" default:"20" help:"Number of runs."`
+	PR   int64  `name:"pr" placeholder:"N" help:"Only the runs of this pull request, also of its earlier versions."`
 	Repo string `arg:"" help:"owner/name"`
 }
 
@@ -64,7 +65,12 @@ func (x *ciRunsCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	runs, err := c.F.Store.Runs(c.Ctx, r.ID, x.N)
+	var runs []*store.Run
+	if x.PR != 0 {
+		runs, err = c.F.PRRunList(c.Ctx, c.User, r, x.PR, x.N)
+	} else {
+		runs, err = c.F.Store.Runs(c.Ctx, r.ID, x.N)
+	}
 	if err != nil {
 		return err
 	}

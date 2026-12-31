@@ -108,3 +108,53 @@ func (s *Store) SetPRBase(ctx context.Context, issueID int64, branch string) err
 	_, err := s.db.ExecContext(ctx, `UPDATE pull_requests SET base_branch=? WHERE issue_id=?`, branch, issueID)
 	return err
 }
+
+// recentPush is how long AddRecentPush is remembered.
+const recentPush = 24 * time.Hour
+
+// RecentPush is a branch that somebody pushed to lately.
+type RecentPush struct {
+	Branch string
+	At     time.Time
+}
+
+// AddRecentPush remembers for a day that a user pushed to a branch.
+func (s *Store) AddRecentPush(ctx context.Context, userID, repoID int64, branch string) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM recent_pushes WHERE created_at<?`, time.Now().Add(-recentPush).Unix()); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recent_pushes(user_id,repo_id,branch,created_at) VALUES (?,?,?,?)
+		ON CONFLICT(user_id,repo_id,branch) DO UPDATE SET created_at=excluded.created_at`, userID, repoID, branch, now())
+	return err
+}
+
+// RecentPushes returns the branches of a repository that a user pushed to in
+// the last day, newest first, without those that have an open pull request.
+func (s *Store) RecentPushes(ctx context.Context, userID, repoID int64, limit int) ([]RecentPush, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT branch, created_at FROM recent_pushes rp
+		WHERE user_id=? AND repo_id=? AND created_at>=? AND NOT EXISTS (
+			SELECT 1 FROM pull_requests p JOIN issues i ON i.id=p.issue_id
+			WHERE p.head_repo_id=rp.repo_id AND p.head_branch=rp.branch AND i.state='open')
+		ORDER BY created_at DESC, branch LIMIT ?`, userID, repoID, time.Now().Add(-recentPush).Unix(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RecentPush
+	for rows.Next() {
+		var p RecentPush
+		var at int64
+		if err := rows.Scan(&p.Branch, &at); err != nil {
+			return nil, err
+		}
+		p.At = time.Unix(at, 0)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// HadPR says whether this version of a branch was in a pull request before.
+func (s *Store) HadPR(ctx context.Context, repoID int64, branch, sha string) (had bool, err error) {
+	err = s.read.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pull_requests WHERE head_repo_id=? AND head_branch=? AND head_sha=?)`, repoID, branch, sha).Scan(&had)
+	return had, err
+}

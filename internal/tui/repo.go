@@ -28,6 +28,8 @@ type repoState struct {
 
 	readme readmeCache // README of the directory shown in the Code tab
 	langs  []forge.LanguageStat
+
+	running, queued int // pipelines at work, for the summary
 }
 
 func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
@@ -44,6 +46,8 @@ func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
 	p := NewTabPage(ctx, r.FullName(), tabs)
 	s.page = p
 	p.top = s.summary
+	s.countRuns()
+	p.onRefresh = func(refreshMsg) bool { s.countRuns(); return true }
 	p.global = s.globalKeys
 	p.globalKeys = []Key{{"w", "watch"}, {"f", "fork"}, {"S", "search code"}}
 	p.recheckFn = func() bool {
@@ -84,6 +88,12 @@ func (s *repoState) summary() string {
 	if s.ctx.User != nil && s.ctx.F.Store.IsWatching(s.ctx.Ctx, s.ctx.User.ID, r.ID) {
 		tags = append(tags, st.Label.Render("◉ watching"))
 	}
+	if s.running > 0 {
+		tags = append(tags, st.StatusRun.Render(fmt.Sprintf("● %d running", s.running)))
+	}
+	if s.queued > 0 {
+		tags = append(tags, st.Subtle.Render(fmt.Sprintf("● %d waiting for a runner", s.queued)))
+	}
 	line1 := " " + desc + "   " + strings.Join(tags, dot)
 	if r.Mirror {
 		line1 += "   " + mirrorStatus(st, s.ctx, r)
@@ -98,6 +108,10 @@ func (s *repoState) summary() string {
 	}
 	line3 := " " + st.Faint.Render("langs  ") + strings.Join(parts, dot)
 	return line1 + "\n" + line2 + "\n" + line3
+}
+
+func (s *repoState) countRuns() {
+	s.running, s.queued, _ = s.ctx.F.Store.ActiveRuns(s.ctx.Ctx, s.repo.ID)
 }
 
 func (s *repoState) globalKeys(k string) (tea.Cmd, bool) {
@@ -737,6 +751,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 	}
 	cols = append(cols, Column{Title: "AUTHOR", Width: 12}, Column{Title: "💬", Width: 3, Right: true}, Column{Title: "UPDATED", Width: 10, Right: true})
 	t := &Tab{Name: name, List: NewList(st, cols...)}
+	var suggest string // a branch just pushed, for a pull request
 	t.Header = func() string {
 		var parts []string
 		for _, sname := range []string{"open", "closed", "all"} {
@@ -746,9 +761,19 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 				parts = append(parts, st.Faint.Render(sname))
 			}
 		}
-		return " " + strings.Join(parts, " ") + st.Faint.Render("   (s to switch)")
+		h := " " + strings.Join(parts, " ") + st.Faint.Render("   (s to switch)")
+		if suggest != "" {
+			h += st.Faint.Render(" · ") + "You pushed to " + st.Accent.Render(SanitizeLine(suggest)) + st.Subtle.Render(": press n to open a pull request")
+		}
+		return h
 	}
 	t.Load = func() []Row {
+		if prs {
+			suggest = ""
+			if ss, _ := f.PRSuggestions(c, s.ctx.User, s.repo); len(ss) > 0 {
+				suggest = ss[0].Branch
+			}
+		}
 		fs := *state
 		if fs == "all" {
 			fs = ""
@@ -797,7 +822,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 				return toastErr(fmt.Errorf("sign in to participate")), true
 			}
 			if prs {
-				return push(s.newPRForm("")), true
+				return push(s.newPRForm(suggest)), true
 			}
 			return push(NewForm(s.ctx, "New issue in "+s.repo.FullName(), []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}},
 				func(v map[string]string) (tea.Cmd, error) {
