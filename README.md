@@ -145,6 +145,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   pipelines with live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
 - Every page of a repository says next to its name how many pipelines are running or waiting for a runner, and
   keeps that up to date. Runs that only wait for a person, such as for a manual job, don't count.
+- After you push a branch, the repository's start page and its pull requests offer to open one for it, for a day: in
+  the parent if it is a fork, and not if the branch had one or has nothing new. The TUI's *Pull requests* tab does too.
 - Signed-in users see the version of frg at the bottom of every page.
 - Profile pictures for users and organizations, under *Settings*. The server cuts them to 256 × 256 and removes
   photo metadata such as the location; nothing is fetched from Gravatar.

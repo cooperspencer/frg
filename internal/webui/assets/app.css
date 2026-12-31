@@ -192,6 +192,7 @@ h3{font-size:15px;margin:0}
 .auth-list{display:grid;gap:10px}
 .alert+.alert{margin-top:0}
 .saved{border-left:3px solid var(--green);padding:6px 12px;margin-bottom:16px;background:var(--bar)}
+.suggest{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;overflow-wrap:anywhere}
 .alert.info{border-color:var(--border)}
 .pop{margin:auto;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:20px;width:min(420px,calc(100vw - 32px));box-shadow:0 12px 40px #0006;text-align:left;white-space:normal;overflow-wrap:anywhere}
 .pop:popover-open{display:grid;gap:16px}

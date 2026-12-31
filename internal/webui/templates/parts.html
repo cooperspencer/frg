@@ -27,6 +27,9 @@
 {{/* pipelines at work, see also app.js */}}
 {{define "active"}}{{if .Running}}<a class="pill st st-running" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Running "pipeline"}} running</a>{{end}}{{if .Queued}}<a class="pill st st-queued" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Queued "pipeline"}} waiting for a runner</a>{{end}}{{end}}
 
+{{/* branches that somebody just pushed; an open page gets it with the pipelines of the push */}}
+{{define "suggest"}}<div id="suggest" data-ci="">{{range .Suggest}}<p class="saved suggest"><span class="grow">You pushed to <code>{{.Branch}}</code> {{template "time" .At}}.</span><a class="btn good" href="{{.Link}}">Open a pull request</a></p>{{end}}</div>{{end}}
+
 {{define "time"}}<time datetime="{{iso .}}" title="{{date .}}">{{ago .}}</time>{{end}}
 
 {{define "letter"}}<span class="av {{hue .}}" aria-hidden="true">{{initial .}}</span>{{end}}

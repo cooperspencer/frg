@@ -67,7 +67,12 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 		Filter string
 		List   []*store.Issue
 		Total  int
+
+		Suggest []suggestion
 	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list, Total: total}
+	if prs {
+		data.Suggest = u.suggestions(r.Context(), p)
+	}
 	return u.render(w, 200, "issues", data)
 }
 

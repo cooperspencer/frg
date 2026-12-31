@@ -559,6 +559,25 @@ func (u *UI) active(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// suggestion is a forge.PRSuggestion with the page to open the pull request on.
+type suggestion struct {
+	forge.PRSuggestion
+	Link string
+}
+
+// suggestions are the pull requests that whoever looks at p may want to open.
+// Without them, the page is still fine.
+func (u *UI) suggestions(ctx context.Context, p page) (out []suggestion) {
+	ss, err := u.F.PRSuggestions(ctx, p.Me, p.Repo.Repo)
+	if err != nil {
+		u.F.Log.Warn().Err(err).Str("repo", p.Repo.FullName()).Msg("web ui: suggesting pull requests")
+	}
+	for _, s := range ss {
+		out = append(out, suggestion{s, escapePath("/"+s.Into+"/pulls/new") + "?" + url.Values{"head": {s.Head}}.Encode()})
+	}
+	return out
+}
+
 // ---------------------------------------------------------------- refs in URLs
 
 // refPath is a branch, tag or commit and a path in it, as in

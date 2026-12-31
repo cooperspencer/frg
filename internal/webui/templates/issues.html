@@ -1,5 +1,5 @@
 {{define "content"}}
-{{$what := "issues"}}{{if .PRs}}{{$what = "pull requests"}}{{end}}
+{{$what := "issues"}}{{if .PRs}}{{$what = "pull requests"}}{{template "suggest" .}}{{end}}
 <div class="bar">
   <nav class="seg" aria-label="State">{{range $s := .States}}<a href="?state={{$s}}{{with $.Filter}}&amp;q={{.}}{{end}}"{{if eq $s $.State}} aria-current="page"{{end}}>{{$s}}</a>{{end}}</nav>
   <span class="grow"></span>

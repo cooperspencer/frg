@@ -323,6 +323,7 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		Release    *store.Release
 		Langs      []langBarSeg
 		CanEdit    bool
+		Suggest    []suggestion
 	}{codePage: c}
 	if c.Ref.Name == "" {
 		data.CanEdit = c.Repo.CanWrite() && !c.Repo.Mirror
@@ -357,6 +358,7 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		if ls, err := u.F.RepoLanguages(ctx, viewer(r), c.Repo.Repo, langRef); err == nil {
 			data.Langs = langBarSegments(ls)
 		}
+		data.Suggest = u.suggestions(ctx, c.page)
 	}
 	return u.render(w, 200, "tree", data)
 }

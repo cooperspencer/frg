@@ -751,6 +751,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 	}
 	cols = append(cols, Column{Title: "AUTHOR", Width: 12}, Column{Title: "💬", Width: 3, Right: true}, Column{Title: "UPDATED", Width: 10, Right: true})
 	t := &Tab{Name: name, List: NewList(st, cols...)}
+	var suggest string // a branch just pushed, for a pull request
 	t.Header = func() string {
 		var parts []string
 		for _, sname := range []string{"open", "closed", "all"} {
@@ -760,9 +761,19 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 				parts = append(parts, st.Faint.Render(sname))
 			}
 		}
-		return " " + strings.Join(parts, " ") + st.Faint.Render("   (s to switch)")
+		h := " " + strings.Join(parts, " ") + st.Faint.Render("   (s to switch)")
+		if suggest != "" {
+			h += st.Faint.Render(" · ") + "You pushed to " + st.Accent.Render(SanitizeLine(suggest)) + st.Subtle.Render(": press n to open a pull request")
+		}
+		return h
 	}
 	t.Load = func() []Row {
+		if prs {
+			suggest = ""
+			if ss, _ := f.PRSuggestions(c, s.ctx.User, s.repo); len(ss) > 0 {
+				suggest = ss[0].Branch
+			}
+		}
 		fs := *state
 		if fs == "all" {
 			fs = ""
@@ -811,7 +822,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 				return toastErr(fmt.Errorf("sign in to participate")), true
 			}
 			if prs {
-				return push(s.newPRForm("")), true
+				return push(s.newPRForm(suggest)), true
 			}
 			return push(NewForm(s.ctx, "New issue in "+s.repo.FullName(), []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}},
 				func(v map[string]string) (tea.Cmd, error) {

@@ -202,6 +202,9 @@ func TestNoTableScans(t *testing.T) {
 		"other login method":          func() { s.HasOtherLoginMethod(ctx, 1, 1) },
 		"runs of a pull request":      func() { s.RunsForPR(ctx, &Issue{ID: 1, RepoID: 1, Number: 1}, 10) },
 		"active runs of a repository": func() { s.ActiveRuns(ctx, 1) },
+		"recent pushes":               func() { s.RecentPushes(ctx, 1, 1, 3) },
+		"add recent push":             func() { s.AddRecentPush(ctx, 1, 1, "x") },
+		"had a pull request":          func() { s.HadPR(ctx, 1, "x", "y") },
 		"consume oidc state":          func() { s.ConsumeOIDCState(ctx, "state-1") },
 		"create oidc state": func() {
 			s.CreateOIDCState(ctx, "state-2", OIDCState{Provider: "sso", Nonce: "n", CodeVerifier: "v", NextURL: "/", ExpiresAt: time.Now().Add(time.Minute)})
