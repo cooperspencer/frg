@@ -28,7 +28,7 @@ p{margin:0}
 .top-in{display:flex;align-items:center;gap:20px;height:56px}
 .brand{display:flex;align-items:center;gap:8px;font:700 17px var(--mono);color:var(--text)}
 .brand:hover{text-decoration:none}
-.cursor{width:9px;height:18px;background:var(--accent)}
+.logo{width:28px;height:28px;flex:none;margin-inline:-4px}
 .search{flex:1;max-width:460px;position:relative}
 input:not([type=checkbox]):not([type=radio]),select{font:inherit;font-size:14px;color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--r);height:34px;padding:0 10px;max-width:100%}
 input::placeholder{color:var(--subtle);opacity:1}

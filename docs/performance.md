@@ -200,7 +200,7 @@ with before-and-after measurements on the same hardware (`Intel(R) N150`, `linux
    `.forge/pipelines`) on every push into a single `git ls-tree` call. Reduced `push_http`
    allocations by **20.3%** bytes and **22.3%** alloc count.
 6. **Web UI & HTTP efficiency:**
-   - Pre-gzipped static assets (`app.css`, `app.js`, `icon.svg`) at startup (`app.css` shrinks from
+   - Pre-gzipped static assets (`app.css`, `app.js`, the favicons) at startup (`app.css` shrinks from
      ~61 KB to ~9 KB on the wire with zero per-request CPU) and added a `sync.Pool`-backed gzip
      middleware for compressible HTML/JSON/text responses (skipping Git smart-HTTP, binary
      downloads, streaming logs, and `pprof`).

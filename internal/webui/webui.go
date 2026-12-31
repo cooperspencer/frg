@@ -91,10 +91,15 @@ func New(f *forge.Forge) *UI {
 	css, js := mustRead("assets/app.css"), mustRead("assets/app.js")
 	u.assets["app.css"] = makeAsset("text/css; charset=utf-8", append([]byte(tui.ThemeCSS()), css...))
 	u.assets["app.js"] = makeAsset("text/javascript; charset=utf-8", js)
-	u.assets["icon.svg"] = makeAsset("image/svg+xml", mustRead("assets/icon.svg"))
 	h := sha256.New()
 	h.Write(u.assets["app.css"].body)
 	h.Write(js)
+	logo := mustRead("assets/logo.svg")
+	for _, t := range tui.Themes {
+		icon := favicon(logo, t)
+		u.assets["icon-"+t.Name+".svg"] = makeAsset("image/svg+xml", icon)
+		h.Write(icon)
+	}
 	u.ver = hex.EncodeToString(h.Sum(nil))[:12]
 
 	names, err := fs.Glob(files, "templates/*.html")
@@ -108,7 +113,7 @@ func New(f *forge.Forge) *UI {
 			continue
 		}
 		u.pages[base] = template.Must(template.New("layout.html").Funcs(fns).
-			ParseFS(files, "templates/layout.html", "templates/parts.html", n))
+			ParseFS(files, "templates/layout.html", "templates/parts.html", "assets/logo.svg", n))
 	}
 	u.cross = http.NewCrossOriginProtection()
 	if base, err := url.Parse(f.Cfg.HTTP.PublicURL); err == nil && base.Host != "" {
@@ -119,6 +124,12 @@ func New(f *forge.Forge) *UI {
 	}
 	u.routes()
 	return u
+}
+
+// favicon is the logo in the colours of a theme. Inline in a page, the same
+// file takes them from the page's stylesheet.
+func favicon(logo []byte, t *tui.Theme) []byte {
+	return bytes.Replace(logo, []byte("</svg>"), []byte("<style>"+t.LogoCSS()+"</style></svg>"), 1)
 }
 
 func mustRead(name string) []byte {
@@ -378,6 +389,9 @@ func (u *UI) asset(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	w.Header().Set("Content-Type", a.typ)
+	if a.typ == "image/svg+xml" { // the favicons carry their colours in a <style>
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	}
 	w.Header().Add("Vary", "Accept-Encoding")
 	if r.URL.Query().Get("v") == u.ver {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")

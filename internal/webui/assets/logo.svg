@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="logo" viewBox="13 13 99.5 99.5" aria-hidden="true">
+  <path fill="var(--accent,#FA570B)" d="M37 14H88.5C92.9 14 96.5 17.6 96.5 22V103.8C96.5 108 93 111.5 88.8 111.5H48.8C44.5 111.5 41 108 41 103.8V69.2C41 67.5 39.7 66.2 38 66.2H37C32.6 66.2 29 62.6 29 58.2V22C29 17.6 32.6 14 37 14Z"/>
+  <g fill="var(--bar,#202630)">
+    <g fill="none" stroke="var(--bar,#202630)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M56.2 95V43.5C56.2 36 61.2 30.2 66.8 30.2H80.3"/>
+      <path d="M56.2 61.5H78.6"/>
+    </g>
+    <circle cx="56.2" cy="95" r="4.9"/>
+    <circle cx="56.2" cy="61.5" r="4.8"/>
+    <circle cx="56.2" cy="43.5" r="4.6"/>
+    <circle cx="80.3" cy="30.2" r="4.6"/>
+    <circle cx="78.6" cy="61.5" r="4.8"/>
+  </g>
+</svg>

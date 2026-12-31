@@ -70,6 +70,18 @@ func (t *Theme) cssVars(dark bool) string {
 	return b.String()
 }
 
+// LogoCSS sets only the colours of the logo, for the favicon: a page's
+// stylesheet doesn't reach it. The default theme follows the browser here too.
+func (t *Theme) LogoCSS() string {
+	vars := func(dark bool) string {
+		return fmt.Sprintf(":root{--accent:%s;--bar:%s}", cssHex(t.Accent.resolve(dark)), cssHex(t.Bar.resolve(dark)))
+	}
+	if t != DefaultTheme {
+		return vars(t.Dark)
+	}
+	return vars(false) + "@media (prefers-color-scheme:dark){" + vars(true) + "}"
+}
+
 func cssHex(c color.Color) string {
 	if c == nil {
 		return "transparent"
