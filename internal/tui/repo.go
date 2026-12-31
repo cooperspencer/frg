@@ -28,6 +28,8 @@ type repoState struct {
 
 	readme readmeCache // README of the directory shown in the Code tab
 	langs  []forge.LanguageStat
+
+	running, queued int // pipelines at work, for the summary
 }
 
 func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
@@ -44,6 +46,8 @@ func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
 	p := NewTabPage(ctx, r.FullName(), tabs)
 	s.page = p
 	p.top = s.summary
+	s.countRuns()
+	p.onRefresh = func(refreshMsg) bool { s.countRuns(); return true }
 	p.global = s.globalKeys
 	p.globalKeys = []Key{{"w", "watch"}, {"f", "fork"}, {"S", "search code"}}
 	p.recheckFn = func() bool {
@@ -84,6 +88,12 @@ func (s *repoState) summary() string {
 	if s.ctx.User != nil && s.ctx.F.Store.IsWatching(s.ctx.Ctx, s.ctx.User.ID, r.ID) {
 		tags = append(tags, st.Label.Render("◉ watching"))
 	}
+	if s.running > 0 {
+		tags = append(tags, st.StatusRun.Render(fmt.Sprintf("● %d running", s.running)))
+	}
+	if s.queued > 0 {
+		tags = append(tags, st.Subtle.Render(fmt.Sprintf("● %d waiting for a runner", s.queued)))
+	}
 	line1 := " " + desc + "   " + strings.Join(tags, dot)
 	if r.Mirror {
 		line1 += "   " + mirrorStatus(st, s.ctx, r)
@@ -98,6 +108,10 @@ func (s *repoState) summary() string {
 	}
 	line3 := " " + st.Faint.Render("langs  ") + strings.Join(parts, dot)
 	return line1 + "\n" + line2 + "\n" + line3
+}
+
+func (s *repoState) countRuns() {
+	s.running, s.queued, _ = s.ctx.F.Store.ActiveRuns(s.ctx.Ctx, s.repo.ID)
 }
 
 func (s *repoState) globalKeys(k string) (tea.Cmd, bool) {

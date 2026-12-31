@@ -13,6 +13,7 @@
   <a href="{{$url}}"{{if not .View}} aria-current="page"{{end}}>Conversation{{if .Comments}}<b>{{len .Comments}}</b>{{end}}</a>
   <a href="{{$url}}/commits"{{if eq .View "commits"}} aria-current="page"{{end}}>Commits{{with .Status}}<b>{{len .Commits}}</b>{{end}}</a>
   <a href="{{$url}}/files"{{if eq .View "files"}} aria-current="page"{{end}}>Files{{with .Status}}<b>{{len .Files}}</b>{{end}}</a>
+  <a href="{{$url}}/pipelines"{{if eq .View "pipelines"}} aria-current="page"{{end}}>Pipelines</a>
   {{if .Revisions}}<a href="{{$url}}/revisions"{{if eq .View "revisions"}} aria-current="page"{{end}}>Revisions<b>{{len .Revisions}}</b></a>{{end}}
 </nav>{{end}}
 {{if eq .View "revisions"}}
@@ -25,6 +26,15 @@
   <ul class="list">{{range .Rows}}<li class="row"><code class="sha">{{.Now.Short}}</code><span class="grow"><span class="ti">{{.Now.Subject}}</span>{{with .Was}}<span class="meta">was: {{.}}</span>{{end}}</span><span class="pill{{if eq .Status "new"}} ok{{else if eq .Status "dropped"}} bad{{end}}">{{.Status}}</span></li>{{else}}<li class="row none">No commits.</li>{{end}}</ul>
   {{range .Rows}}{{if eq .Status "rewritten"}}<h2>What changed in “{{.Now.Subject}}”</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{template "diff" .Diff}}{{end}}{{end}}
   <h2>The whole pull request</h2>{{with .Note}}<p class="meta">{{.}}</p>{{end}}{{if .Diff}}{{template "diff" .Diff}}{{else}}<p class="empty">The contents are the same. Only the history changed.</p>{{end}}{{end}}
+{{else if eq .View "pipelines"}}
+  <div data-live="{{if .Live}}1{{end}}" data-src="{{$url}}/pipelines?part">
+  {{if .Runs}}<ul class="list">{{range .Runs}}<li><a class="row" href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}"><span class="stc">{{template "status" .Status}}</span>
+  <span class="grow"><span class="ti">{{.Pipeline}} <span class="no">#{{.Number}}</span>{{if .Current}}<span class="pill ok">latest version</span>{{end}}</span>
+  <span class="meta">{{.Trigger}} · <code>{{sha (or .HeadSHA .SHA)}}</code>{{if .HeadSHA}} merged with <code>{{sha .BaseSHA}}</code>{{end}}{{with .Actor}} · {{.}}{{end}}{{with .CancelReason}} · {{.}}{{end}}</span></span>
+  <span class="when">{{template "time" .CreatedAt}}{{with took .StartedAt .FinishedAt}}<br>{{.}}{{end}}</span></a>
+  {{with .Jobs}}<ul class="prjobs">{{range .}}<li>{{template "status" .Status}} {{.Name}}</li>{{end}}</ul>{{end}}</li>{{end}}</ul>
+  {{else}}<p class="empty">No pipeline ran for this pull request.</p>{{end}}
+  </div>
 {{else if .View}}
   {{if not .Status}}<p class="empty">The changes of this pull request can't be shown: the commits are gone, or there are too many files.</p>
   {{else if eq .View "commits"}}{{template "commits" .}}
@@ -59,7 +69,7 @@
     {{end}}
   </section>{{end}}
   {{if and .Status (eq $i.State "open") .Repo.CanWrite}}
-  <section class="card pad merge{{if and .Status.Mergeable (not .Blockers)}} ready{{end}}">
+  <section id="merge" data-ci="{{.Status.HeadSHA}}" class="card pad merge{{if and .Status.Mergeable (not .Blockers)}} ready{{end}}">
     {{if .Blockers}}<p><b>Can't be merged yet</b></p><ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>
     {{else if .Status.Conflicts}}<p><b>Conflicts with {{$i.PR.BaseBranch}}</b></p><p class="meta">Merge or rebase onto <code>{{$i.PR.BaseBranch}}</code> locally, resolve them and push.</p>
     {{else if not .Status.Mergeable}}<p><b>Can't be merged right now</b></p>
@@ -81,9 +91,9 @@
   {{if eq $i.State "open"}}<h2>Merge</h2><p>{{if .Conflicts}}<span class="bad-t">Conflicts</span> in {{range $n, $c := .Conflicts}}{{if $n}}, {{end}}<code>{{$c}}</code>{{end}}{{else if .Mergeable}}<span class="ok-t">No conflicts</span> with <code>{{$i.PR.BaseBranch}}</code>{{else}}Can't be merged right now.{{end}}</p>{{end}}
   <h2>Reviews</h2>
   {{if or .Approvals .Changes}}<ul class="facts">{{range .Approvals}}<li><span class="ok-t">{{.}}</span> approved</li>{{end}}{{range .Changes}}<li><span class="bad-t">{{.}}</span> requested changes</li>{{end}}</ul>{{else}}<p class="none">None yet.</p>{{end}}
-  <h2>Checks</h2>
+  <div id="checks" data-ci="{{.HeadSHA}}"><h2><a href="{{$url}}/pipelines">Checks</a></h2>
   {{if .MergeResult}}{{if .BaseSHA}}<p class="meta">Merge result with <code>{{sha .BaseSHA}}</code>.</p>{{end}}{{end}}
-  {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else if .MergeResultStale}}<p class="none">Previous merge-result checks are outdated for the current base.</p>{{else}}<p class="none">No pipelines ran.</p>{{end}}
+  {{if .Checks}}<ul class="facts">{{range .Checks}}<li><a href="{{path (printf "%s/runs/%d" $.Repo.Path .Number)}}">{{template "status" .Status}} {{.Pipeline}}</a></li>{{end}}</ul>{{else if .MergeResultStale}}<p class="none">Previous merge-result checks are outdated for the current base.</p>{{else}}<p class="none">No pipelines ran.</p>{{end}}</div>
   {{if .Reports}}<h2>Reports</h2><ul class="facts">{{range .Reports}}<li><a href="{{path (printf "%s/runs/%d?job=%d" $.Repo.Path .Run.Number .JobID)}}">{{.Job}}</a>: <span{{if .HasAlerts}} class="bad-t"{{else if .HasWarnings}} class="warn-t"{{end}}>{{.Summary}}</span></li>{{end}}</ul>{{end}}
   {{end}}
   {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}

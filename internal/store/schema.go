@@ -1306,4 +1306,8 @@ WHERE instr(summary, '?') > 0 AND (
 ALTER TABLE ref_changes ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
 ALTER TABLE pipeline_runs ADD COLUMN actor_repos TEXT NOT NULL DEFAULT '';
 `,
+	// 53: the runs of a pull request, newest first.
+	`
+CREATE INDEX pipeline_runs_pr ON pipeline_runs(repo_id, pr_number, id DESC) WHERE pr_number > 0;
+`,
 }

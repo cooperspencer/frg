@@ -211,7 +211,7 @@
     if (!live) return;
     if (!document.hidden) {
       try {
-        const res = await fetch(location.href);
+        const res = await fetch(live.dataset.src || location.href);
         if (res.ok) {
           const next = $("[data-live]", new DOMParser().parseFromString(await res.text(), "text/html"));
           if (next && next.innerHTML !== live.innerHTML && getSelection().isCollapsed) {
@@ -229,4 +229,44 @@
     setTimeout(refresh, 2000);
   };
   setTimeout(refresh, 2000);
+
+  // pipelines at work, in the header of a repository: look again when somebody
+  // comes back to the page, and now and then while there are any
+  const active = $("[data-active]");
+  if (active) {
+    let timer, busy = false;
+    const look = async () => {
+      if (busy || document.hidden) return;
+      busy = true;
+      clearTimeout(timer);
+      try {
+        const res = await fetch(active.dataset.active);
+        if (res.ok && !res.redirected) {
+          const old = active.innerHTML;
+          active.innerHTML = await res.text();  // made by the server, like the page
+          if (active.innerHTML !== old) await checks();
+        }
+      } catch {} // the server is restarting: try again
+      busy = false;
+      if (active.firstElementChild) timer = setTimeout(look, 5000);
+    };
+    // The checks of a pull request, and whether it can be merged. Only of the
+    // version that is shown: nobody should merge what they haven't seen.
+    const checks = async () => {
+      const parts = [...document.querySelectorAll("[data-ci]")].filter((el) => el.id);
+      if (!parts.length) return;
+      const res = await fetch(location.href);
+      if (!res.ok) return;
+      const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+      for (const el of parts) {
+        const next = doc.getElementById(el.id);
+        if (next?.dataset.ci === el.dataset.ci && !el.dataset.touched && !el.contains(document.activeElement)) el.replaceWith(next);
+      }
+    };
+    document.addEventListener("change", (e) => { const el = e.target.closest("[data-ci]"); if (el) el.dataset.touched = "1"; });
+    document.addEventListener("visibilitychange", look);
+    addEventListener("focus", look);
+    // a push or merge a moment ago may only start its pipelines now
+    timer = setTimeout(look, 3000);
+  }
 })();

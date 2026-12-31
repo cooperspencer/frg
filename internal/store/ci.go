@@ -1025,6 +1025,40 @@ func (s *Store) Runs(ctx context.Context, repoID int64, limit int) ([]*Run, erro
 	return out, rows.Err()
 }
 
+// RunsForPR returns the runs of pull request i, newest first: those it started,
+// and those of pushes of one of its versions to a branch of the repository.
+func (s *Store) RunsForPR(ctx context.Context, i *Issue, limit int) ([]*Run, error) {
+	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.id IN (
+		SELECT id FROM pipeline_runs WHERE repo_id=? AND pr_number=? AND pr_number>0
+		UNION SELECT p.id FROM pr_revisions v JOIN pipeline_runs p ON p.repo_id=? AND p.sha=v.head_sha
+			WHERE v.issue_id=? AND p.trigger='push' AND p.pr_number=0)
+		ORDER BY r.id DESC LIMIT ?`, i.RepoID, i.Number, i.RepoID, i.ID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ActiveRuns counts the runs of a repository with a running job, and the others
+// with one that waits for a runner. Runs that only wait for a person or a time,
+// such as for a manual job, have the status running too, but aren't counted.
+func (s *Store) ActiveRuns(ctx context.Context, repoID int64) (running, queued int, err error) {
+	err = s.read.QueryRowContext(ctx, `SELECT COALESCE(SUM(running),0), COALESCE(SUM(queued AND NOT running),0) FROM (
+		SELECT EXISTS(SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.archived=0 AND j.status='running') running,
+			EXISTS(SELECT 1 FROM jobs j WHERE j.run_id=r.id AND j.archived=0 AND j.status='queued') queued
+		FROM pipeline_runs r WHERE r.repo_id=? AND r.status IN ('pending','running'))`, repoID).Scan(&running, &queued)
+	return running, queued, err
+}
+
 // LatestRunForSHA returns the most recent run status for a commit (for PR checks).
 func (s *Store) RunsForSHA(ctx context.Context, repoID int64, sha string) ([]*Run, error) {
 	rows, err := s.read.QueryContext(ctx, runSelect+` WHERE r.repo_id=? AND r.sha=? ORDER BY r.id DESC`, repoID, sha)

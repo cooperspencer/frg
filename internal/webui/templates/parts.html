@@ -3,6 +3,7 @@
   <div class="wrap">
     <div class="rhead-top"><h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
       {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
+      <span class="active" data-active="{{path .Active.Path}}/runs/active">{{template "active" .Active}}</span>
     <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
       <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div></div>
     {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
@@ -22,6 +23,9 @@
   </div>
 </div>
 {{end}}
+
+{{/* pipelines at work, see also app.js */}}
+{{define "active"}}{{if .Running}}<a class="pill st st-running" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Running "pipeline"}} running</a>{{end}}{{if .Queued}}<a class="pill st st-queued" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Queued "pipeline"}} waiting for a runner</a>{{end}}{{end}}
 
 {{define "time"}}<time datetime="{{iso .}}" title="{{date .}}">{{ago .}}</time>{{end}}
 
