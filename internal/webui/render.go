@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"html/template"
+	"net/http"
 	"net/url"
 	"path"
 	"regexp"
@@ -16,6 +17,8 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/refs"
+	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
 	"github.com/microcosm-cc/bluemonday"
 	"github.com/yuin/goldmark"
@@ -393,26 +396,104 @@ func repoLinks(repo, ref, dir string) linkBase {
 	}
 }
 
-// comments renders what people write in issues, reviews and releases of repo.
-func comments(src, repo string) template.HTML {
-	return markdown(mdComments, src, nil, repo)
+// resolver finds what references such as #12 lead to (nil = link none).
+type resolver func([]refs.Ref) map[refs.Ref]forge.RefTarget
+
+// resolver is for texts of repository rp, shown to the viewer of r.
+func (u *UI) resolver(r *http.Request, rp *store.Repo) resolver {
+	return func(rs []refs.Ref) map[refs.Ref]forge.RefTarget {
+		found, err := u.F.ResolveRefs(r.Context(), viewer(r), rp, rs)
+		if err != nil { // the text is worth showing without links, too
+			u.F.Log.Warn().Err(err).Str("repo", rp.FullName()).Msg("web ui: references")
+		}
+		return found
+	}
 }
 
-// markdown renders src. #12 becomes a link to that issue or pull request of
-// repo ("" = none), base resolves relative links (nil = leave them).
-func markdown(md goldmark.Markdown, src string, base linkBase, repo string) template.HTML {
-	var b bytes.Buffer
-	if err := md.Convert([]byte(strings.ToValidUTF8(src, "\uFFFD")), &b); err != nil {
-		return template.HTML("<pre>" + html.EscapeString(src) + "</pre>")
+// comments renders what people write in issues, reviews and releases. All of a
+// page at once, so that its references are looked up together.
+func comments(resolve resolver, srcs ...string) []template.HTML {
+	return markdowns(mdComments, nil, resolve, srcs...)
+}
+
+// markdown renders src. base resolves relative links (nil = leave them), and
+// resolve the references to issues, pipelines and commits.
+func markdown(md goldmark.Markdown, src string, base linkBase, resolve resolver) template.HTML {
+	return markdowns(md, base, resolve, src)[0]
+}
+
+func markdowns(md goldmark.Markdown, base linkBase, resolve resolver, srcs ...string) []template.HTML {
+	docs := make([][]byte, len(srcs))
+	out := make([]template.HTML, len(srcs))
+	var found []refs.Ref
+	collect := func(raw string) string {
+		if resolve != nil {
+			for _, m := range refs.Find(html.UnescapeString(raw)) {
+				found = append(found, m.Ref)
+			}
+		}
+		return raw
 	}
-	clean := sanitizer.SanitizeBytes(b.Bytes())
-	return template.HTML(rewriteLinks(clean, base, repo))
+	for i, src := range srcs {
+		var b bytes.Buffer
+		if err := md.Convert([]byte(strings.ToValidUTF8(src, "\uFFFD")), &b); err != nil {
+			out[i] = template.HTML("<pre>" + html.EscapeString(src) + "</pre>")
+			continue
+		}
+		docs[i] = sanitizer.SanitizeBytes(b.Bytes())
+		out[i] = template.HTML(rewriteLinks(docs[i], base, collect))
+	}
+	if len(found) == 0 {
+		return out
+	}
+	targets := resolve(found)
+	if len(targets) == 0 {
+		return out
+	}
+	for i, doc := range docs {
+		if doc != nil {
+			out[i] = template.HTML(rewriteLinks(doc, base, func(raw string) string {
+				return linkRefs(html.UnescapeString(raw), targets)
+			}))
+		}
+	}
+	return out
+}
+
+// plainText escapes text that isn't Markdown, such as a commit message, and
+// links its references.
+func plainText(text string, resolve resolver) template.HTML {
+	var found []refs.Ref
+	for _, m := range refs.Find(text) {
+		found = append(found, m.Ref)
+	}
+	var targets map[refs.Ref]forge.RefTarget
+	if len(found) > 0 {
+		targets = resolve(found)
+	}
+	return template.HTML(linkRefs(text, targets))
+}
+
+// linkRefs escapes text and links the references in it that have a target.
+func linkRefs(text string, targets map[refs.Ref]forge.RefTarget) string {
+	return refs.Replace(text, func(m refs.Match) string {
+		s := html.EscapeString(text[m.Start:m.End])
+		to, ok := targets[m.Ref]
+		if !ok {
+			return s
+		}
+		title := ""
+		if to.Title != "" {
+			title = ` title="` + html.EscapeString(to.Title) + `"`
+		}
+		return `<a href="` + html.EscapeString(escapePath(to.Path)) + `"` + title + `>` + s + `</a>`
+	}, html.EscapeString)
 }
 
 // rewriteLinks points the relative href and src attributes of (already
-// sanitized) HTML into the repository, and links #12 in its text. Absolute
-// URLs and #anchors stay.
-func rewriteLinks(doc []byte, base linkBase, repo string) string {
+// sanitized) HTML into the repository, and replaces its text (escaped, without
+// that of links and code). Absolute URLs and #anchors stay.
+func rewriteLinks(doc []byte, base linkBase, text func(raw string) string) string {
 	var b strings.Builder
 	verbatim := 0 // inside of links and code
 	z := xhtml.NewTokenizer(bytes.NewReader(doc))
@@ -422,9 +503,8 @@ func rewriteLinks(doc []byte, base linkBase, repo string) string {
 			return b.String()
 		}
 		raw := string(z.Raw())
-		if tt == xhtml.TextToken && verbatim == 0 && repo != "" {
-			// raw is escaped already; the pattern can't match inside of &#39;
-			b.WriteString(issueRef.ReplaceAllString(raw, `$1<a href="/`+repo+`/issues/$2">#$2</a>`))
+		if tt == xhtml.TextToken && verbatim == 0 {
+			b.WriteString(text(raw))
 			continue
 		}
 		t := z.Token()
@@ -459,8 +539,6 @@ func rewriteLinks(doc []byte, base linkBase, repo string) string {
 		}
 	}
 }
-
-var issueRef = regexp.MustCompile(`(^|[\s(\[,])#([0-9]{1,9})\b`)
 
 var wikiLinkRe = regexp.MustCompile(`\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]+))?\]\]`)
 

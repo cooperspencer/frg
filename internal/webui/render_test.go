@@ -10,6 +10,7 @@ import (
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/refs"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
 )
@@ -49,6 +50,14 @@ func TestDiffRows(t *testing.T) {
 
 func TestMarkdownLinks(t *testing.T) {
 	links := repoLinks("o/r", "feat/x", "docs")
+	resolve := func([]refs.Ref) map[refs.Ref]forge.RefTarget {
+		return map[refs.Ref]forge.RefTarget{
+			{Number: 12}:                  {Path: "/o/r/issues/12", Title: `a "b" <c>`},
+			{Run: 34}:                     {Path: "/o/r/runs/34"},
+			{Commit: "1a2b3c4"}:           {Path: "/o/r/commit/1a2b3c4d"},
+			{Repo: "acme/api", Number: 3}: {Path: "/acme/api/pulls/3"},
+		}
+	}
 	for src, want := range map[string]string{
 		"[a](b.md)":             `href="/o/r/blob/feat/x/docs/b.md"`,
 		"[a](../b.md#sec)":      `href="/o/r/blob/feat/x/b.md#sec"`,
@@ -62,17 +71,21 @@ func TestMarkdownLinks(t *testing.T) {
 		"- [x] done":            `type="checkbox"`,
 		"```go\npackage a\n```": `<span class="s-kw">package</span>`,
 		"<details>x</details>":  "<details>",
-		"see #12.":              `see <a href="/o/r/issues/12">#12</a>.`,
+		"see #12.":              `see <a href="/o/r/issues/12" title="a &#34;b&#34; &lt;c&gt;">#12</a>.`,
 		"`#12` it&#39;s a#12":   `<code>#12</code> it&#39;s a#12`,
+		"#13 & **run #34**":     `<p>#13 &amp; <strong><a href="/o/r/runs/34">run #34</a></strong></p>`,
+		"1a2b3c4, 1a2b3c5":      `<a href="/o/r/commit/1a2b3c4d">1a2b3c4</a>, 1a2b3c5`,
+		"acme/api#3":            `<a href="/acme/api/pulls/3">acme/api#3</a>`,
+		"[#12](https://e.org)":  `<a href="https://e.org" rel="nofollow">#12</a>`,
 		"| a |\n|---|\n| b |":   "<td>b</td>",
 	} {
-		if got := string(markdown(mdDocs, src, links, "o/r")); !strings.Contains(got, want) {
+		if got := string(markdown(mdDocs, src, links, resolve)); !strings.Contains(got, want) {
 			t.Errorf("%s:\n got %s\nwant %s", src, got, want)
 		}
 	}
 	for _, src := range []string{"<script>x</script>", `<a href="javascript:x">y</a>`, `<img src=x onerror=y>`, `<p style="position:fixed">x</p>`,
 		`<span class="top">x</span>`, "<iframe src=x></iframe>", `<form action="/x"><button>y</button></form>`} {
-		got := string(markdown(mdDocs, src, links, "o/r"))
+		got := string(markdown(mdDocs, src, links, resolve))
 		for _, bad := range []string{"<script", "javascript", "onerror", "style=", `class="top"`, "<iframe", "<form", "<button"} {
 			if strings.Contains(got, bad) {
 				t.Errorf("%s: %q survived: %s", src, bad, got)

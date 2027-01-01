@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
@@ -525,7 +526,11 @@ func (s *repoState) commitPage(c *gitx.Commit) Page {
 	var b strings.Builder
 	b.WriteString(st.Title.Render(SanitizeLine(c.Subject)) + "\n")
 	if c.Body != "" {
-		b.WriteString("\n" + SanitizeText(c.Body) + "\n")
+		b.WriteString("\n")
+		md := st.withRefs(s.ctx.refs(s.repo, c.Body))
+		for _, l := range strings.Split(SanitizeText(c.Body), "\n") {
+			b.WriteString(md.markRefs(l, lipgloss.NewStyle()) + "\n")
+		}
 	}
 	if c.Verification == nil {
 		s.ctx.F.VerifyCommit(s.ctx.Ctx, c)

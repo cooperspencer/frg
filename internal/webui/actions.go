@@ -292,14 +292,14 @@ func (u *UI) moveCard(r *http.Request, rp *store.Repo, i *store.Issue) error {
 }
 
 func (u *UI) preview(w http.ResponseWriter, r *http.Request) error {
-	repo := ""
+	var resolve resolver
 	if full := r.PostFormValue("repo"); full != "" {
 		if rp, _, err := u.F.ResolveRepo(r.Context(), viewer(r), full, store.AccessRead); err == nil {
-			repo = rp.FullName()
+			resolve = u.resolver(r, rp)
 		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, err := w.Write([]byte(comments(r.PostFormValue("body"), repo)))
+	_, err := w.Write([]byte(comments(resolve, r.PostFormValue("body"))[0]))
 	return err
 }
 

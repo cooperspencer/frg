@@ -12,6 +12,7 @@ import (
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
+	"github.com/cooperspencer/frg/internal/refs"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -133,6 +134,7 @@ type issueState struct {
 	below    []*store.Issue
 	above    []*store.Issue
 	links    []forge.ClosingLink
+	refs     map[refs.Ref]forge.RefTarget // in the description and the comments
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string
@@ -272,6 +274,11 @@ func (s *issueState) reload() {
 		s.issue = i
 	}
 	s.comments, _ = s.ctx.F.Store.Comments(s.ctx.Ctx, s.issue.ID)
+	texts := []string{s.issue.Body}
+	for _, c := range s.comments {
+		texts = append(texts, c.Body)
+	}
+	s.refs = s.ctx.refs(s.repo, texts...)
 	s.links, _ = s.ctx.F.ClosingLinks(s.ctx.Ctx, s.repo, s.issue)
 	if s.issue.IsPR {
 		s.prs, s.prsErr = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
@@ -300,7 +307,8 @@ func (s *issueState) renderConversationCached(w int) string {
 		cw = 110
 	}
 	var b strings.Builder
-	body := st.Markdown(i.Body, cw-4)
+	md := st.withRefs(s.refs)
+	body := md.Markdown(i.Body, cw-4)
 	if strings.TrimSpace(i.Body) == "" {
 		body = st.Faint.Render("No description provided.")
 	}
@@ -321,7 +329,7 @@ func (s *issueState) renderConversationCached(w int) string {
 		case "comment":
 			badge = st.Accent.Render("review comment")
 		}
-		text := st.Markdown(c.Body, cw-4)
+		text := md.Markdown(c.Body, cw-4)
 		if c.Path != "" {
 			loc := c.Path
 			if c.Line > 0 {

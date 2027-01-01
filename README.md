@@ -1242,8 +1242,20 @@ the Home page. On a page: `e` edit, `o` follow a link, `h` history (and older ve
 - From scripts: `ssh host wiki edit acme/api "Getting Started" < page.md`, `wiki view`,
   `wiki list`, `wiki log`, `wiki rm`, or the `/wiki` API endpoints.
 
-Issue and pull request descriptions and comments are rendered as Markdown too. In the web UI, `#12`
-in them links to that issue or pull request.
+Issue and pull request descriptions and comments are rendered as Markdown too.
+
+### References
+
+| Write | for |
+|---|---|
+| `#12` | an issue or a pull request |
+| `run #34` or `pipeline #34` | a pipeline run, which have numbers of their own |
+| `1a2b3c4` | a commit, by 7 or more digits of its hash |
+| `acme/api#12`, `acme/api@1a2b3c4` | the same in another repository |
+
+They become links in the web UI, in descriptions, comments, release notes, the wiki, Markdown files and
+on the page of a commit, and are highlighted in the TUI, in descriptions, comments and commits. What
+doesn't exist stays plain text, and so does what is in a repository that the reader can't see.
 
 ### Closing issues with a pull request
 
