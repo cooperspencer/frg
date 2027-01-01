@@ -253,6 +253,15 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?}
                                                 head_sha = the head you looked at: 409 if there is a
                                                 newer one. Files with "truncated": true aren't shown in full
+    GET    .../pulls/{n}/conflicts              head_sha, base_sha and files: path, text (with conflict markers) and
+                                                conflicts {line, head, base}. A file without text has a note that
+                                                says why; choose one version. blocked = why you can't resolve them
+    POST   .../pulls/{n}/conflicts              {head_sha, base_sha, files: [{path, use?, text?, conflicts?}]}
+                                                merges the base branch into the pull request's, and returns sha.
+                                                use: head|base (that version of the file; deleted if it has none),
+                                                text (the whole new text), or without it conflicts: one {use, text?}
+                                                each, with use: head|base|head+base|base+head|text.
+                                                Needs write access to the pull request's branch; 409 if it moved
     GET    .../pulls/{n}/revisions              every head the PR has had (pushes, force pushes, jj rewrites)
     GET    .../pulls/{n}/interdiff?from=&to=    what changed between two revisions (default: the last push):
                                                 per change (matched by jj change ID or identical patch):

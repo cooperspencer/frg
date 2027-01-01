@@ -1698,7 +1698,7 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 	sha, oldBase, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, f.signature(actor))
 	if err != nil {
 		if errors.Is(err, gitx.ErrConflict) {
-			return "", fmt.Errorf("merge conflict — resolve locally and push")
+			return "", fmt.Errorf("merge conflict — resolve it on the page of the pull request, or locally and push")
 		}
 		return "", err
 	}

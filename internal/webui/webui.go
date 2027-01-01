@@ -298,6 +298,8 @@ func (u *UI) routes() {
 	me("POST", R+"/attachments", u.upload)
 	me("POST", R+"/issues/{n}/{action}", u.issueAction)
 	me("POST", R+"/pulls/{n}/{action}", u.issueAction)
+	me("GET", R+"/pulls/{n}/conflicts", u.conflicts)
+	me("POST", R+"/pulls/{n}/conflicts", u.resolveConflicts)
 	me("POST", R+"/runs", u.trigger)
 	h(R+"/runs/lint", u.lint)
 	h(R+"/runs/active", u.active)

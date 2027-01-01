@@ -40,6 +40,8 @@ type prCmds struct {
 	Merge     prMergeCmd      `cmd:"" help:"Merge."`
 	Revert    prRevertCmd     `cmd:"" help:"Undo a merged pull request on its base branch."`
 	Pick      prPickCmd       `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
+	Conflicts prConflictsCmd  `cmd:"" help:"Show the conflicts with the base branch."`
+	Resolve   prResolveCmd    `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
 	Revisions prRevisionsCmd  `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
 	Interdiff prInterdiffCmd  `cmd:"" help:"What changed between two revisions (default: the last push)."`
 }
@@ -516,6 +518,103 @@ func (x *prRevisionsCmd) Run(c *CLI) error {
 		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", v.N, short(v.HeadSHA, 8), short(v.BaseSHA, 8), v.Pusher, ts(v.CreatedAt))
 	}
 	return w.Flush()
+}
+
+type prConflictsCmd struct {
+	Repo   string `arg:"" help:"owner/name"`
+	Number string `arg:""`
+}
+
+func (x *prConflictsCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	cs, err := c.F.PRConflicts(c.Ctx, c.User, r, i, "")
+	if err != nil {
+		return err
+	}
+	if len(cs.Files) == 0 {
+		fmt.Fprintf(c.Out, "no conflicts with %s\n", cs.BaseName)
+		return nil
+	}
+	fmt.Fprintf(c.Out, "%s at %s\n%s at %s\n", cs.HeadName, cs.HeadSHA, cs.BaseName, cs.BaseSHA)
+	if cs.Blocked != "" {
+		fmt.Fprintf(c.Out, "can't be resolved here: %s\n", cs.Blocked)
+	}
+	for n := range cs.Files {
+		f := &cs.Files[n]
+		if f.Parts == nil {
+			fmt.Fprintf(c.Out, "\n%s: %s\n", tui.SanitizeLine(f.Path), f.Note)
+			continue
+		}
+		fmt.Fprintf(c.Out, "\n%s: %d conflict(s)\n", tui.SanitizeLine(f.Path), f.Conflicts())
+		for _, p := range f.Parts {
+			if p.Conflict {
+				fmt.Fprintf(c.Out, "line %d\n<<<<<<< %s\n%s=======\n%s>>>>>>> %s\n", p.Line, cs.HeadName, endNL(p.Ours), endNL(p.Theirs), cs.BaseName)
+			}
+		}
+	}
+	return nil
+}
+
+func endNL(s string) string {
+	if s == "" || strings.HasSuffix(s, "\n") {
+		return s
+	}
+	return s + "\n"
+}
+
+type prResolveCmd struct {
+	KeepHead []string `sep:"none" placeholder:"PATH" help:"Use the file of the pull request (repeatable)."`
+	KeepBase []string `sep:"none" placeholder:"PATH" help:"Use the file of the base branch (repeatable)."`
+	Stdin    string   `placeholder:"PATH" help:"Read the new text of this file from stdin."`
+	Head     string   `placeholder:"SHA" help:"Only if this is still the pull request's commit (pr conflicts shows it)."`
+	Repo     string   `arg:"" help:"owner/name"`
+	Number   string   `arg:""`
+}
+
+// maxResolvedText is more than the server accepts for a file.
+const maxResolvedText = 8 << 20
+
+func (x *prResolveCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	cs, err := c.F.PRConflicts(c.Ctx, c.User, r, i, "")
+	if err != nil {
+		return err
+	}
+	if len(cs.Files) == 0 {
+		return fmt.Errorf("there are no conflicts with %s", cs.BaseName)
+	}
+	if x.Head != "" && !strings.EqualFold(x.Head, cs.HeadSHA) {
+		return forge.ErrHeadMoved
+	}
+	res := forge.Resolution{HeadSHA: cs.HeadSHA, BaseSHA: cs.BaseSHA}
+	for _, p := range x.KeepHead {
+		res.Files = append(res.Files, forge.FileResolution{Path: p, Use: forge.UseHead})
+	}
+	for _, p := range x.KeepBase {
+		res.Files = append(res.Files, forge.FileResolution{Path: p, Use: forge.UseBase})
+	}
+	if x.Stdin != "" {
+		b, err := io.ReadAll(io.LimitReader(c.In, maxResolvedText+1))
+		if err != nil {
+			return err
+		}
+		if len(b) > maxResolvedText {
+			return errors.New("the text is too large")
+		}
+		res.Files = append(res.Files, forge.FileResolution{Path: x.Stdin, Use: forge.UseText, Text: string(b)})
+	}
+	sha, err := c.F.ResolveConflicts(c.Ctx, c.User, r, i, res)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "merged %s into %s: %s\n", cs.BaseName, cs.HeadName, sha)
+	return nil
 }
 
 type prInterdiffCmd struct {
