@@ -41,14 +41,6 @@ func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo,
 	return nil
 }
 
-// DeleteRelease deletes a release; its tag stays.
-func (f *Forge) DeleteRelease(ctx context.Context, actor *store.User, r *store.Repo, tag string) error {
-	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
-	}
-	return f.Store.DeleteRelease(ctx, r.ID, tag)
-}
-
 // person finds a user by name; organizations can't be members of anything.
 func (f *Forge) person(ctx context.Context, name string) (*store.User, error) {
 	u, err := f.Store.UserByName(ctx, name)

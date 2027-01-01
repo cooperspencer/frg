@@ -299,6 +299,23 @@ func (r *Repo) CreateTag(ctx context.Context, name, target, message, tagger stri
 	return nil
 }
 
+// TagMessage returns the message of an annotated tag, without its signature. A
+// tag that is just a name for a commit has none.
+func (r *Repo) TagMessage(ctx context.Context, name string) (subject, body string, err error) {
+	if err := safe(name); err != nil {
+		return "", "", err
+	}
+	out, err := r.run(ctx, nil, "for-each-ref", "--count=1", "--format=%(objecttype)%00%(contents:subject)%00%(contents:body)", "refs/tags/"+name)
+	if err != nil {
+		return "", "", err
+	}
+	f := strings.SplitN(string(out), "\x00", 3)
+	if len(f) < 3 || f[0] != "tag" {
+		return "", "", nil
+	}
+	return strings.TrimSpace(f[1]), strings.TrimSpace(f[2]), nil
+}
+
 // FetchRef copies a ref from another local repository (used for fork PRs).
 func (r *Repo) FetchRef(ctx context.Context, srcPath, srcRef, dstRef string) error {
 	if err := safe(srcPath, srcRef, dstRef); err != nil {

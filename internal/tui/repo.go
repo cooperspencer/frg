@@ -1000,17 +1000,23 @@ func (s *repoState) triggerForm() Page {
 
 func (s *repoState) releasesTab() *Tab {
 	st, f, c := s.ctx.St, s.ctx.F, s.ctx.Ctx
-	t := &Tab{Name: "Releases", List: NewList(st, Column{Title: "TAG", Width: 16}, Column{Title: "TITLE", Flex: 2}, Column{Title: "AUTHOR", Width: 12}, Column{Title: "PUBLISHED", Width: 10, Right: true})}
+	t := &Tab{Name: "Releases", List: NewList(st, Column{Title: "TAG", Width: 16}, Column{Title: "TITLE", Flex: 2}, Column{Title: "FILES", Width: 5, Right: true}, Column{Title: "AUTHOR", Width: 12}, Column{Title: "PUBLISHED", Width: 10, Right: true})}
 	t.List.Empty = "No releases. Press n to publish one."
+	var files map[int64][]*store.ReleaseFile
 	t.Load = func() []Row {
 		rs, _ := f.Store.Releases(c, s.repo.ID)
+		files, _ = f.ReleaseFiles(c, s.ctx.User, s.repo, "")
 		var rows []Row
 		for _, r := range rs {
-			rows = append(rows, Row{Cols: []string{st.Label.Render(r.Tag), st.Bold.Render(r.Title), st.Subtle.Render(r.Author), st.Faint.Render(ago(r.CreatedAt))}, Data: r})
+			n := ""
+			if l := len(files[r.ID]); l > 0 {
+				n = itoa(l)
+			}
+			rows = append(rows, Row{Cols: []string{st.Label.Render(r.Tag), st.Bold.Render(r.Title), st.Faint.Render(n), st.Subtle.Render(r.Author), st.Faint.Render(ago(r.CreatedAt))}, Data: r})
 		}
 		return rows
 	}
-	t.Keys = []Key{{"enter", "notes"}, {"n", "new release"}, {"d", "delete"}}
+	t.Keys = []Key{{"enter", "notes & files"}, {"n", "new release"}, {"e", "edit"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "n":
@@ -1032,7 +1038,30 @@ func (s *repoState) releasesTab() *Tab {
 			if row != nil {
 				r := row.Data.(*store.Release)
 				body := st.Title.Render(r.Title) + "  " + st.Label.Render(r.Tag) + "\n" + st.Subtle.Render("by "+r.Author+" · "+r.CreatedAt.Format("2006-01-02")) + "\n\n" + r.Notes
+				if fs := files[r.ID]; len(fs) > 0 {
+					body = strings.TrimRight(body, "\n") + "\n\n" + st.Bold.Render("Files") + "\n"
+					for _, x := range fs {
+						body += "\n" + st.Label.Render(x.Filename) + "  " + st.Subtle.Render(humanSize(x.Size)) +
+							"\n  " + f.GenericURL(x.Package, x.Version, x.Filename) + "\n  " + st.Faint.Render(x.Digest) + "\n"
+					}
+				}
 				return push(NewTextPage(s.ctx, r.Tag, body)), true
+			}
+		case "e":
+			if row != nil {
+				r := row.Data.(*store.Release)
+				if s.ctx.Access(s.repo) < store.AccessWrite {
+					return toastErr(forgeForbidden), true
+				}
+				return push(NewForm(s.ctx, "Edit release "+r.Tag, []*Field{
+					{Label: "Title", Value: r.Title},
+					{Label: "Notes", Value: r.Notes, Multiline: true},
+				}, func(v map[string]string) (tea.Cmd, error) {
+					if err := f.UpdateRelease(c, s.ctx.User, s.repo, r.Tag, v["Title"], v["Notes"]); err != nil {
+						return nil, err
+					}
+					return tea.Sequence(pop, toast("release saved")), nil
+				})), true
 			}
 		case "d":
 			if row != nil {
@@ -1040,8 +1069,18 @@ func (s *repoState) releasesTab() *Tab {
 				if s.ctx.Access(s.repo) < store.AccessWrite {
 					return toastErr(forgeForbidden), true
 				}
+				if n := len(files[r.ID]); n > 0 {
+					return push(NewForm(s.ctx, "Delete release "+r.Tag+"?", []*Field{
+						{Label: "Files", Checkbox: true, Placeholder: fmt.Sprintf("also delete its files (%d)", n), Hint: "the tag is kept"},
+					}, func(v map[string]string) (tea.Cmd, error) {
+						if err := f.DeleteRelease(c, s.ctx.User, s.repo, r.Tag, v["Files"] == "true"); err != nil {
+							return nil, err
+						}
+						return tea.Sequence(pop, toast("release deleted")), nil
+					})), true
+				}
 				return push(NewConfirm(s.ctx, "Delete release "+r.Tag+"? (the tag is kept)", func() tea.Cmd {
-					return do(func() error { return f.DeleteRelease(c, s.ctx.User, s.repo, r.Tag) }, "release deleted", refreshCmd)
+					return do(func() error { return f.DeleteRelease(c, s.ctx.User, s.repo, r.Tag, false) }, "release deleted", refreshCmd)
 				})), true
 			}
 		}

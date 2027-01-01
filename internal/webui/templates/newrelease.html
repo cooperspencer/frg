@@ -1,12 +1,12 @@
 {{define "content"}}
 <form method="post" class="form">
-  <h1>New release</h1>
+  <h1>{{if .Edit}}Edit release {{.Tag}}{{else}}New release{{end}}</h1>
   {{with .Err}}<p class="alert">{{.}}</p>{{end}}
-  <div class="pair"><label class="grow">Tag<input name="tag" value="{{.Tag}}" required list="tags" placeholder="v1.0.0" autocomplete="off" spellcheck="false" autofocus></label>
+  {{if not .Edit}}<div class="pair"><label class="grow">Tag<input name="tag" value="{{.Tag}}" required list="tags" placeholder="v1.0.0" autocomplete="off" spellcheck="false" autofocus></label>
   <label class="grow">Created from, if the tag is new<input name="target" value="{{.Target}}" list="branches" autocomplete="off" spellcheck="false"></label></div>
-  <datalist id="tags">{{range .Tags}}<option value="{{.}}">{{end}}</datalist><datalist id="branches">{{range .Branches}}<option value="{{.}}">{{end}}</datalist>
+  <datalist id="tags">{{range .Tags}}<option value="{{.}}">{{end}}</datalist><datalist id="branches">{{range .Branches}}<option value="{{.}}">{{end}}</datalist>{{end}}
   <label>Title<input name="title" value="{{.Name}}" placeholder="Same as the tag" autocomplete="off"></label>
   {{template "editor" dict "Repo" .Repo.FullName "Text" .Notes "Label" "What is new" "Rows" 14}}
-  <div class="acts"><button class="btn primary">Publish release</button></div>
+  <div class="acts"><button class="btn primary">{{if .Edit}}Save{{else}}Publish release{{end}}</button></div>
 </form>
 {{end}}

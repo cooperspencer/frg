@@ -240,7 +240,7 @@ func (u *UI) pkg(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if d := r.URL.Query().Get("file"); d != "" {
-		return u.pkgFile(w, r, rows, d)
+		return u.pkgFile(w, r, rows, d, r.URL.Query().Get("name"))
 	}
 	if p.Type == store.PkgContainer {
 		for i := range rows {
@@ -277,10 +277,11 @@ func (u *UI) pkg(w http.ResponseWriter, r *http.Request) error {
 		me != nil && acc >= store.AccessWrite, own})
 }
 
-// pkgFile downloads one of a package's files.
-func (u *UI) pkgFile(w http.ResponseWriter, r *http.Request, rows []pkgRow, digest string) error {
+// pkgFile downloads one of a package's files. Name tells files with the same
+// content apart ("" = any of them).
+func (u *UI) pkgFile(w http.ResponseWriter, r *http.Request, rows []pkgRow, digest, name string) error {
 	for _, x := range rows {
-		if x.File == "" || x.Digest != digest || !forge.ValidDigest(digest) {
+		if x.File == "" || name != "" && x.File != name || x.Digest != digest || !forge.ValidDigest(digest) {
 			continue
 		}
 		rc, size, _, err := u.F.OpenBlob(r.Context(), digest)

@@ -86,8 +86,12 @@ func TestPublishPackages(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := r.publishPackages(context.Background(), p, ws, map[string]string{"FRG_TAG": "v0.1.0"}, &out); err != nil {
+	generic, err := r.publishPackages(context.Background(), p, ws, map[string]string{"FRG_TAG": "v0.1.0"}, &out)
+	if err != nil {
 		t.Fatalf("publishPackages: %v\nlog:\n%s", err, out.String())
+	}
+	if want := (ci.ReleasePackage{Name: "nib", Version: "0.1.0"}); len(generic) != 1 || generic[0] != want {
+		t.Errorf("generic packages %+v, want %+v", generic, want)
 	}
 
 	want := []struct {
@@ -145,7 +149,7 @@ func TestPublishPackagesBlocksSymlinkEscapeAndUnmatched(t *testing.T) {
 		},
 	}
 	var out bytes.Buffer
-	if err := r.publishPackages(context.Background(), p, ws, nil, &out); err == nil {
+	if _, err := r.publishPackages(context.Background(), p, ws, nil, &out); err == nil {
 		t.Fatalf("expected error when only symlink matches, got nil")
 	}
 }

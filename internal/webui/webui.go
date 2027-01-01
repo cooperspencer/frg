@@ -312,6 +312,8 @@ func (u *UI) routes() {
 	me("POST", R+"/commit/{sha}/{action}", u.commitAction)
 	me("GET", R+"/releases/new", u.newRelease)
 	me("POST", R+"/releases/new", u.newRelease)
+	me("GET", R+"/releases/edit", u.editRelease)
+	me("POST", R+"/releases/edit", u.editRelease)
 	me("POST", R+"/releases", u.deleteRelease)
 	me("POST", R+"/board", u.saveBoard)
 	me("POST", R+"/wiki", u.saveWiki)

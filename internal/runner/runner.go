@@ -451,7 +451,7 @@ func retry(ctx context.Context, fn func() (int, error)) error {
 
 func (r *Runner) advertisedFeatures() []string {
 	if r.cfg.Executor == "shell" {
-		return []string{ci.RunnerFeatureDownload, ci.FeatureCache, ci.FeatureDebug}
+		return []string{ci.RunnerFeatureDownload, ci.FeatureCache, ci.FeatureDebug, ci.FeatureRelease}
 	}
 	return ci.RunnerFeatures
 }
@@ -1014,6 +1014,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 	}
 
 	fixed := false
+	var released []ci.ReleasePackage
 	if status == "success" && len(p.Spec.Packages) > 0 && ctx.Err() == nil {
 		out.Printf("\n%s%s▸ packages%s\n", cBold, cCyan, cReset)
 		if p.Spec.Fork {
@@ -1021,10 +1022,22 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		} else {
 			ex.Fix(ctx)
 			fixed = true
-			if err := r.publishPackages(ctx, p, ws, pubEnv, out); err != nil {
+			var err error
+			if released, err = r.publishPackages(ctx, p, ws, pubEnv, out); err != nil {
 				out.Printf("%s%s✗ package publishing failed: %v%s\n", cBold, cRed, err, cReset)
 				status, exit, failureReason = "failure", 1, "package_publish_failed"
 			}
+		}
+	}
+	if status == "success" && p.Spec.Release && ctx.Err() == nil {
+		out.Printf("\n%s%s▸ release%s\n", cBold, cCyan, cReset)
+		if tag, ok := strings.CutPrefix(p.Ref, "refs/tags/"); !ok || p.Spec.Fork {
+			out.Printf("%s[frg] not the pipeline of a tag: no release%s\n", cDim, cReset)
+		} else if err := r.publishRelease(ctx, p, released); err != nil {
+			out.Printf("%s%s✗ publishing the release failed: %v%s\n", cBold, cRed, err, cReset)
+			status, exit, failureReason = "failure", 1, "release_publish_failed"
+		} else {
+			out.Printf("%s✓%s published release %s\n", cGreen, cReset, tag)
 		}
 	}
 

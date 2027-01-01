@@ -211,6 +211,8 @@ type Job struct {
 	// KeepArtifactDays: delete them earlier than the server and repository do.
 	KeepArtifactDays int              `yaml:"keep_artifact_days"`
 	Packages         []PackagePublish `yaml:"packages"`
+	// Release: on a tag, publish its release, which lists the generic packages.
+	Release bool `yaml:"release"`
 	// Services run beside the job, reachable by their key as host name.
 	Services    map[string]*Service `yaml:"services"`
 	Cache       CacheList           `yaml:"cache"`
@@ -787,10 +789,10 @@ func (r *Retry) NextDelay(autoCount int) time.Duration {
 }
 
 // Deploys reports whether the job may have external side effects (targets an
-// environment, is marked as a deployment, or publishes packages) and must not
+// environment, is marked as a deployment, or publishes packages or a release) and must not
 // be retried or requeued automatically.
 func (s *JobSpec) Deploys() bool {
-	return s.Deployment || s.Environment != "" || len(s.Packages) > 0
+	return s.Deployment || s.Environment != "" || len(s.Packages) > 0 || s.Release
 }
 
 // AutoRetry reports whether a job that ended with status should automatically
@@ -1148,6 +1150,7 @@ type JobSpec struct {
 	Reports             *Reports          `json:"reports,omitempty"`
 	KeepArtifactDays    int               `json:"keep_artifact_days,omitempty"`
 	Packages            []PackagePublish  `json:"packages,omitempty"`
+	Release             bool              `json:"release,omitempty"`
 	Services            []Service         `json:"services,omitempty"` // sorted by name
 	Cache               *Cache            `json:"cache,omitempty"`
 	Caches              []Cache           `json:"caches,omitempty"`
@@ -1307,6 +1310,8 @@ func (p *Pipeline) validate() error {
 				return fmt.Errorf("job %q: trigger cannot be combined with download", k)
 			case len(j.Packages) > 0:
 				return fmt.Errorf("job %q: trigger cannot be combined with packages", k)
+			case j.Release:
+				return fmt.Errorf("job %q: trigger cannot be combined with release", k)
 			case len(j.Secrets) > 0:
 				return fmt.Errorf("job %q: trigger cannot be combined with secrets", k)
 			case len(j.RunsOn) > 0:
@@ -1471,8 +1476,8 @@ func (p *Pipeline) validate() error {
 			if err := j.Retry.check(); err != nil {
 				return fmt.Errorf("job %q: %w", k, err)
 			}
-			if j.Retry.Max > 0 && (j.When == "manual" || j.Deployment || j.Environment != nil || len(j.Packages) > 0) {
-				return fmt.Errorf("job %q: manual jobs, deployments and package publishing cannot be automatically retried", k)
+			if j.Retry.Max > 0 && (j.When == "manual" || j.Deployment || j.Environment != nil || len(j.Packages) > 0 || j.Release) {
+				return fmt.Errorf("job %q: manual jobs, deployments and publishing packages or releases cannot be automatically retried", k)
 			}
 		}
 		if err := j.Artifacts.Validate(); err != nil {
@@ -1971,7 +1976,7 @@ func (p *Pipeline) Expand(pipelineName string) []JobSpec {
 				firstCache, multiCaches := j.caches(cell)
 				out = append(out, JobSpec{
 					Pipeline: pipelineName, Key: key, Name: name, Stage: j.Stage, Image: interpolate(j.Image, cell),
-					Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts.Legacy, ArtifactSpecs: j.Artifacts.ExpandSpecs(cell), Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Services: services, Cache: firstCache, Caches: multiCaches, Timeout: timeout,
+					Steps: steps, Env: env, Secrets: j.Secrets, Artifacts: j.Artifacts.Legacy, ArtifactSpecs: j.Artifacts.ExpandSpecs(cell), Downloads: downloads, Reports: j.Reports.Expand(cell), KeepArtifactDays: j.KeepArtifactDays, Packages: pkgs, Release: j.Release, Services: services, Cache: firstCache, Caches: multiCaches, Timeout: timeout,
 					Labels: labels, Needs: j.Needs, Matrix: cell, Paths: j.Paths, ParallelIndex: pIdx, ParallelTotal: pTot,
 					Condition: cond, FailFast: j.FailFast, AllowFailure: j.AllowFailure, Interruptible: interruptible, ResourceGroup: j.ResourceGroup,
 					Always: cond == "always" || j.When == "always",
@@ -2040,10 +2045,11 @@ const (
 	FeatureServices = "services"
 	FeatureCache    = "cache"
 	FeatureDebug    = "debug"
+	FeatureRelease  = "release"
 )
 
 // RunnerFeatures are the features of this version's runner.
-var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload, FeatureCache, FeatureDebug}
+var RunnerFeatures = []string{FeatureServices, RunnerFeatureDownload, FeatureCache, FeatureDebug, FeatureRelease}
 
 // RunnerNeeds describes what a runner must offer for the job beyond its labels, for
 // ci lint.
@@ -2092,6 +2098,9 @@ func (s *JobSpec) RequiredFeatures() []string {
 	if s.HasCaches() {
 		out = append(out, FeatureCache)
 	}
+	if s.Release {
+		out = append(out, FeatureRelease)
+	}
 	return out
 }
 
@@ -2104,7 +2113,17 @@ func (s *JobSpec) Missing(have []string) []string {
 	if s.HasCaches() && !slices.Contains(have, FeatureCache) {
 		out = append(out, FeatureCache)
 	}
+	if s.Release && !slices.Contains(have, FeatureRelease) {
+		out = append(out, FeatureRelease)
+	}
 	return out
+}
+
+// ReleasePackage is a generic package version that a job published, for the
+// release of its tag.
+type ReleasePackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
 }
 
 // JobPayload is what the server hands to a runner when it claims a job.

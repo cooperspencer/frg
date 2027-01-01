@@ -6,6 +6,7 @@ import (
 	"html"
 	"html/template"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -503,9 +504,18 @@ func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	files, err := u.F.ReleaseFiles(r.Context(), p.Me, p.Repo.Repo, "")
+	if err != nil {
+		return err
+	}
+	type file struct {
+		*store.ReleaseFile
+		Href string
+	}
 	type release struct {
 		*store.Release
-		HTML template.HTML
+		HTML  template.HTML
+		Files []file
 	}
 	var list []release
 	var notes []string
@@ -514,7 +524,11 @@ func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
 	}
 	rendered := comments(u.resolver(r, p.Repo.Repo), notes...)
 	for n, x := range rs {
-		list = append(list, release{x, rendered[n]})
+		rel := release{Release: x, HTML: rendered[n]}
+		for _, f := range files[x.ID] {
+			rel.Files = append(rel.Files, file{f, pkgPath(f.Package) + "?" + url.Values{"file": {f.Digest}, "name": {f.Filename}}.Encode()})
+		}
+		list = append(list, rel)
 	}
 	return u.render(w, 200, "releases", struct {
 		page

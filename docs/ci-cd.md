@@ -225,7 +225,7 @@ Jobs with `trigger:` run server-side without consuming a runner:
 ### 9. Capability-Based Runner Scheduling
 
 Runners advertise labels (`docker`/`shell`, `linux`, `amd64`/`arm64`, custom labels) **and**
-capabilities (`services`, `download`, `cache`, `debug`). Shell runners do not advertise `services`.
+capabilities (`services`, `download`, `cache`, `debug`, `release`). Shell runners do not advertise `services`.
 Both `ClaimJob` and `RunnerWaits` filter by labels, repository access, protected scope, **and**
 required job capabilities so an incapable runner never claims and fails a job meant for a Docker
 runner.

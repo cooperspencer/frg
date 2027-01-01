@@ -1,7 +1,10 @@
 {{define "content"}}
 {{if .Repo.CanWrite}}<div class="bar"><span class="grow"></span><a class="btn primary" href="{{path .Repo.Path}}/releases/new">New release</a></div>{{end}}
 {{range .List}}<article class="card rel"><header class="fh"><h2>{{or .Title .Tag}}</h2><a class="pill" href="{{path (printf "%s/tree/%s" $.Repo.Path .Tag)}}">{{.Tag}}</a><span class="grow"></span><span class="meta">{{.Author}} · {{template "time" .CreatedAt}}</span>
-{{if $.Repo.CanWrite}}{{template "confirm" dict "Key" (printf "r%d" .ID) "To" (printf "%s/releases" (path $.Repo.Path)) "Do" "delete" "ID" .Tag "Label" "Delete" "Ask" (printf "Delete the release %s? Its tag stays." .Tag)}}{{end}}</header>
-{{if .Notes}}<div class="md pad">{{.HTML}}</div>{{end}}</article>
+{{if $.Repo.CanWrite}}<a class="btn" href="{{path $.Repo.Path}}/releases/edit?tag={{.Tag}}">Edit</a>{{$also := ""}}{{if .Files}}{{$also = printf "Delete its %d files, too" (len .Files)}}{{if eq (len .Files) 1}}{{$also = "Delete its file, too"}}{{end}}{{end}}{{template "confirm" dict "Key" (printf "r%d" .ID) "To" (printf "%s/releases" (path $.Repo.Path)) "Do" "delete" "ID" .Tag "Label" "Delete" "Ask" (printf "Delete the release %s? Its tag stays." .Tag) "Also" $also}}{{end}}</header>
+{{if .Notes}}<div class="md pad">{{.HTML}}</div>{{end}}
+{{if .Files}}<table class="files-t assets"><thead><tr><th>File</th><th>SHA-256</th><th class="num">Size</th></tr></thead><tbody>
+{{range .Files}}<tr><td><a href="{{.Href}}">{{.Filename}}</a></td><td><code title="{{.Digest}}">{{digest .Digest}}</code></td><td class="num">{{bytes .Size}}</td></tr>
+{{end}}</tbody></table>{{end}}</article>
 {{else}}<p class="empty">No releases yet.</p>{{end}}
 {{end}}

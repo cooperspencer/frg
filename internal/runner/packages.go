@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"os"
 	stdpath "path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/ci"
@@ -18,15 +20,16 @@ import (
 // publishPackages uploads workspace files declared in p.Spec.Packages directly
 // to frg's package registries using the job's short-lived token. All file reads
 // are confined to ws via os.Root so symlinks cannot escape the workspace.
-func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws string, env map[string]string, out io.Writer) error {
+// It returns the versions of generic packages that it published.
+func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws string, env map[string]string, out io.Writer) (generic []ci.ReleasePackage, err error) {
 	owner, repoName, ok := strings.Cut(p.Repo, "/")
 	if !ok || owner == "" || repoName == "" {
-		return fmt.Errorf("invalid repository %q", p.Repo)
+		return nil, fmt.Errorf("invalid repository %q", p.Repo)
 	}
 
 	root, err := os.OpenRoot(ws)
 	if err != nil {
-		return fmt.Errorf("cannot open workspace: %w", err)
+		return nil, fmt.Errorf("cannot open workspace: %w", err)
 	}
 	defer root.Close()
 	fsys := root.FS()
@@ -62,7 +65,7 @@ func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws strin
 		}
 		normType, err := ci.NormalizePackageType(pk.Type)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		pk.Type = normType
 
@@ -72,11 +75,11 @@ func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws strin
 			pat = expand(pat)
 			cleanPat := stdpath.Clean("/" + filepath.ToSlash(pat))[1:]
 			if cleanPat == "" {
-				return fmt.Errorf("invalid package file pattern %q", pat)
+				return nil, fmt.Errorf("invalid package file pattern %q", pat)
 			}
 			matches, err := fs.Glob(fsys, cleanPat)
 			if err != nil {
-				return fmt.Errorf("invalid package file pattern %q: %w", pat, err)
+				return nil, fmt.Errorf("invalid package file pattern %q: %w", pat, err)
 			}
 			for _, rel := range matches {
 				if seen[rel] {
@@ -85,7 +88,7 @@ func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws strin
 				seen[rel] = true
 				fi, err := root.Lstat(rel)
 				if err != nil {
-					return fmt.Errorf("stat %s: %w", rel, err)
+					return nil, fmt.Errorf("stat %s: %w", rel, err)
 				}
 				if !fi.Mode().IsRegular() {
 					continue
@@ -94,7 +97,7 @@ func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws strin
 			}
 		}
 		if len(matched) == 0 {
-			return fmt.Errorf("no files match package pattern(s): %s", strings.Join(raw.Files, ", "))
+			return nil, fmt.Errorf("no files match package pattern(s): %s", strings.Join(raw.Files, ", "))
 		}
 
 		for _, rel := range matched {
@@ -104,18 +107,24 @@ func (r *Runner) publishPackages(ctx context.Context, p *ci.JobPayload, ws strin
 			}
 			reqPath, targetDesc, err := buildPackageUploadPath(owner, repoName, defaultVersion, typ, pk, stdpath.Base(rel))
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if pk.Replace {
 				reqPath += "?replace=1"
 			}
 			if err := r.uploadOnePackage(ctx, p, root, rel, reqPath); err != nil {
-				return fmt.Errorf("%s (%s): %w", rel, typ, err)
+				return nil, fmt.Errorf("%s (%s): %w", rel, typ, err)
 			}
 			fmt.Fprintf(out, "%s✓%s published %s %s %s→ %s%s\n", cGreen, cReset, typ, stdpath.Base(rel), cDim, targetDesc, cReset)
+			if typ == "generic" {
+				v := ci.ReleasePackage{Name: cmp.Or(pk.Name, repoName), Version: cmp.Or(pk.Version, defaultVersion)}
+				if !slices.Contains(generic, v) {
+					generic = append(generic, v)
+				}
+			}
 		}
 	}
-	return nil
+	return generic, nil
 }
 
 func inferPackageType(rel string) string {
@@ -220,4 +229,14 @@ func (r *Runner) uploadOnePackage(ctx context.Context, p *ci.JobPayload, root *o
 	}
 	io.Copy(io.Discard, resp.Body)
 	return nil
+}
+
+// publishRelease tells the server to publish the release of the job's tag,
+// with the files of these packages.
+func (r *Runner) publishRelease(ctx context.Context, p *ci.JobPayload, pkgs []ci.ReleasePackage) error {
+	ctx, cancel := context.WithTimeout(ctx, postStepUploadTimeout)
+	defer cancel()
+	return retry(ctx, func() (int, error) {
+		return r.postJSON(ctx, fmt.Sprintf("/api/v1/runner/jobs/%d/release?attempt=%d", p.JobID, p.Attempt), map[string]any{"packages": pkgs}, nil)
+	})
 }

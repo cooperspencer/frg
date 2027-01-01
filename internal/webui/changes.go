@@ -161,6 +161,7 @@ type newReleasePage struct {
 	Tags, Branches           []string
 	Tag, Target, Name, Notes string
 	Err                      string
+	Edit                     bool // one that there is, of Tag
 }
 
 func (u *UI) newRelease(w http.ResponseWriter, r *http.Request) error {
@@ -193,6 +194,30 @@ func (u *UI) newRelease(w http.ResponseWriter, r *http.Request) error {
 	return u.render(w, code, "newrelease", d)
 }
 
+func (u *UI) editRelease(w http.ResponseWriter, r *http.Request) error {
+	p, _, err := u.repo(r, "releases", "Edit release")
+	if err != nil {
+		return err
+	}
+	if !p.Repo.CanWrite() {
+		return forge.ErrForbidden
+	}
+	rel, err := u.F.Store.Release(r.Context(), p.Repo.ID, r.URL.Query().Get("tag"))
+	if err != nil {
+		return err
+	}
+	d := newReleasePage{page: p, Edit: true, Tag: rel.Tag, Name: rel.Title, Notes: rel.Notes}
+	code := 200
+	if r.Method == http.MethodPost {
+		d.Name, d.Notes = line(r, "title"), strings.TrimSpace(text(r, "body"))
+		if err = u.F.UpdateRelease(r.Context(), p.Me, p.Repo.Repo, rel.Tag, d.Name, d.Notes); err == nil {
+			return saved(w, r, p.Repo.Path()+"/releases")
+		}
+		d.Err, code = err.Error(), http.StatusUnprocessableEntity
+	}
+	return u.render(w, code, "newrelease", d)
+}
+
 func (u *UI) deleteRelease(w http.ResponseWriter, r *http.Request) error {
 	p, _, err := u.repo(r, "releases", "")
 	if err != nil {
@@ -201,7 +226,7 @@ func (u *UI) deleteRelease(w http.ResponseWriter, r *http.Request) error {
 	if r.PostFormValue("do") != "delete" {
 		return store.ErrNotFound
 	}
-	if err := u.F.DeleteRelease(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id")); err != nil {
+	if err := u.F.DeleteRelease(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"), r.PostFormValue("also") != ""); err != nil {
 		return err
 	}
 	return saved(w, r, p.Repo.Path()+"/releases")

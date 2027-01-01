@@ -1171,6 +1171,7 @@ jobs:
       - type: generic                  # defaults: name=<repo>, version=<tag without leading v>
         files: [dist/*.tar.gz]
         replace: true                  # pass ?replace=1 to overwrite an existing version
+    release: true                      # on a tag: publish its release with the generic files, see Releases
 ```
 
 For container images (or custom uploads), every job also gets `FRG_REGISTRY` (host:port) and
@@ -1283,6 +1284,48 @@ Fixes #4, #6 and #8
   on the pull request and commit messages don't close anything.
 - Merging into another branch closes nothing. A stacked pull request does once it targets the default
   branch.
+
+## Releases
+
+A release is a tag with a title, notes and files to download. Write one in the web UI, the TUI, over SSH
+or the API, or let the pipeline of the tag publish it:
+
+```yaml
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  release:
+    image: golang:1.26
+    steps:
+      - make dist
+    packages:
+      - type: generic
+        files: ["dist/*"]
+    release: true
+```
+
+- `git tag -a v1.4.0 -m "Title" -m "Notes" && git push origin v1.4.0` is all it takes: the title and the
+  notes are the message of the tag. A tag without a message gets its name as the title.
+- If there is a release of the tag already, it keeps its title and notes, and gets the files. So you can
+  also write the release first, which creates the tag and starts the pipeline, or edit it later.
+- The files are those of the [generic packages](#packages) that the job publishes. Several jobs can
+  add files to the same release. Linux packages are listed if they are published as `type: generic`.
+- Each file is shown with its size and SHA-256, to everybody who can read the package, which are those who can
+  read the repository. The download URL is that of the package:
+  `https://git.example.com/api/packages/acme/generic/api/1.4.0/app.tar.gz`.
+- The files count towards the quota of the owner. If you have old package versions deleted
+  (`packages.keep_days`), the files of old releases go with them, and the release stays.
+- Deleting a release keeps its tag, and its files unless you choose to delete them, too.
+- Nothing is published for branches, pull requests and a tag that was moved since the pipeline started.
+- Jobs with `release: true` need a runner of this version or later, and aren't retried automatically.
+
+```sh
+ssh -p 23231 host release view acme/api v1.4.0                   # notes, and files with checksums and URLs
+ssh -p 23231 host release edit -n - acme/api v1.4.0 < notes.md
+ssh -p 23231 host release delete --files acme/api v1.4.0
+```
 
 ## Webhooks
 
