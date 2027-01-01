@@ -37,6 +37,7 @@ type ciCmds struct {
 	Plan           ciPlanCmd           `cmd:"" help:"Dry-run a pipeline event and print the resolved execution plan."`
 	Schedules      ciSchedulesCmd      `cmd:"" help:"List active scheduled pipelines for a repository."`
 	Trends         ciTrendsCmd         `cmd:"" help:"Show historical CI report trends for a repository."`
+	Analytics      ciAnalyticsCmd      `cmd:"" help:"Show success rates, durations and runner time of pipelines and jobs."`
 	Queue          ciQueueCmd          `cmd:"" help:"Show active and queued CI jobs across visible repositories."`
 }
 
@@ -1103,6 +1104,60 @@ func (x *secretRmCmd) Run(c *CLI) error {
 		return c.F.DeleteRepoSecret(c.Ctx, c.User, r, x.Name)
 	}
 	return c.F.DeleteOwnerSecret(c.Ctx, c.User, o, x.Name)
+}
+
+type ciAnalyticsCmd struct {
+	Repo     string `arg:"" help:"owner/name"`
+	Days     int    `short:"d" default:"30" help:"Days up to today (1-365)."`
+	Ref      string `help:"Branch filter (e.g. main); leaves out pull requests."`
+	Pipeline string `help:"Pipeline name filter."`
+}
+
+func (x *ciAnalyticsCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if x.Days == 0 {
+		x.Days = -1 // not the default
+	}
+	a, err := c.F.PipelineAnalytics(c.Ctx, c.User, r, forge.AnalyticsQuery{Days: x.Days, Ref: x.Ref, Pipeline: x.Pipeline})
+	if err != nil {
+		return err
+	}
+	t := a.Total
+	if t.Runs == 0 {
+		fmt.Fprintln(c.Out, "no pipeline finished in that time")
+		return nil
+	}
+	fmt.Fprintf(c.Out, "%d runs in %d day(s): %d passed, %d failed, %d cancelled\n", t.Runs, a.Days, t.Passed, t.Failed, t.Cancelled)
+	if a.Truncated {
+		fmt.Fprintf(c.Out, "there are more: only the newest count, back to %s\n", ts(a.Since))
+	}
+	fmt.Fprintln(c.Out)
+	w := c.table()
+	fmt.Fprintln(w, "PIPELINE\tRUNS\tSUCCESS\tMEDIAN\tP95\tWAIT\tRUNNER TIME")
+	row := func(name string, s forge.RunStats) {
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\t%s\n", name, s.Runs, s.SuccessRate(), forge.SecondsText(s.Median),
+			forge.SecondsText(s.P95), forge.SecondsText(s.Wait), forge.SecondsText(&s.RunnerSeconds))
+	}
+	for _, p := range a.Pipelines {
+		row(p.Name, p.RunStats)
+	}
+	if len(a.Pipelines) > 1 {
+		row("(all)", t)
+	}
+	if err := w.Flush(); err != nil || len(a.Jobs) == 0 {
+		return err
+	}
+	fmt.Fprintln(c.Out)
+	w = c.table()
+	fmt.Fprintln(w, "JOB\tATTEMPTS\tFAILED\tFLAKY\tMEDIAN\tP95\tRUNNER TIME")
+	for _, j := range a.Jobs {
+		fmt.Fprintf(w, "%s / %s\t%d\t%s\t%d\t%s\t%s\t%s\n", j.Pipeline, j.Name, j.Attempts, j.FailureRate(), j.Flaky,
+			forge.SecondsText(j.Median), forge.SecondsText(j.P95), forge.SecondsText(&j.RunnerSeconds))
+	}
+	return w.Flush()
 }
 
 type ciTrendsCmd struct {

@@ -300,6 +300,7 @@ func (u *UI) routes() {
 	h(R+"/runs/lint", u.lint)
 	h(R+"/runs/active", u.active)
 	h(R+"/runs/trends", u.reportTrends)
+	h(R+"/runs/analytics", u.analytics)
 	h(R+"/runs/{n}/jobs/{id}/spec", u.spec)
 	h(R+"/activity", u.repoActivity)
 	for _, p := range []string{R + "/settings", R + "/settings/{section}"} {

@@ -38,6 +38,12 @@ var funcs = template.FuncMap{
 	"hue":      hue,
 	"initial":  initial,
 	"took":     took,
+	"secs": func(s any) string {
+		if n, ok := s.(int64); ok {
+			return forge.SecondsText(&n)
+		}
+		return forge.SecondsText(s.(*int64))
+	},
 	"terminal": store.IsTerminal,
 	"add":      func(a, b int) int { return a + b },
 	"pct": func(a, b int64) float64 {

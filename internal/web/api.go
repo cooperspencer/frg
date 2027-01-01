@@ -476,6 +476,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/runs/{n}/artifacts", "ci:read", s.listArtifacts)
 	h("GET "+R+"/runs/{n}/reports", "ci:read", s.listRunReports)
 	h("GET "+R+"/reports/trends", "ci:read", s.listReportTrends)
+	h("GET "+R+"/runs/analytics", "ci:read", s.pipelineAnalytics)
 	h("GET "+R+"/artifacts/{id}", "ci:read", s.getArtifact)
 	h("DELETE "+R+"/artifacts/{id}", "ci:write", s.deleteArtifact)
 	h("POST "+R+"/artifacts/{id}/keep", "ci:write", s.keepArtifact)
@@ -1892,6 +1893,26 @@ func (s *Server) listReportTrends(w http.ResponseWriter, r *http.Request, u *sto
 		return err
 	}
 	writeJSON(w, 200, trends)
+	return nil
+}
+
+func (s *Server) pipelineAnalytics(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	days := forge.DefaultAnalyticsDays
+	if v := q.Get("days"); v != "" {
+		if days, err = strconv.Atoi(v); err != nil || days == 0 {
+			return fmt.Errorf("days must be 1 to %d", forge.MaxAnalyticsDays)
+		}
+	}
+	a, err := s.F.PipelineAnalytics(r.Context(), u, rp, forge.AnalyticsQuery{Days: days, Ref: q.Get("ref"), Pipeline: q.Get("pipeline")})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, a)
 	return nil
 }
 

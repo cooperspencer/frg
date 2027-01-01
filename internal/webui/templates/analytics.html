@@ -1,0 +1,47 @@
+{{define "content"}}{{$a := .A}}
+<div class="bar">
+  <h1>Pipeline analytics</h1>
+  <span class="grow"></span>
+  <a class="btn" href="{{path .Repo.Path}}/runs">Pipelines</a>
+  <a class="btn" href="{{path .Repo.Path}}/runs/trends">Report trends</a>
+</div>
+<form method="get" class="bar">
+  <nav class="seg" aria-label="Period">{{range .Periods}}<a href="{{.Link}}"{{if .Current}} aria-current="page"{{end}}>{{.Days}} days</a>{{end}}</nav>
+  <input type="hidden" name="days" value="{{$a.Days}}">
+  <input name="ref" value="{{$a.Ref}}" placeholder="Branch (e.g. main)" aria-label="Branch">
+  <input name="pipeline" value="{{$a.Pipeline}}" placeholder="Pipeline name" aria-label="Pipeline">
+  <button class="btn">Filter</button>
+</form>
+{{if not $a.Total.Runs}}<p class="empty">No pipeline finished in {{if eq $a.Days 1}}the last day{{else}}the last {{$a.Days}} days{{end}}{{if or $a.Ref $a.Pipeline}} that matches the filter{{end}}.</p>
+{{else}}{{with $a.Total}}
+<dl class="tiles">
+  <div><dt>Success rate</dt><dd>{{.SuccessRate}}</dd></div>
+  <div><dt>Finished runs</dt><dd>{{.Runs}}</dd><dd class="meta">{{.Passed}} passed, {{.Failed}} failed, {{.Cancelled}} cancelled</dd></div>
+  <div><dt>Median duration</dt><dd>{{secs .Median}}</dd><dd class="meta">95% within {{secs .P95}}</dd></div>
+  <div><dt>Median wait to start</dt><dd>{{secs .Wait}}</dd></div>
+  <div><dt>Runner time</dt><dd>{{secs .RunnerSeconds}}</dd></div>
+</dl>{{end}}
+{{if $a.Truncated}}<p class="alert">There are more runs than that: only the newest {{$a.Total.Runs}} count here, back to {{date $a.Since}}. A shorter period or a filter covers the rest.</p>{{end}}
+<section class="card pad graph"><header><h2>Runs per day</h2><span class="meta grow" data-heat-out>{{.Runs.Most}}</span>
+  <span class="meta legend"><i class="k-ok"></i> passed, above the line <i class="k-bad"></i> failed, below</span></header>
+{{template "daychart" dict "C" .Runs "Label" "Passed and failed runs per day" "Class" "k-ok"}}</section>
+{{with .Durations}}<section class="card pad graph"><header><h2>Median duration of passed runs</h2><span class="meta grow" data-heat-out>{{.Most}}</span></header>
+{{template "daychart" dict "C" . "Label" "Median duration of passed runs per day" "Class" "k-dur"}}</section>{{end}}
+<details class="edit"><summary class="btn">Days as a table</summary><div class="card scroll"><table class="files-t">
+  <thead><tr><th>Day</th><th class="num">Passed</th><th class="num">Failed</th><th class="num">Cancelled</th><th class="num">Median</th></tr></thead>
+  <tbody>{{range $a.Daily}}{{if or .Passed .Failed .Cancelled}}<tr><td>{{.Date}}</td><td class="num">{{.Passed}}</td><td class="num">{{.Failed}}</td><td class="num">{{.Cancelled}}</td><td class="num">{{secs .Median}}</td></tr>{{end}}{{end}}</tbody></table></div></details>
+<h2 class="sect">Pipelines</h2>
+<div class="card scroll"><table class="files-t">
+  <thead><tr><th>Pipeline</th><th class="num">Runs</th><th class="num">Success</th><th class="num">Median</th><th class="num">95% within</th><th class="num">Wait</th><th class="num">Runner time</th></tr></thead>
+  <tbody>{{range .Pipelines}}<tr><td><a href="{{.Link}}">{{.Name}}</a></td><td class="num">{{.Runs}}</td><td class="num">{{.SuccessRate}}</td><td class="num">{{secs .Median}}</td><td class="num">{{secs .P95}}</td><td class="num">{{secs .Wait}}</td><td class="num">{{secs .RunnerSeconds}}</td></tr>{{end}}</tbody></table></div>
+{{if $a.Jobs}}<h2 class="sect">Jobs by runner time</h2>
+<div class="card scroll"><table class="files-t">
+  <thead><tr><th>Job</th><th class="num">Attempts</th><th class="num">Failed</th><th class="num">Flaky runs</th><th class="num">Median</th><th class="num">95% within</th><th class="num">Runner time</th></tr></thead>
+  <tbody>{{range $a.Jobs}}<tr><td><span class="own">{{.Pipeline}} /</span> {{.Name}}</td><td class="num">{{.Attempts}}</td><td class="num">{{if .Failed}}<span class="bad-t">{{.Failed}} ({{.FailureRate}})</span>{{else}}0{{end}}</td><td class="num">{{if .Flaky}}<span class="warn-t">{{.Flaky}}</span>{{else}}0{{end}}</td><td class="num">{{secs .Median}}</td><td class="num">{{secs .P95}}</td><td class="num">{{secs .RunnerSeconds}}</td></tr>{{end}}</tbody></table></div>{{end}}
+<p class="meta">Durations are those of passed runs and attempts. Runs that waited for a person, had a delayed job or were repeated by hand don't count for the durations and the wait of runs. A job is flaky in a run where it both failed and passed.</p>
+{{end}}
+{{end}}
+{{define "daychart"}}{{$class := .Class}}{{with .C}}<svg class="days" viewBox="{{.ViewBox}}" role="img" aria-label="{{$.Label}}, {{.First}} to {{.Last}}; {{.Most}}">
+{{- range .Days}}<g><title>{{.Title}}</title><rect class="hit" x="{{.X}}" y="-1" width="{{.Slot}}" height="100%"/>{{with .Up}}<path class="{{$class}}" d="{{.}}"/>{{end}}{{with .Down}}<path class="k-bad" d="{{.}}"/>{{end}}</g>{{end -}}
+<path class="base" d="M0 {{.Base}}H{{.Width}}"/></svg>
+<div class="ends meta" aria-hidden="true"><span>{{.First}}</span><span>{{.Last}}</span></div>{{end}}{{end}}

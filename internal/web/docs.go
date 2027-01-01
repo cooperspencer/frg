@@ -289,6 +289,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     GET    .../runs/{n}/artifacts               all attempts, identified by job_id and attempt
     GET    .../runs/{n}/reports                 bounded test, coverage, security, secret, and SBOM summaries for the run
     GET    .../pulls/{n}/annotations            file/line annotations extracted from pull request reports
+    GET    .../runs/analytics?days=&ref=&pipeline=
+                                                success rate, durations, wait and runner time of the finished runs of the
+                                                last 1 to 365 days (default 30): in total, per pipeline, job and day
     GET    .../reports/trends?ref=&pipeline=&limit= bounded historical report trends for the repository
     GET    .../artifacts/{id}                   download
     GET    .../jobs/{id}/log?follow=true        plain text, streams while running; the connection
