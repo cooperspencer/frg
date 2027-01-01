@@ -169,6 +169,9 @@ func TestWebPages(t *testing.T) {
 		{"/-/search?q=println", 200, []string{"<mark>println</mark>"}},
 		{"/-/search?q=println&in=admin/pub", 200, []string{"<mark>println</mark>"}},
 		{"/-/search?q=x", 200, []string{"at least 2 characters"}},
+		{"/-/repos", 200, []string{`"name":"admin/pub"`, `"name":"admin/empty"`}},
+		{"/-/repos?q=PUBLIC+pub", 200, []string{`[{"name":"admin/pub","description":"a public one","path":"/admin/pub"}]`}},
+		{"/-/repos?q=nope", 200, []string{"[]"}},
 		{"/nobody", 404, nil}, {"/admin/nope", 404, nil}, {"/admin/pub/tree/nope", 404, nil}, {"/admin/pub/blob/main/nope", 404, nil},
 		{"/admin/pub/issues/99", 404, nil}, {"/admin/pub/issues/x", 404, nil}, {"/admin/pub/runs/9", 404, nil},
 		{"/admin/pub/commit/HEAD", 404, nil}, {"/admin/pub/commit/--output=x", 404, nil}, {"/admin/pub/wiki/Nope", 404, nil},
@@ -231,8 +234,8 @@ func TestWebPrivate(t *testing.T) {
 	if _, err := e.f.CreateIssue(ctx, e.admin, priv, "topsecret", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/", "/admin", "/-/search?q=needle"} {
-		if code, body, _ := e.page(p); code != 200 || strings.Contains(body, "topsecret") || strings.Contains(body, "hidden<") {
+	for _, p := range []string{"/", "/admin", "/-/search?q=needle", "/-/repos", "/-/repos?q=hidden"} {
+		if code, body, _ := e.page(p); code != 200 || strings.Contains(body, "topsecret") || strings.Contains(body, "hidden<") || strings.Contains(body, "admin/hidden") {
 			t.Errorf("%s: %d, or shows the private repository", p, code)
 		}
 	}
@@ -256,7 +259,7 @@ func TestWebPrivate(t *testing.T) {
 
 	// a private instance shows only the sign-in page, not even which users exist
 	e.f.Cfg.AnonymousRead = false
-	for _, p := range []string{"/", "/admin", "/nobody", "/admin/hidden", "/-/search?q=needle"} {
+	for _, p := range []string{"/", "/admin", "/nobody", "/admin/hidden", "/-/search?q=needle", "/-/repos?q=hidden"} {
 		if code, body, _ := e.page(p); code != 200 || !strings.Contains(body, "web-login") || strings.Contains(body, "topsecret") {
 			t.Errorf("private instance, %s: %d, want the sign-in page", p, code)
 		}

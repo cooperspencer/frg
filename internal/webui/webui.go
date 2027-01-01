@@ -251,6 +251,7 @@ func (u *UI) routes() {
 
 	h("/{$}", u.home)
 	h("/-/search", u.search)
+	h("/-/repos", u.findRepos)
 	h("/{owner}", u.owner)
 	h("/{owner}/{$}", u.owner)
 	const R = "/{owner}/{repo}"

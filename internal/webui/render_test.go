@@ -224,6 +224,35 @@ func TestFilterRepos(t *testing.T) {
 	}
 }
 
+func TestByName(t *testing.T) {
+	rs := []*store.Repo{
+		{Owner: "bob", Name: "notes", Description: "about frg"},
+		{Owner: "frg", Name: "site"},
+		{Owner: "bob", Name: "my-frg"},
+		{Owner: "bob", Name: "frg-docs"},
+		{Owner: "alice", Name: "FRG"},
+	}
+	names := func() string {
+		var out []string
+		for _, rp := range rs {
+			out = append(out, rp.FullName())
+		}
+		return strings.Join(out, " ")
+	}
+	was := names()
+	if byName(rs, ""); names() != was {
+		t.Errorf("without a query: %s, want the order kept", names())
+	}
+	byName(rs, "frg")
+	if got, want := names(), "alice/FRG frg/site bob/frg-docs bob/my-frg bob/notes"; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+	byName(rs, "bob/my-frg")
+	if rs[0].Name != "my-frg" {
+		t.Errorf("a full name: %s is first", rs[0].FullName())
+	}
+}
+
 func TestSummarizeRuns(t *testing.T) {
 	if ci := summarizeRuns(nil); ci != nil {
 		t.Errorf("no runs: %+v", ci)

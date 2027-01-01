@@ -3,6 +3,7 @@ package webui
 import (
 	"bytes"
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -24,6 +25,7 @@ import (
 const (
 	maxFile      = 1 << 20 // largest file shown
 	reposPerPage = 25
+	reposFound   = 10 // most the command palette gets
 )
 
 // ---------------------------------------------------------------- home & owners
@@ -90,6 +92,48 @@ func filterRepos(rs []*store.Repo, query string) []*store.Repo {
 		}
 	}
 	return out
+}
+
+// findRepos answers the command palette with the repositories that match best.
+func (u *UI) findRepos(w http.ResponseWriter, r *http.Request) error {
+	repos, err := u.F.VisibleRepos(r.Context(), viewer(r))
+	if err != nil {
+		return err
+	}
+	byUpdate(repos)
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	repos = filterRepos(repos, q)
+	byName(repos, q)
+	type found struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+		Path        string `json:"path"`
+	}
+	out := []found{}
+	for _, rp := range repos[:min(len(repos), reposFound)] {
+		out = append(out, found{rp.FullName(), rp.Description, escapePath("/" + rp.FullName())})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	return json.NewEncoder(w).Encode(out)
+}
+
+// byName puts repositories whose name matches the query before those that only
+// have it in their owner or description, and keeps the order otherwise.
+func byName(rs []*store.Repo, query string) {
+	q := strings.ToLower(query)
+	rank := func(rp *store.Repo) int {
+		name, full := strings.ToLower(rp.Name), strings.ToLower(rp.FullName())
+		switch {
+		case name == q || full == q:
+			return 0
+		case strings.HasPrefix(name, q) || strings.HasPrefix(full, q):
+			return 1
+		case strings.Contains(full, q):
+			return 2
+		}
+		return 3
+	}
+	slices.SortStableFunc(rs, func(a, b *store.Repo) int { return rank(a) - rank(b) })
 }
 
 // activityGraph is a user's contributions of the last year, as in the TUI:
