@@ -570,8 +570,11 @@ func TestWebhookEventsAndRekey(t *testing.T) {
 	if _, err := g.WriteFiles(ctx, "feat", map[string][]byte{"b.txt": []byte("b")}, "feat", gitx.Signature{Name: "a", Email: "a@x"}, sha); err != nil {
 		t.Fatal(err)
 	}
-	pr, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "add b", "desc")
+	pr, err := f.OpenPR(ctx, admin, r, "main", r, "feat", "add b", "Closes #2")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateIssue(ctx, admin, r, "no b", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.Comment(ctx, admin, r, pr, &store.Comment{Body: "looks good"}); err != nil {
@@ -580,11 +583,17 @@ func TestWebhookEventsAndRekey(t *testing.T) {
 	if err := f.SetIssueState(ctx, admin, r, pr, "closed"); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.SetIssueState(ctx, admin, r, pr, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.MergePR(ctx, admin, r, pr, "merge"); err != nil { // closes the issue
+		t.Fatal(err)
+	}
 
 	// Pipeline finished event
 	f.runWebhook(ctx, &store.Run{RepoID: r.ID, Number: 1, Pipeline: "ci", Status: store.StatusSuccess, Trigger: "push", Ref: "refs/heads/main", SHA: sha, Actor: "admin"})
 
-	waitFor(t, "all 5 events delivered", func() bool { return len(rc.received()) >= 5 })
+	waitFor(t, "all 10 events delivered", func() bool { return len(rc.received()) >= 10 })
 	got := rc.received()
 	seen := map[string]bool{}
 	for _, ev := range got {
@@ -601,7 +610,7 @@ func TestWebhookEventsAndRekey(t *testing.T) {
 		}
 		seen[key] = true
 	}
-	for _, want := range []string{"tag", "pull_request:opened", "comment:created", "pull_request:closed", "pipeline:finished"} {
+	for _, want := range []string{"tag", "pull_request:opened", "comment:created", "pull_request:closed", "pull_request:merged", "issue:opened", "issue:closed", "push", "pipeline:finished"} {
 		if !seen[want] {
 			t.Errorf("missing event %q in %v", want, seen)
 		}

@@ -162,6 +162,21 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			fmt.Fprintf(c.Out, "stack: %s\n", strings.Join(parts, " ← "))
 		}
 	}
+	links, err := c.F.ClosingLinks(c.Ctx, r, i)
+	if err != nil {
+		return err
+	}
+	for _, l := range links {
+		what := "pull request"
+		if i.IsPR {
+			what = "issue"
+		}
+		fmt.Fprintf(c.Out, "%s #%d %s [%s]", what, l.Number, l.Title, l.State)
+		if l.Note != "" {
+			fmt.Fprintf(c.Out, ": %s", l.Note)
+		}
+		fmt.Fprintln(c.Out)
+	}
 	if i.Body != "" {
 		fmt.Fprintf(c.Out, "\n%s\n", i.Body)
 	}

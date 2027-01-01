@@ -126,6 +126,13 @@ func (c *crashEnv) state() string {
 		for ref := range tips {
 			add("%s ref %s", name, ref)
 		}
+		issues, err := c.f.Store.ListIssues(ctx, r.ID, store.IssueFilter{})
+		check(err)
+		for _, i := range issues {
+			links, err := c.f.ClosingLinks(ctx, r, i)
+			check(err)
+			add("%s issue %d %s %+v", name, i.Number, i.State, links)
+		}
 		prs, err := c.f.Store.ListIssues(ctx, r.ID, store.IssueFilter{PRs: true})
 		check(err)
 		for _, pr := range prs {
@@ -236,12 +243,16 @@ func crashData(t *testing.T) (dir, work string) {
 	c.push("admin", "admin/app", work, "main", "old", "feat", "stacked").Finish()
 	fork, err := c.f.Fork(ctx, dev, r, "dev")
 	must(err)
-	_, err = c.f.OpenPR(ctx, admin, r, "main", r, "feat", "feature", "")
+	_, err = c.f.OpenPR(ctx, admin, r, "main", r, "feat", "feature", "Closes #4 and #5")
 	must(err)
 	_, err = c.f.OpenPR(ctx, admin, r, "feat", r, "stacked", "stacked on it", "")
 	must(err)
 	_, err = c.f.OpenPR(ctx, dev, r, "main", fork, "stacked", "from a fork", "")
 	must(err)
+	for _, title := range []string{"broken", "also broken"} {
+		_, err = c.f.CreateIssue(ctx, admin, r, title, "")
+		must(err)
+	}
 	// what the tests push
 	write("stacked.txt", "2")
 	git(t, work, "checkout", "-q", "feat")

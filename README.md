@@ -1242,7 +1242,27 @@ the Home page. On a page: `e` edit, `o` follow a link, `h` history (and older ve
 - From scripts: `ssh host wiki edit acme/api "Getting Started" < page.md`, `wiki view`,
   `wiki list`, `wiki log`, `wiki rm`, or the `/wiki` API endpoints.
 
-Issue and pull request descriptions and comments are rendered as Markdown too.
+Issue and pull request descriptions and comments are rendered as Markdown too. In the web UI, `#12`
+in them links to that issue or pull request.
+
+### Closing issues with a pull request
+
+Write a keyword and the issue in the description of a pull request, and merging it into the default
+branch closes the issue:
+
+```
+Closes #12
+Fixes #4, #6 and #8
+```
+
+- The keywords are `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and
+  `resolved`, in any case, optionally with a colon. Up to 50 issues of the same repository.
+- The pull request lists the issues it closes, and the issue the pull requests that close it, in the
+  TUI, the web UI, `pr view` / `issue view` and the API.
+- What counts is the description when it is merged. Keywords in code, quotes, HTML comments, comments
+  on the pull request and commit messages don't close anything.
+- Merging into another branch closes nothing. A stacked pull request does once it targets the default
+  branch.
 
 ## Webhooks
 

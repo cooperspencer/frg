@@ -1346,4 +1346,16 @@ BEGIN
 	DELETE FROM access_tokens WHERE user_id=NEW.id;
 END;
 `,
+	// 56: the issues that a pull request closes when it is merged, as its
+	// description says (see closes.go). done = it did.
+	`
+CREATE TABLE pr_closes (
+	pr_id   INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+	repo_id INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	number  INTEGER NOT NULL,
+	done    INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (pr_id, number)
+) WITHOUT ROWID;
+CREATE INDEX pr_closes_number ON pr_closes(repo_id, number);
+`,
 }

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/cooperspencer/frg/internal/refs"
 )
 
 type Issue struct {
@@ -107,6 +109,9 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 	if pr != nil {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pull_requests(issue_id,head_repo_id,head_branch,base_branch,head_sha) VALUES (?,?,?,?,?)`,
 			id, pr.HeadRepoID, pr.HeadBranch, pr.BaseBranch, pr.HeadSHA); err != nil {
+			return nil, err
+		}
+		if err := addCloses(ctx, tx, id, repoID, refs.Closing(body)); err != nil {
 			return nil, err
 		}
 	}
@@ -213,9 +218,21 @@ func (s *Store) UpdateIssue(ctx context.Context, i *Issue) error {
 	if i.Partial {
 		return fmt.Errorf("issue #%d was read without its description", i.Number)
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE issues SET title=?, body=?, labels=?, updated_at=? WHERE id=?`,
-		i.Title, i.Body, strings.Join(i.Labels, ","), now(), i.ID)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE issues SET title=?, body=?, labels=?, updated_at=? WHERE id=?`,
+		i.Title, i.Body, strings.Join(i.Labels, ","), now(), i.ID); err != nil {
+		return err
+	}
+	if i.IsPR {
+		if err := updateCloses(ctx, tx, i); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SetIssueState opens or closes an issue. It reports false, and changes

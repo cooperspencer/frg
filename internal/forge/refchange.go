@@ -225,6 +225,9 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 	if err := f.prWebhook(ctx, r, i, "merged", f.actorName(ctx, c.ActorID, c.Who), fmt.Sprintf("change:%d:merged", c.ID)); err != nil {
 		return err
 	}
+	if err := f.closeIssues(ctx, r, i, c, event); err != nil {
+		return err
+	}
 	if err := f.retargetStack(ctx, r, i, c); err != nil {
 		return err
 	}
