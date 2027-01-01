@@ -149,8 +149,9 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
   requests (conversation, commits, files with review comments, checks, all pipelines with their jobs), the board,
   pipelines with live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
-- Every page of a repository says next to its name how many pipelines are running or waiting for a runner, and
-  keeps that up to date. Runs that only wait for a person, such as for a manual job, don't count.
+- The *Pipelines* tab of a repository counts the pipelines that are running or waiting for a runner, and keeps that
+  up to date. Runs that only wait for a person, such as for a manual job, don't count. Above the files, the latest
+  commit has the status of its pipelines; a failed one is shown first.
 - After you push a branch, the repository's start page and its pull requests offer to open one for it, for a day: in
   the parent if it is a fork, and not if the branch had one or has nothing new. The TUI's *Pull requests* tab does too.
 - Signed-in users see the version of frg at the bottom of every page.

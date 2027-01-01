@@ -3,7 +3,6 @@
   <div class="wrap">
     <div class="rhead-top"><h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
       {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
-      <span class="active" data-active="{{path .Active.Path}}/runs/active">{{template "active" .Active}}</span>
     <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
       <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div></div>
     {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
@@ -13,7 +12,7 @@
       <a href="{{path .Path}}/issues"{{if eq .Tab "issues"}} aria-current="page"{{end}}>Issues{{if .Issues}}<b>{{.Issues}}</b>{{end}}</a>
       <a href="{{path .Path}}/pulls"{{if eq .Tab "pulls"}} aria-current="page"{{end}}>Pull requests{{if .PRs}}<b>{{.PRs}}</b>{{end}}</a>
       <a href="{{path .Path}}/board"{{if eq .Tab "board"}} aria-current="page"{{end}}>Board</a>
-      <a href="{{path .Path}}/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Pipelines</a>
+      <a href="{{path .Path}}/runs"{{if eq .Tab "runs"}} aria-current="page"{{end}}>Pipelines<span class="active" data-active="{{path .Active.Path}}/runs/active">{{template "active" .Active}}</span></a>
       <a href="{{path .Path}}/releases"{{if eq .Tab "releases"}} aria-current="page"{{end}}>Releases</a>
       {{if or .HasWiki .CanWrite}}<a href="{{path .Path}}/wiki"{{if eq .Tab "wiki"}} aria-current="page"{{end}}>Wiki</a>{{end}}
       {{if .Packages}}<a href="{{path .Path}}/packages"{{if eq .Tab "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}
@@ -24,8 +23,8 @@
 </div>
 {{end}}
 
-{{/* pipelines at work, see also app.js */}}
-{{define "active"}}{{if .Running}}<a class="pill st st-running" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Running "pipeline"}} running</a>{{end}}{{if .Queued}}<a class="pill st st-queued" href="{{path .Path}}/runs"><i aria-hidden="true"></i>{{plural .Queued "pipeline"}} waiting for a runner</a>{{end}}{{end}}
+{{/* pipelines at work, counted in their tab, see also app.js */}}
+{{define "active"}}{{if .Running}}<b class="st-running" title="{{plural .Running "pipeline"}} running"><i aria-hidden="true"></i>{{.Running}}<span class="sr"> running</span></b>{{end}}{{if .Queued}}<b class="st-queued" title="{{plural .Queued "pipeline"}} waiting for a runner"><i aria-hidden="true"></i>{{.Queued}}<span class="sr"> waiting for a runner</span></b>{{end}}{{end}}
 
 {{/* branches that somebody just pushed; an open page gets it with the pipelines of the push */}}
 {{define "suggest"}}<div id="suggest" data-ci="">{{range .Suggest}}<p class="saved suggest"><span class="grow">You pushed to <code>{{.Branch}}</code> {{template "time" .At}}.</span><a class="btn good" href="{{.Link}}">Open a pull request</a></p>{{end}}</div>{{end}}

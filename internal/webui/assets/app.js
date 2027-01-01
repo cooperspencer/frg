@@ -233,7 +233,7 @@
   };
   setTimeout(refresh, 2000);
 
-  // pipelines at work, in the header of a repository: look again when somebody
+  // pipelines at work, in the tab of a repository: look again when somebody
   // comes back to the page, and now and then while there are any
   const active = $("[data-active]");
   if (active) {
@@ -253,8 +253,9 @@
       busy = false;
       if (active.firstElementChild) timer = setTimeout(look, 5000);
     };
-    // The checks of a pull request, and whether it can be merged. Only of the
-    // version that is shown: nobody should merge what they haven't seen.
+    // The status of the latest commit, the checks of a pull request, and whether
+    // it can be merged. Only of the version that is shown: nobody should merge
+    // what they haven't seen.
     const checks = async () => {
       const parts = [...document.querySelectorAll("[data-ci]")].filter((el) => el.id);
       if (!parts.length) return;
