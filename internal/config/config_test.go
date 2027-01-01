@@ -487,6 +487,61 @@ auth:
 	}
 }
 
+func TestHealthchecksConfig(t *testing.T) {
+	cfg, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Healthchecks.PingURL != "" || cfg.Healthchecks.IntervalSeconds != 300 {
+		t.Fatalf("healthchecks should be off by default: %+v", cfg.Healthchecks)
+	}
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	urlFile := write("url", " https://hc-ping.com/from-file\n")
+	p := write("frg.yaml", "healthchecks:\n  ping_url_file: "+urlFile+"\n  interval_seconds: 60\n")
+	if cfg, err = Load(p); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Healthchecks.PingURL != "https://hc-ping.com/from-file" || cfg.Healthchecks.IntervalSeconds != 60 {
+		t.Fatalf("yaml: %+v", cfg.Healthchecks)
+	}
+	t.Setenv("FRG_HEALTHCHECKS_PING_URL", "http://hc.lan:8000/ping/key/slug?create=1")
+	t.Setenv("FRG_HEALTHCHECKS_INTERVAL_SECONDS", "30")
+	if cfg, err = Load(p); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Healthchecks.PingURL != "http://hc.lan:8000/ping/key/slug?create=1" || cfg.Healthchecks.IntervalSeconds != 30 {
+		t.Fatalf("env: %+v", cfg.Healthchecks)
+	}
+	if !strings.Contains(strings.Join(cfg.SecurityWarnings(), "\n"), "healthchecks.ping_url") {
+		t.Error("no warning about plaintext http")
+	}
+	t.Setenv("FRG_HEALTHCHECKS_INTERVAL_SECONDS", "29")
+	if _, err := Load(p); err == nil {
+		t.Error("accepted an interval that is too short")
+	}
+	t.Setenv("FRG_HEALTHCHECKS_INTERVAL_SECONDS", "")
+	for _, bad := range []string{"hc-ping.com/secret", "ftp://hc-ping.com/secret", "https://hc-ping.com", "https://hc-ping.com/", "https:///secret", "https://u:p@hc-ping.com/secret", "https://hc-ping.com/secret#x", "https://hc-ping.com/%zzsecret"} {
+		t.Setenv("FRG_HEALTHCHECKS_PING_URL", bad)
+		if _, err := Load(p); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	t.Setenv("FRG_HEALTHCHECKS_PING_URL", "")
+	for _, f := range []string{write("empty", " \n"), filepath.Join(dir, "missing")} {
+		t.Setenv("FRG_HEALTHCHECKS_PING_URL_FILE", f)
+		if _, err := Load(p); err == nil {
+			t.Errorf("accepted ping_url_file %s", f)
+		}
+	}
+}
+
 func TestPprofConfig(t *testing.T) {
 	cfg, err := Load("")
 	if err != nil {

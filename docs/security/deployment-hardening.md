@@ -97,7 +97,7 @@ This guide provides concrete production hardening recommendations for running FR
   - `chmod 700 /var/lib/frg` (`data_dir`)
   - `chmod 600 /etc/frg/*.token /etc/frg/*.key /etc/frg/frg.yaml`
   - Review startup logs for any `security config:` warnings emitted by `Config.SecurityWarnings()`.
-- **Avoid inline secrets in YAML:** Prefer `*_file` options (`secret_key_file`, `metrics.token_file`, `smtp.password_file`, `storage.s3.secret_key_file`, `auth.oidc[*].client_secret_file`, `auth.ldap.bind_password_file`, runner `--token-file`) or environment variables.
+- **Avoid inline secrets in YAML:** Prefer `*_file` options (`secret_key_file`, `metrics.token_file`, `healthchecks.ping_url_file`, `smtp.password_file`, `storage.s3.secret_key_file`, `auth.oidc[*].client_secret_file`, `auth.ldap.bind_password_file`, runner `--token-file`) or environment variables.
 
 ## 3. Authentication, OIDC, LDAP & Account Lifecycle
 
@@ -145,6 +145,7 @@ This guide provides concrete production hardening recommendations for running FR
 - **Health, Readiness & Metrics:**
   - Wire load-balancer / Kubernetes probes to `GET /healthz` (liveness) and `GET /readyz` (readiness, which checks DB read/write, local storage, hooks, S3 reachability, and flips to `503` immediately on shutdown).
   - Scrape `GET /metrics` with a dedicated `metrics.token`. Keep `pprof.enabled: false` in steady state; when enabled for debugging, `/debug/pprof/*` requires a site-admin token (`site-admin` scope) and refuses `metrics.token`.
+  - Set `healthchecks.ping_url_file` to be alerted by Healthchecks.io, or your own instance of it, when the server is down or not ready. This is the only monitoring here that sends requests out; they carry the generic reason of `/readyz` at most.
 - **Backups & Integrity Verification:**
   - Schedule regular online backups with `frg admin backup /var/backups/frg-$(date +%F).tar` (without `--with-keys`; back up `secret.key` and `ssh_host_ed25519` separately in a KMS/vault).
   - Regularly run `frg admin verify` (live storage/DB/git integrity) and test full `frg admin restore` drills into an isolated staging directory.
