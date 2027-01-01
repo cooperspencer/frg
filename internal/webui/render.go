@@ -396,18 +396,21 @@ func repoLinks(repo, ref, dir string) linkBase {
 	}
 }
 
-// resolver finds what references such as #12 lead to (nil = link none).
-type resolver func([]refs.Ref) map[refs.Ref]forge.RefTarget
+// resolver finds what references such as #12 lead to (nil find = link none).
+type resolver struct {
+	site string // URL of the web UI, whose pages URLs can refer to
+	find func([]refs.Ref) map[refs.Ref]forge.RefTarget
+}
 
 // resolver is for texts of repository rp, shown to the viewer of r.
 func (u *UI) resolver(r *http.Request, rp *store.Repo) resolver {
-	return func(rs []refs.Ref) map[refs.Ref]forge.RefTarget {
+	return resolver{u.F.Cfg.HTTP.PublicURL, func(rs []refs.Ref) map[refs.Ref]forge.RefTarget {
 		found, err := u.F.ResolveRefs(r.Context(), viewer(r), rp, rs)
 		if err != nil { // the text is worth showing without links, too
 			u.F.Log.Warn().Err(err).Str("repo", rp.FullName()).Msg("web ui: references")
 		}
 		return found
-	}
+	}}
 }
 
 // comments renders what people write in issues, reviews and releases. All of a
@@ -427,12 +430,18 @@ func markdowns(md goldmark.Markdown, base linkBase, resolve resolver, srcs ...st
 	out := make([]template.HTML, len(srcs))
 	var found []refs.Ref
 	collect := func(raw string) string {
-		if resolve != nil {
-			for _, m := range refs.Find(html.UnescapeString(raw)) {
+		if resolve.find != nil {
+			for _, m := range refs.Find(html.UnescapeString(raw), resolve.site) {
 				found = append(found, m.Ref)
 			}
 		}
 		return raw
+	}
+	collectURL := func(link string) string {
+		if ref, ok := refs.FromURL(resolve.site, link); ok && resolve.find != nil {
+			found = append(found, ref)
+		}
+		return ""
 	}
 	for i, src := range srcs {
 		var b bytes.Buffer
@@ -441,19 +450,26 @@ func markdowns(md goldmark.Markdown, base linkBase, resolve resolver, srcs ...st
 			continue
 		}
 		docs[i] = sanitizer.SanitizeBytes(b.Bytes())
-		out[i] = template.HTML(rewriteLinks(docs[i], base, collect))
+		out[i] = template.HTML(rewriteLinks(docs[i], base, collect, collectURL))
 	}
 	if len(found) == 0 {
 		return out
 	}
-	targets := resolve(found)
+	targets := resolve.find(found)
 	if len(targets) == 0 {
 		return out
 	}
 	for i, doc := range docs {
 		if doc != nil {
 			out[i] = template.HTML(rewriteLinks(doc, base, func(raw string) string {
-				return linkRefs(html.UnescapeString(raw), targets)
+				return linkRefs(html.UnescapeString(raw), resolve.site, targets)
+			}, func(link string) string {
+				if ref, ok := refs.FromURL(resolve.site, link); ok {
+					if to, ok := targets[ref]; ok {
+						return refLink(to, to.Text)
+					}
+				}
+				return ""
 			}))
 		}
 	}
@@ -464,38 +480,48 @@ func markdowns(md goldmark.Markdown, base linkBase, resolve resolver, srcs ...st
 // links its references.
 func plainText(text string, resolve resolver) template.HTML {
 	var found []refs.Ref
-	for _, m := range refs.Find(text) {
+	for _, m := range refs.Find(text, resolve.site) {
 		found = append(found, m.Ref)
 	}
 	var targets map[refs.Ref]forge.RefTarget
 	if len(found) > 0 {
-		targets = resolve(found)
+		targets = resolve.find(found)
 	}
-	return template.HTML(linkRefs(text, targets))
+	return template.HTML(linkRefs(text, resolve.site, targets))
 }
 
 // linkRefs escapes text and links the references in it that have a target.
-func linkRefs(text string, targets map[refs.Ref]forge.RefTarget) string {
-	return refs.Replace(text, func(m refs.Match) string {
-		s := html.EscapeString(text[m.Start:m.End])
+// Those that are URLs become short.
+func linkRefs(text, site string, targets map[refs.Ref]forge.RefTarget) string {
+	return refs.Replace(text, site, func(m refs.Match) string {
+		s := text[m.Start:m.End]
 		to, ok := targets[m.Ref]
-		if !ok {
-			return s
+		switch {
+		case !ok:
+			return html.EscapeString(s)
+		case m.URL:
+			s = to.Text
 		}
-		title := ""
-		if to.Title != "" {
-			title = ` title="` + html.EscapeString(to.Title) + `"`
-		}
-		return `<a href="` + html.EscapeString(escapePath(to.Path)) + `"` + title + `>` + s + `</a>`
+		return refLink(to, s)
 	}, html.EscapeString)
+}
+
+func refLink(to forge.RefTarget, text string) string {
+	title := ""
+	if to.Title != "" {
+		title = ` title="` + html.EscapeString(to.Title) + `"`
+	}
+	return `<a href="` + html.EscapeString(escapePath(to.Path)) + `"` + title + `>` + html.EscapeString(text) + `</a>`
 }
 
 // rewriteLinks points the relative href and src attributes of (already
 // sanitized) HTML into the repository, and replaces its text (escaped, without
-// that of links and code). Absolute URLs and #anchors stay.
-func rewriteLinks(doc []byte, base linkBase, text func(raw string) string) string {
-	var b strings.Builder
-	verbatim := 0 // inside of links and code
+// that of links and code). Absolute URLs and #anchors stay, but link can replace
+// a link that shows just its URL ("" = leave it).
+func rewriteLinks(doc []byte, base linkBase, text, link func(string) string) string {
+	var b bytes.Buffer
+	opened, href := -1, "" // the link that starts right before this token, and where
+	verbatim := 0          // inside of links and code
 	z := xhtml.NewTokenizer(bytes.NewReader(doc))
 	for {
 		tt := z.Next()
@@ -503,6 +529,15 @@ func rewriteLinks(doc []byte, base linkBase, text func(raw string) string) strin
 			return b.String()
 		}
 		raw := string(z.Raw())
+		start := opened
+		opened = -1
+		if start >= 0 && tt == xhtml.TextToken && html.UnescapeString(raw) == href {
+			if s := link(href); s != "" {
+				b.Truncate(start)
+				b.WriteString(strings.TrimSuffix(s, "</a>"))
+				continue
+			}
+		}
 		if tt == xhtml.TextToken && verbatim == 0 {
 			b.WriteString(text(raw))
 			continue
@@ -511,6 +546,11 @@ func rewriteLinks(doc []byte, base linkBase, text func(raw string) string) strin
 		if t.Data == "a" || t.Data == "code" || t.Data == "pre" {
 			switch tt {
 			case xhtml.StartTagToken:
+				for _, a := range t.Attr {
+					if verbatim == 0 && t.Data == "a" && a.Key == "href" {
+						opened, href = b.Len(), a.Val
+					}
+				}
 				verbatim++
 			case xhtml.EndTagToken:
 				verbatim = max(0, verbatim-1)

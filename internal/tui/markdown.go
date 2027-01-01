@@ -336,7 +336,14 @@ func (s *Styles) mdInline(text string, base lipgloss.Style) string {
 		if sp.strike {
 			st = st.Strikethrough(true)
 		}
-		if len(s.refs) == 0 || sp.code || sp.wiki || sp.link || sp.faint {
+		if sp.link {
+			if ref, ok := refs.FromURL(s.refs.site, sp.text); ok {
+				if to, ok := s.refs.targets[ref]; ok {
+					sp.text = to.Text
+				}
+			}
+		}
+		if len(s.refs.targets) == 0 || sp.code || sp.wiki || sp.link || sp.faint {
 			b.WriteString(st.Render(sp.text))
 			continue
 		}
@@ -345,28 +352,36 @@ func (s *Styles) mdInline(text string, base lipgloss.Style) string {
 	return b.String()
 }
 
+// textRefs are the references in texts that lead somewhere.
+type textRefs struct {
+	site    string // URL of the web UI, whose pages URLs can refer to
+	targets map[refs.Ref]forge.RefTarget
+}
+
 // refs looks up the references in texts of r, such as #12.
-func (c *Ctx) refs(r *store.Repo, texts ...string) map[refs.Ref]forge.RefTarget {
+func (c *Ctx) refs(r *store.Repo, texts ...string) textRefs {
+	site := c.F.Cfg.HTTP.PublicURL
 	var found []refs.Ref
 	for _, t := range texts {
-		for _, m := range refs.Find(t) {
+		for _, m := range refs.Find(t, site) {
 			found = append(found, m.Ref)
 		}
 	}
 	if len(found) == 0 {
-		return nil
+		return textRefs{}
 	}
 	targets, _ := c.F.ResolveRefs(c.Ctx, c.User, r, found)
-	return targets
+	return textRefs{site, targets}
 }
 
-// withRefs returns styles that highlight these references.
-func (s *Styles) withRefs(targets map[refs.Ref]forge.RefTarget) *Styles {
-	if len(targets) == 0 {
+// withRefs returns styles that highlight these references, and shorten URLs
+// that are some.
+func (s *Styles) withRefs(found textRefs) *Styles {
+	if len(found.targets) == 0 {
 		return s
 	}
 	st := *s
-	st.refs = targets
+	st.refs = found
 	return &st
 }
 
@@ -378,10 +393,14 @@ func (s *Styles) markRefs(text string, st lipgloss.Style) string {
 		}
 		return st.Render(t)
 	}
-	return refs.Replace(text, func(m refs.Match) string {
+	return refs.Replace(text, s.refs.site, func(m refs.Match) string {
 		t := text[m.Start:m.End]
-		if _, ok := s.refs[m.Ref]; !ok {
+		to, ok := s.refs.targets[m.Ref]
+		if !ok {
 			return plain(t)
+		}
+		if m.URL {
+			t = to.Text
 		}
 		return st.Foreground(s.col(s.th.Blue)).Render(t)
 	}, plain)

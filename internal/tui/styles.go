@@ -12,9 +12,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/heatmap"
-	"github.com/cooperspencer/frg/internal/refs"
 	"github.com/cooperspencer/frg/internal/store"
 	zone "github.com/lrstanley/bubblezone/v2"
 )
@@ -33,7 +31,7 @@ type Styles struct {
 	z         *zone.Manager
 	frameKeys []string
 	// refs are the references that lead somewhere, see withRefs
-	refs map[refs.Ref]forge.RefTarget
+	refs textRefs
 
 	App, Header, Brand, Crumb, CrumbSep, User                  lipgloss.Style
 	Footer, Key, KeyDesc, Status, Error                        lipgloss.Style
