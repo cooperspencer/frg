@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/cooperspencer/frg/internal/refs"
 	"github.com/cooperspencer/frg/internal/store"
@@ -19,6 +20,7 @@ const (
 type RefTarget struct {
 	Path  string // in the web UI
 	Title string // of the issue or pull request
+	Text  string // how to write it in short, in a text of the repository that it was resolved for
 }
 
 // ResolveRefs finds what references in a text of r lead to. What doesn't exist
@@ -46,14 +48,15 @@ func (f *Forge) ResolveRefs(ctx context.Context, actor *store.User, r *store.Rep
 				return out, err
 			}
 		}
-		if err := f.resolveIn(ctx, in, rs, out); err != nil {
+		if err := f.resolveIn(ctx, in, in.ID != r.ID, rs, out); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
 }
 
-func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, rs []refs.Ref, out map[refs.Ref]RefTarget) error {
+// resolveIn is for references to r, which is other than that of the text or not.
+func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, other bool, rs []refs.Ref, out map[refs.Ref]RefTarget) error {
 	var numbers, runs []int64
 	var commits []string
 	for _, ref := range rs {
@@ -62,7 +65,7 @@ func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, rs []refs.Ref, out
 			numbers = append(numbers, ref.Number)
 		case ref.Run != 0:
 			runs = append(runs, ref.Run)
-		default:
+		case ref.Commit != "":
 			commits = append(commits, ref.Commit)
 		}
 	}
@@ -78,18 +81,23 @@ func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, rs []refs.Ref, out
 	if err != nil {
 		return err
 	}
-	at := "/" + r.FullName()
+	at, repo := "/"+r.FullName(), ""
+	if other {
+		repo = r.FullName()
+	}
 	for _, ref := range rs {
 		if i, ok := issues[ref.Number]; ok && ref.Number != 0 {
 			kind := "issues"
 			if i.IsPR {
 				kind = "pulls"
 			}
-			out[ref] = RefTarget{Path: fmt.Sprintf("%s/%s/%d", at, kind, ref.Number), Title: i.Title}
+			out[ref] = RefTarget{Path: fmt.Sprintf("%s/%s/%d", at, kind, ref.Number), Title: i.Title, Text: fmt.Sprintf("%s#%d", repo, ref.Number)}
 		} else if exists[ref.Run] {
-			out[ref] = RefTarget{Path: fmt.Sprintf("%s/runs/%d", at, ref.Run)}
+			out[ref] = RefTarget{Path: fmt.Sprintf("%s/runs/%d", at, ref.Run), Text: strings.TrimSpace(fmt.Sprintf("%s run #%d", repo, ref.Run))}
 		} else if sha := shas[ref.Commit]; sha != "" {
-			out[ref] = RefTarget{Path: at + "/commit/" + sha}
+			out[ref] = RefTarget{Path: at + "/commit/" + sha, Text: strings.TrimPrefix(repo+"@"+shortSHA(sha), "@")}
+		} else if ref == (refs.Ref{Repo: ref.Repo}) {
+			out[ref] = RefTarget{Path: at, Text: r.FullName()}
 		}
 	}
 	return nil

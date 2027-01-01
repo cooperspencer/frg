@@ -1,13 +1,15 @@
 package refs
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Ref is a short reference to something in a repository. One of Number, Run
-// and Commit is set.
+// Ref is a reference to something in a repository. One of Number, Run and
+// Commit is set, or none for the repository itself, which only URLs refer to.
 type Ref struct {
 	Repo   string // owner/name, "" for the repository the text belongs to
 	Number int64  // of an issue or pull request: #12, owner/name#12
@@ -19,6 +21,7 @@ type Ref struct {
 type Match struct {
 	Ref
 	Start, End int
+	URL        bool // it is written as the URL of a page
 }
 
 const repoName = `[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}`
@@ -31,11 +34,15 @@ var (
 	digit = regexp.MustCompile(`[0-9]`)
 )
 
-// Find returns what looks like a reference in plain text. Whether it is one
-// depends on what there is: a word can look like a commit.
-func Find(text string) []Match {
-	var out []Match
+// Find returns what looks like a reference in plain text, short or as the URL
+// of a page of the web UI at site. Whether it is one depends on what there is:
+// a word can look like a commit.
+func Find(text, site string) []Match {
+	urls, out := findURLs(text, site)
 	for _, m := range short.FindAllStringSubmatchIndex(text, -1) {
+		if slices.ContainsFunc(urls, func(u []int) bool { return m[2] < u[1] && m[3] > u[0] }) {
+			continue // a part of a URL
+		}
 		group := func(n int) string {
 			if m[2*n] < 0 {
 				return ""
@@ -52,15 +59,16 @@ func Find(text string) []Match {
 		}
 		out = append(out, Match{Ref: r, Start: m[2], End: m[3]})
 	}
+	slices.SortFunc(out, func(a, b Match) int { return cmp.Compare(a.Start, b.Start) })
 	return out
 }
 
 // Replace returns text with f of each reference in its place, and rest of what
 // is between them.
-func Replace(text string, f func(Match) string, rest func(string) string) string {
+func Replace(text, site string, f func(Match) string, rest func(string) string) string {
 	var b strings.Builder
 	at := 0
-	for _, m := range Find(text) {
+	for _, m := range Find(text, site) {
 		b.WriteString(rest(text[at:m.Start]))
 		b.WriteString(f(m))
 		at = m.End

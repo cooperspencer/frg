@@ -12,7 +12,6 @@ import (
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
-	"github.com/cooperspencer/frg/internal/refs"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -134,7 +133,7 @@ type issueState struct {
 	below    []*store.Issue
 	above    []*store.Issue
 	links    []forge.ClosingLink
-	refs     map[refs.Ref]forge.RefTarget // in the description and the comments
+	refs     textRefs // in the description and the comments
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string

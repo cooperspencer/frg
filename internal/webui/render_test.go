@@ -50,14 +50,15 @@ func TestDiffRows(t *testing.T) {
 
 func TestMarkdownLinks(t *testing.T) {
 	links := repoLinks("o/r", "feat/x", "docs")
-	resolve := func([]refs.Ref) map[refs.Ref]forge.RefTarget {
+	resolve := resolver{"https://git.example.com", func([]refs.Ref) map[refs.Ref]forge.RefTarget {
 		return map[refs.Ref]forge.RefTarget{
 			{Number: 12}:                  {Path: "/o/r/issues/12", Title: `a "b" <c>`},
 			{Run: 34}:                     {Path: "/o/r/runs/34"},
 			{Commit: "1a2b3c4"}:           {Path: "/o/r/commit/1a2b3c4d"},
-			{Repo: "acme/api", Number: 3}: {Path: "/acme/api/pulls/3"},
+			{Repo: "acme/api", Number: 3}: {Path: "/acme/api/pulls/3", Title: "<t>", Text: "acme/api#3"},
+			{Repo: "acme/api"}:            {Path: "/acme/api", Text: "acme/api"},
 		}
-	}
+	}}
 	for src, want := range map[string]string{
 		"[a](b.md)":             `href="/o/r/blob/feat/x/docs/b.md"`,
 		"[a](../b.md#sec)":      `href="/o/r/blob/feat/x/b.md#sec"`,
@@ -75,9 +76,18 @@ func TestMarkdownLinks(t *testing.T) {
 		"`#12` it&#39;s a#12":   `<code>#12</code> it&#39;s a#12`,
 		"#13 & **run #34**":     `<p>#13 &amp; <strong><a href="/o/r/runs/34">run #34</a></strong></p>`,
 		"1a2b3c4, 1a2b3c5":      `<a href="/o/r/commit/1a2b3c4d">1a2b3c4</a>, 1a2b3c5`,
-		"acme/api#3":            `<a href="/acme/api/pulls/3">acme/api#3</a>`,
-		"[#12](https://e.org)":  `<a href="https://e.org" rel="nofollow">#12</a>`,
-		"| a |\n|---|\n| b |":   "<td>b</td>",
+		"acme/api#3":            `<a href="/acme/api/pulls/3" title="&lt;t&gt;">acme/api#3</a>`,
+		// URLs of this forge become short, if they show as they are
+		"see https://git.example.com/acme/api.":                     `<p>see <a href="/acme/api">acme/api</a>.</p>`,
+		"**<https://git.example.com/acme/api/issues/3>**, b":        `<strong><a href="/acme/api/pulls/3" title="&lt;t&gt;">acme/api#3</a></strong>, b`,
+		"[my api](https://git.example.com/acme/api)":                `<a href="https://git.example.com/acme/api" rel="nofollow">my api</a>`,
+		"`https://git.example.com/acme/api`":                        `<code>https://git.example.com/acme/api</code>`,
+		"https://git.example.com/acme/gone":                         `>https://git.example.com/acme/gone</a>`,
+		"https://git.example.com/acme/api/pulls/3/files":            `>https://git.example.com/acme/api/pulls/3/files</a>`,
+		"https://example.com/acme/api":                              `>https://example.com/acme/api</a>`,
+		"https://git.example.com/acme/api and https://e.org/a#12 b": `<a href="/acme/api">acme/api</a> and <a href="https://e.org/a#12" rel="nofollow">https://e.org/a#12</a> b`,
+		"[#12](https://e.org)":                                      `<a href="https://e.org" rel="nofollow">#12</a>`,
+		"| a |\n|---|\n| b |":                                       "<td>b</td>",
 	} {
 		if got := string(markdown(mdDocs, src, links, resolve)); !strings.Contains(got, want) {
 			t.Errorf("%s:\n got %s\nwant %s", src, got, want)
@@ -91,6 +101,17 @@ func TestMarkdownLinks(t *testing.T) {
 				t.Errorf("%s: %q survived: %s", src, bad, got)
 			}
 		}
+	}
+}
+
+// TestPlainText: what isn't Markdown, such as a commit message.
+func TestPlainText(t *testing.T) {
+	r := resolver{"https://git.example.com", func(rs []refs.Ref) map[refs.Ref]forge.RefTarget {
+		return map[refs.Ref]forge.RefTarget{{Repo: "acme/api", Run: 3}: {Path: "/acme/api/runs/3", Text: "acme/api run #3"}}
+	}}
+	got := string(plainText("<b> https://git.example.com/acme/api/runs/3, https://git.example.com/acme/x", r))
+	if want := `&lt;b&gt; <a href="/acme/api/runs/3">acme/api run #3</a>, https://git.example.com/acme/x`; got != want {
+		t.Errorf("got %s\nwant %s", got, want)
 	}
 }
 

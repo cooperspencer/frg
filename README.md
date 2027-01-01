@@ -1259,6 +1259,11 @@ They become links in the web UI, in descriptions, comments, release notes, the w
 on the page of a commit, and are highlighted in the TUI, in descriptions, comments and commits. What
 doesn't exist stays plain text, and so does what is in a repository that the reader can't see.
 
+URLs of your own forge (`http.public_url`) are shown as short: `https://git.example.com/acme/api` becomes
+`acme/api`, and that of an issue, a pull request, a pipeline run or a commit becomes `#12`, `run #34` or
+`1a2b3c4d`, with the repository in front if it is another one. The text itself stays as you wrote it. Links
+with a text of their own, code, and URLs that say more (a file, a line, the files of a pull request) don't change.
+
 ### Closing issues with a pull request
 
 Write a keyword and the issue in the description of a pull request, and merging it into the default

@@ -86,6 +86,29 @@ func TestShortReferences(t *testing.T) {
 		t.Errorf("the commit's page doesn't have %s", want)
 	}
 
+	// URLs of the web UI become as short, for those who can read what they lead to
+	at := e.srv.URL
+	_, err = f.CreateIssue(ctx, bob, r, "urls", strings.Join([]string{at + "/admin/app", at + "/admin/app/issues/1", at + "/admin/app/runs/1", at + "/admin/app/commit/" + first,
+		at + "/admin/secret", at + "/admin/secret/issues/1", at + "/admin/nothing", "[text](" + at + "/admin/app)"}, "\n"))
+	must(err)
+	all := []string{`<a href="/admin/app">admin/app</a>`, `<a href="/admin/app/issues/1" title="first">#1</a>`, `<a href="/admin/app/runs/1">run #1</a>`,
+		`<a href="/admin/app/commit/` + first + `">` + first[:8] + `</a>`, at + "/admin/nothing<br", `<a href="` + at + `/admin/app" rel="nofollow">text</a>`}
+	for u, want := range map[*store.User][]string{
+		e.admin: append([]string{`<a href="/admin/secret">admin/secret</a>`, `<a href="/admin/secret/issues/1" title="hidden plan">admin/secret#1</a>`}, all...),
+		bob:     append([]string{at + "/admin/secret<br", at + "/admin/secret/issues/1<br"}, all...),
+	} {
+		b := e.signIn(t, u)
+		page := b.ok("the URLs", 200, "")(b.get("/admin/app/issues/2"))
+		for _, s := range want {
+			if !strings.Contains(page, s) {
+				t.Errorf("%s: no %s", u.Name, s)
+			}
+		}
+		if u == bob && (strings.Contains(page, "hidden plan") || strings.Contains(page, `href="/admin/secret`)) {
+			t.Error("bob sees what is in a private repository")
+		}
+	}
+
 	// what one text can make the server look up is bounded
 	var many []refs.Ref
 	for n := int64(1); n <= 1000; n++ {
