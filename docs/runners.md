@@ -54,7 +54,15 @@ Runners can be scoped at three levels, with strict isolation enforced by the ser
 2. **Organization-scoped (`scope: org`):** Managed by organization owners or site admins (`POST /api/v1/orgs/{org}/runners`, `ssh ... runner create --org acme ...`). Only ever claims jobs belonging to that organization.
 3. **Project-scoped (`scope: repo`):** Managed by repository admins or site admins (`POST /api/v1/repos/{owner}/{repo}/runners`, `ssh ... runner create --repo acme/api ...`). Only ever claims jobs belonging to that single repository.
 
-Marking a runner **protected** restricts it strictly to runs on protected branches and tags — never pull requests or unprotected branches.
+Only **protected** runners take protected runs. They refuse all pull requests and unprotected
+runs. A protected job stays queued without a matching protected runner. FRG rechecks protection
+before releasing the job. Review the [upgrade checklist](security/deployment-hardening.md#upgrade-checklist)
+before moving existing workloads.
+
+Fork pull requests require an unprotected Docker, Podman or Kubernetes runner. Approval
+and explicit repository allowlisting do not permit shell, Docker socket or unknown executors.
+The server relies on runner-reported capabilities. Restrict registration, verify the host
+configuration and isolate fork workers from protected workers, the forge and private networks.
 
 ### Self-Registration Tokens & Credential Rotation
 

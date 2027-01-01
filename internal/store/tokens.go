@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -50,6 +49,9 @@ func ParseScopes(s string) (*Grant, error) {
 		name, lvl, hasLvl := strings.Cut(strings.ToLower(f), ":")
 		switch {
 		case name == "*" || name == "all" || name == "full":
+			if hasLvl {
+				return nil, fmt.Errorf("full access takes no level")
+			}
 			g.Full = true
 		case name == ScopeAdmin || name == ScopeSite:
 			if hasLvl {
@@ -212,9 +214,15 @@ func (u *User) OnlyRepos() []string {
 	return u.Grant.Repos
 }
 
+// CanWriteScope checks the action independently of the repository role.
+// A token's greatest permission in another scope never authorizes a write.
+func (u *User) CanWriteScope(scope string) bool {
+	return u != nil && !u.IsOrg && !u.Suspended && u.Grant.Allows(scope, AccessWrite)
+}
+
 // SiteAdmin: the user is a site admin and (for tokens) may act as one.
 func (u *User) SiteAdmin() bool {
-	return u != nil && u.IsAdmin && u.Grant.Allows(ScopeSite, AccessAdmin)
+	return u != nil && !u.Suspended && !u.IsOrg && u.IsAdmin && u.Grant.Allows(ScopeSite, AccessAdmin)
 }
 
 // ------------------------------------------------------------------ storage
@@ -233,29 +241,39 @@ func (t AccessToken) Expired() bool { return !t.ExpiresAt.IsZero() && !time.Now(
 // NewToken describes a token to create.
 type NewToken struct {
 	Name    string
-	Grant   *Grant    // nil: full access
-	Expires time.Time // zero: never
+	Grant   *Grant    // nil: read-only code access
+	Expires time.Time // zero: 90 days
 }
 
 // CreateToken returns the plaintext token; only its hash is stored.
 func (s *Store) CreateToken(ctx context.Context, userID int64, nt NewToken) (string, error) {
 	tok, hash := RandomToken("fgp_")
-	var exp int64
-	if !nt.Expires.IsZero() {
-		exp = nt.Expires.Unix()
+	if nt.Expires.IsZero() {
+		nt.Expires = time.Now().AddDate(0, 0, 90)
 	}
-	var repos string
-	if nt.Grant != nil {
-		repos = strings.Join(nt.Grant.Repos, " ")
+	if nt.Expires.After(time.Now().AddDate(1, 0, 0)) {
+		return "", errors.New("access tokens may last at most one year")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO access_tokens(user_id,name,token_hash,created_at,scopes,repos,expires_at) VALUES (?,?,?,?,?,?,?)`,
-		userID, nt.Name, hash, now(), nt.Grant.String(), repos, exp)
-	return tok, err
+	exp := nt.Expires.Unix()
+	if nt.Grant == nil {
+		nt.Grant = &Grant{Scopes: map[string]Access{ScopeCode: AccessRead}}
+	}
+	repos := strings.Join(nt.Grant.Repos, " ")
+	res, err := s.db.ExecContext(ctx, `INSERT INTO access_tokens(user_id,name,token_hash,created_at,scopes,repos,expires_at)
+		SELECT id,?,?,?,?,?,? FROM users WHERE id=? AND suspended=0 AND is_org=0`,
+		nt.Name, hash, now(), nt.Grant.String(), repos, exp, userID)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", ErrAccountSuspended
+	}
+	return tok, nil
 }
 
-// CreateAccessToken creates a full-access token that never expires.
+// CreateAccessToken creates a full-access token with the default 90-day lifetime.
 func (s *Store) CreateAccessToken(ctx context.Context, userID int64, name string) (string, error) {
-	return s.CreateToken(ctx, userID, NewToken{Name: name})
+	return s.CreateToken(ctx, userID, NewToken{Name: name, Grant: FullGrant()})
 }
 
 func loadGrant(scopes, repos string) *Grant {
@@ -302,25 +320,22 @@ func (s *Store) DeleteAccessToken(ctx context.Context, userID, id int64) error {
 // UserByToken returns the token's user with the token's Grant attached.
 func (s *Store) UserByToken(ctx context.Context, token string) (*User, error) {
 	h := HashToken(token)
-	var id, exp, used int64
+	var exp, used int64
 	var scopes, repos string
-	err := s.read.QueryRowContext(ctx, `SELECT user_id, scopes, repos, expires_at, last_used FROM access_tokens WHERE token_hash=?`, h).Scan(&id, &scopes, &repos, &exp, &used)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	} else if err != nil {
-		return nil, err
-	}
-	if exp > 0 && time.Now().Unix() >= exp {
-		return nil, fmt.Errorf("%w on %s", ErrTokenExpired, time.Unix(exp, 0).UTC().Format("2006-01-02"))
-	}
-	u, err := s.UserByID(ctx, id)
+	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+authUserCols+`, t.scopes,t.repos,t.expires_at,t.last_used
+		FROM access_tokens t JOIN users u ON u.id=t.user_id WHERE t.token_hash=?`, h), &scopes, &repos, &exp, &used)
 	if err != nil {
 		return nil, err
 	}
-	if u.Suspended {
+	if time.Now().Unix() >= exp {
+		return nil, fmt.Errorf("%w on %s", ErrTokenExpired, time.Unix(exp, 0).UTC().Format("2006-01-02"))
+	}
+	if u.Suspended || u.IsOrg {
 		return nil, ErrAccountSuspended
 	}
 	u.Grant = loadGrant(scopes, repos)
+	u.pushTokenHash = h
+	u.tokenExpires = time.Unix(exp, 0)
 	if t := now(); t-used >= 60 { // not on every request, which would have to wait for others that write
 		s.db.ExecContext(ctx, `UPDATE access_tokens SET last_used=? WHERE token_hash=?`, t, h)
 	}

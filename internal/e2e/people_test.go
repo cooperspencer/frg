@@ -77,6 +77,8 @@ func TestSameRulesEverywhere(t *testing.T) {
 	if s := cli(true, "user", "admin", "admin", "false"); s != "ok" {
 		t.Errorf("frg admin, with another admin left: %s", s)
 	}
+	b.ok("revoked session", 200, "/-/login?next=%2F-%2Fadmin%2Fusers")(b.get("/-/admin/users"))
+	b = e.signIn(t, e.admin)
 	has(t, "no longer an admin", b.ok("admin area", 404, "")(b.get("/-/admin/users")), "404")
 	has(t, "the last owner", cli(false, "org", "remove", "acme", "admin"), "needs an owner")
 }

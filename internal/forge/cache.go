@@ -65,7 +65,7 @@ func (f *Forge) JobCacheScope(ctx context.Context, r *store.Repo, run *store.Run
 		return nil, err
 	}
 	remote := f.Cfg.CICacheEnabled()
-	if spec.Fork {
+	if run.IsFork || spec.Fork {
 		own := fmt.Sprintf("%s:fork-%d", repoScope, run.PRNumber)
 		return &ci.CacheScope{Write: own, Read: []string{own}, Remote: remote}, nil
 	}

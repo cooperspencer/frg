@@ -364,7 +364,7 @@ auth:
 	}
 	pr := cfg.Auth.OIDC[0]
 	if pr.Name != "corp-sso" || pr.DisplayName != "corp-sso" || pr.ClientSecret != "my-secret-value" ||
-		!pr.AutoRegisterEnabled() || pr.EffectiveGroupsClaim() != "groups" || strings.Join(pr.EffectiveScopes(), " ") != "openid profile email" {
+		pr.AutoRegisterEnabled() || pr.EffectiveGroupsClaim() != "groups" || strings.Join(pr.EffectiveScopes(), " ") != "openid profile email" {
 		t.Fatalf("unexpected OIDC provider: %+v", pr)
 	}
 
@@ -406,6 +406,7 @@ auth:
 		"reserved ldap":     "auth:\n  oidc:\n    - name: ldap\n      issuer: https://idp.example.com\n      client_id: x\n",
 		"bad name chars":    "auth:\n  oidc:\n    - name: Bad/Name\n      issuer: https://idp.example.com\n      client_id: x\n",
 		"duplicate name":    "auth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n      client_id: x\n    - name: sso\n      issuer: https://idp2.example.com\n      client_id: y\n",
+		"plaintext issuer":  "auth:\n  oidc:\n    - name: sso\n      issuer: http://idp.example.com\n      client_id: x\n",
 		"bad issuer":        "auth:\n  oidc:\n    - name: sso\n      issuer: ftp://idp.example.com\n      client_id: x\n",
 		"missing client_id": "auth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n",
 		"bad public_url":    "http:\n  public_url: ''\nauth:\n  oidc:\n    - name: sso\n      issuer: https://idp.example.com\n      client_id: x\n",
@@ -452,7 +453,7 @@ auth:
 	}
 	l := cfg.Auth.LDAP
 	if !l.Enabled || !l.StartTLS || l.BindPassword != "bind-secret" || l.UserFilter != "(uid=%s)" ||
-		l.UsernameAttr != "uid" || l.EmailAttr != "mail" || l.NameAttr != "cn" || !l.AutoRegisterEnabled() {
+		l.UsernameAttr != "uid" || l.EmailAttr != "mail" || l.NameAttr != "cn" || l.AutoRegisterEnabled() {
 		t.Fatalf("unexpected LDAP config: %+v", l)
 	}
 
@@ -470,6 +471,7 @@ auth:
 	t.Setenv("FRG_AUTH_LDAP_AUTO_REGISTER", "")
 	t.Setenv("FRG_AUTH_LDAP_BIND_PASSWORD", "")
 	for name, bad := range map[string]string{
+		"plaintext":        "auth:\n  ldap:\n    enabled: true\n    url: ldap://ldap.local\n    user_base_dn: ou=u,dc=x\n",
 		"missing url":      "auth:\n  ldap:\n    enabled: true\n    user_base_dn: ou=u,dc=x\n",
 		"bad scheme":       "auth:\n  ldap:\n    enabled: true\n    url: http://ldap.local\n    user_base_dn: ou=u,dc=x\n",
 		"starttls+ldaps":   "auth:\n  ldap:\n    enabled: true\n    url: ldaps://ldap.local\n    starttls: true\n    user_base_dn: ou=u,dc=x\n",
@@ -518,5 +520,28 @@ func TestPprofConfig(t *testing.T) {
 	t.Setenv("FRG_PPROF_BLOCK_RATE", "-1")
 	if _, err := Load(""); err == nil {
 		t.Error("accepted negative FRG_PPROF_BLOCK_RATE")
+	}
+}
+
+func TestPrivateDefaults(t *testing.T) {
+	cfg := Default()
+	if cfg.HTTP.Listen != "127.0.0.1:23232" || cfg.AllowFirstAdmin || cfg.AllowRegistration || cfg.AnonymousRead || cfg.CI.AllowDebug || cfg.Mirror.AllowPrivate || cfg.Mirror.AllowLoopback || cfg.Pprof.Enabled || cfg.Auth.LDAP.AutoRegisterEnabled() || (OIDCProvider{}).AutoRegisterEnabled() {
+		t.Error("anonymous access, external provisioning, private network access and debug endpoints require opt-in")
+	}
+}
+
+func TestPublicSignInURL(t *testing.T) {
+	t.Setenv("FRG_WEB_ENABLED", "true")
+	for _, bad := range []string{"http://git.example.com", "https://user:pass@git.example.com", "https://git.example.com?key=value", "https://git.example.com/#fragment"} {
+		t.Setenv("FRG_HTTP_PUBLIC_URL", bad)
+		if _, err := Load(""); err == nil {
+			t.Errorf("accepted unsafe URL %q", bad)
+		}
+	}
+	for _, good := range []string{"http://localhost:23232", "http://[::1]:23232", "https://git.example.com"} {
+		t.Setenv("FRG_HTTP_PUBLIC_URL", good)
+		if _, err := Load(""); err != nil {
+			t.Errorf("%s: %v", good, err)
+		}
 	}
 }

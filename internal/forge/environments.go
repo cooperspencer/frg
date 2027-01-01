@@ -423,7 +423,7 @@ func isReviewEnvironmentSpec(envName string, spec ci.JobSpec) bool {
 }
 
 func (f *Forge) prepareDeployment(ctx context.Context, run *store.Run, j *store.Job, spec ci.JobSpec) (*ci.DeploymentPlan, error) {
-	if spec.Fork {
+	if run.IsFork || spec.Fork {
 		return &ci.DeploymentPlan{Refuse: fmt.Sprintf("deployment to %s refused: fork pull requests cannot deploy to environments", spec.Environment)}, nil
 	}
 	vars := envExpansionVars(run)
@@ -546,7 +546,7 @@ func (f *Forge) prepareDeployment(ctx context.Context, run *store.Run, j *store.
 // Approval is bound to the exact attempt ID, commit SHA and environment
 // revision. Self-approval is refused unless the environment explicitly opts in.
 func (f *Forge) ApproveDeployment(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64) (*store.Job, error) {
-	if actor == nil || run.RepoID != r.ID || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || run == nil || run.RepoID != r.ID || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	j, err := f.Store.JobByID(ctx, jobID)
@@ -593,7 +593,7 @@ func (f *Forge) ApproveDeployment(ctx context.Context, actor *store.User, r *sto
 
 // RejectDeployment rejects a deployment job waiting in StatusReview.
 func (f *Forge) RejectDeployment(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64, comment string) (*store.Job, error) {
-	if actor == nil || run.RepoID != r.ID {
+	if !actor.CanWriteScope(store.ScopeCI) || run == nil || run.RepoID != r.ID {
 		return nil, ErrForbidden
 	}
 	acc := f.Store.AccessLevel(ctx, actor, r)
@@ -651,9 +651,12 @@ func (f *Forge) RejectDeployment(ctx context.Context, actor *store.User, r *stor
 // closed without releasing credentials to the runner.
 func (f *Forge) AssignmentSecrets(ctx context.Context, r *store.Repo, run *store.Run, j *store.Job, spec ci.JobSpec) (*JobSecrets, error) {
 	if spec.Environment == "" && j.Environment == "" {
+		if spec.Fork {
+			return &JobSecrets{Values: map[string]string{}}, nil
+		}
 		return f.JobSecrets(ctx, r, run, spec.Secrets)
 	}
-	if spec.Fork || j.Status != store.StatusRunning || j.EnvironmentID == 0 || j.Environment != ci.ExpandEnvVars(spec.Environment, envExpansionVars(run)) {
+	if run.IsFork || spec.Fork || j.Status != store.StatusRunning || j.EnvironmentID == 0 || j.Environment != ci.ExpandEnvVars(spec.Environment, envExpansionVars(run)) {
 		return nil, ErrForbidden
 	}
 	e, err := f.Store.Environment(ctx, r.ID, j.Environment)
@@ -712,7 +715,7 @@ func (f *Forge) AssignmentSecrets(ctx context.Context, r *store.Repo, run *store
 // AssignmentEnvironmentVars resolves non-secret variables scoped to the job's
 // environment after verifying the job's environment binding.
 func (f *Forge) AssignmentEnvironmentVars(ctx context.Context, r *store.Repo, run *store.Run, j *store.Job, spec ci.JobSpec) (map[string]string, error) {
-	if j.EnvironmentID == 0 || spec.Fork {
+	if j.EnvironmentID == 0 || run.IsFork || spec.Fork {
 		return nil, nil
 	}
 	e, err := f.Store.EnvironmentByID(ctx, j.EnvironmentID)
@@ -890,7 +893,7 @@ func (f *Forge) Deployments(ctx context.Context, actor *store.User, r *store.Rep
 // environment rules (allowed refs, wait timer, required approvers, no
 // self-approval, and serialization) are enforced on the rollback deployment.
 func (f *Forge) RollbackDeployment(ctx context.Context, actor *store.User, r *store.Repo, envName string, deploymentID int64) (*store.Deployment, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	e, err := f.Store.Environment(ctx, r.ID, envName)

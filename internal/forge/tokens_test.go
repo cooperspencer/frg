@@ -29,7 +29,7 @@ func TestGrantFrom(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ scopes, repos string }{
-		{"", ""}, {"code:admin", ""}, {"admin:write", ""}, {"repo", ""}, {"code", "noslash"}, {"code", "a/b/c"}, {"code", "*/x"}, {"code", "a/x*"}, {"*", "a/b"},
+		{"", ""}, {"*:read", ""}, {"code:admin", ""}, {"admin:write", ""}, {"repo", ""}, {"code", "noslash"}, {"code", "a/b/c"}, {"code", "*/x"}, {"code", "a/x*"}, {"*", "a/b"},
 	} {
 		if _, err := GrantFrom(c.scopes, c.repos); err == nil {
 			t.Errorf("GrantFrom(%q, %q) accepted", c.scopes, c.repos)
@@ -72,8 +72,7 @@ func TestParseExpiry(t *testing.T) {
 
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 	for in, want := range map[string]time.Time{
-		"never":      {},
-		"":           {},
+		"":           now.AddDate(0, 0, 90),
 		"12h":        now.Add(12 * time.Hour),
 		"30d":        now.AddDate(0, 0, 30),
 		"90 days":    now.AddDate(0, 0, 90),
@@ -86,7 +85,7 @@ func TestParseExpiry(t *testing.T) {
 			t.Errorf("ParseExpiry(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"soon", "-3d", "3x", "d"} {
+	for _, bad := range []string{"never", "0", "soon", "-3d", "3x", "d"} {
 		if _, err := ParseExpiry(bad, now); err == nil {
 			t.Errorf("ParseExpiry(%q) accepted", bad)
 		}
@@ -197,5 +196,36 @@ func TestRepoScopedTokenIsolation(t *testing.T) {
 	}
 	if res, err := f.SearchCode(ctx, scopedAlice, nil, CodeQuery{Text: "hi"}); err != nil || len(res.Matches) != 0 {
 		t.Errorf("AnonymousRead=false SearchCode leaked bob/open: %+v err=%v", res, err)
+	}
+}
+
+func TestServiceMutationsEnforceTheirOwnScope(t *testing.T) {
+	t.Parallel()
+	f, owner, r := pushForge(t)
+	ctx := t.Context()
+	org, err := f.CreateOrg(ctx, owner, "team")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := *owner
+	actor.Grant, err = GrantFrom("packages:write code:read", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.CanManageOrg(ctx, &actor, org) || f.CanManageOwnerSecrets(ctx, &actor, owner) {
+		t.Fatal("package grant managed account settings")
+	}
+	_, issueErr := f.CreateIssue(ctx, &actor, r, "x", "")
+	_, ciErr := f.TriggerManual(ctx, &actor, r, "main", "")
+	_, pushErr := f.BeginPush(ctx, &actor, r, false)
+	_, runnerErr := f.CreateOrgRunner(ctx, &actor, org, "agent", nil, false)
+	_, repoErr := f.CreateRepo(ctx, &actor, "", "wrong", "", true)
+	for name, err := range map[string]error{"issue": issueErr, "ci": ciErr, "push": pushErr, "runner": runnerErr, "repo": repoErr,
+		"branch": f.CreateBranch(ctx, &actor, r, "topic", "main"), "secret": f.SetOwnerSecret(ctx, &actor, org, "A", "secret", nil),
+		"sessions": f.RevokeUserSessions(ctx, &actor, owner), "tokens": f.RevokeUserTokens(ctx, &actor, owner),
+		"key": f.SetKeyAccess(ctx, &actor, 1, "git")} {
+		if !errors.Is(err, ErrForbidden) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }

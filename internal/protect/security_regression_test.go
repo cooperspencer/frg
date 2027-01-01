@@ -76,7 +76,7 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	}
 
 	// 1. Valid collaborator before any revocation -> allowed.
-	rules, access, err := loadLivePushState(dbPath, 10, 2, true)
+	rules, access, err := loadLivePushState(dbPath, 10, 2, true, pushCredential{})
 	if err != nil || access != PushWrite || len(rules) != 0 {
 		t.Fatalf("initial live state: rules=%v access=%q err=%v", rules, access, err)
 	}
@@ -85,7 +85,7 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	if _, err := db.Exec(`INSERT INTO branch_protections VALUES (10,'main','none',0,0,1,'',0,0,0,0)`); err != nil {
 		t.Fatal(err)
 	}
-	rules, _, err = loadLivePushState(dbPath, 10, 2, true)
+	rules, _, err = loadLivePushState(dbPath, 10, 2, true, pushCredential{})
 	if err != nil || len(rules) != 1 || rules[0].Pattern != "main" {
 		t.Fatalf("expected live rule reload, got rules=%+v err=%v", rules, err)
 	}
@@ -94,7 +94,7 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	if _, err := db.Exec(`UPDATE users SET suspended=1 WHERE id=2`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadLivePushState(dbPath, 10, 2, true); err == nil || !strings.Contains(err.Error(), "suspended") {
+	if _, _, err := loadLivePushState(dbPath, 10, 2, true, pushCredential{}); err == nil || !strings.Contains(err.Error(), "suspended") {
 		t.Fatalf("expected suspended rejection, got %v", err)
 	}
 
@@ -102,15 +102,27 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	if _, err := db.Exec(`UPDATE users SET suspended=0 WHERE id=2; UPDATE collaborators SET role='read' WHERE repo_id=10 AND user_id=2`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadLivePushState(dbPath, 10, 2, true); err == nil || !strings.Contains(err.Error(), "revoked") {
+	if _, _, err := loadLivePushState(dbPath, 10, 2, true, pushCredential{}); err == nil || !strings.Contains(err.Error(), "revoked") {
 		t.Fatalf("expected revoked access rejection, got %v", err)
+	}
+
+	// Being a site administrator does not confer site scope on a restricted
+	// token after its separate collaborator access disappears.
+	if _, err := db.Exec(`UPDATE users SET is_admin=1 WHERE id=2`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := loadLivePushState(dbPath, 10, 2, false, pushCredential{}); err == nil {
+		t.Fatal("site-wide access added to scoped credential")
+	}
+	if _, access, err := loadLivePushState(dbPath, 10, 2, true, pushCredential{siteAdmin: true}); err != nil || access != PushAdmin {
+		t.Fatalf("site administrator denied: %v", err)
 	}
 
 	// 5. Repo turned into pull mirror mid-push -> rejected even for owner!
 	if _, err := db.Exec(`INSERT INTO mirrors(id, repo_id, direction) VALUES (1, 10, 'pull')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadLivePushState(dbPath, 10, 1, true); err == nil || !strings.Contains(err.Error(), "mirror") {
+	if _, _, err := loadLivePushState(dbPath, 10, 1, true, pushCredential{}); err == nil || !strings.Contains(err.Error(), "mirror") {
 		t.Fatalf("expected mirror rejection, got %v", err)
 	}
 
@@ -128,7 +140,24 @@ func TestSecurityLivePreReceiveDetectsSuspensionRevocationMirrorAndNewRules(t *t
 	if _, err := db.Exec(`DROP TABLE mirrors`); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := loadLivePushState(dbPath, 10, 1, true); err == nil {
+	if _, _, err := loadLivePushState(dbPath, 10, 1, true, pushCredential{}); err == nil {
 		t.Fatal("a push goes on although the mirror check failed")
+	}
+}
+
+func TestHookRejectsIncompleteUpdateLists(t *testing.T) {
+	t.Setenv("GIT_DIR", t.TempDir())
+	t.Setenv(EnvRules, `[{"pattern":"*","push":"none"}]`)
+	t.Setenv(EnvAccess, PushWrite)
+	for _, input := range []string{"a b refs/heads/one\u2003two\n", "a b\n", "a b refs/notes/" + strings.Repeat("x", 70000) + "\na b refs/heads/main\n", strings.Repeat("a b refs/notes/n\n", 4097)} {
+		var stderr bytes.Buffer
+		if RunHook(strings.NewReader(input), &stderr) == 0 {
+			t.Errorf("accepted unchecked updates of size %d", len(input))
+		}
+	}
+	for _, ref := range []string{"refs/HEADS/main", "refs/Tags/v1"} {
+		if CheckPushFold(nil, PushWrite, Update{Ref: ref}, nil, true) == nil {
+			t.Errorf("accepted alias %s", ref)
+		}
 	}
 }

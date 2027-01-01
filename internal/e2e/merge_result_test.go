@@ -375,21 +375,17 @@ jobs:
 	if code := e.api("POST", fmt.Sprintf("/api/v1/repos/admin/proj/runs/%d/approve", held2.Number), nil, nil); code != 202 {
 		t.Fatalf("approve fork merge-result run: %d", code)
 	}
-	done := e.waitRun("admin/proj", held2.Number, store.StatusSuccess)
+	payload := e.finishFork(r, held2.Number)
+	e.waitRun("admin/proj", held2.Number, store.StatusSuccess)
 	jobs, _ := f.Store.Jobs(ctx, held2.ID)
 	if len(jobs) != 1 || !strings.Contains(jobs[0].Spec, `"fork":true`) {
 		t.Fatalf("approved fork merge-result job lost fork flag: %+v", jobs)
 	}
-	logBytes, _ := f.Logs.Read(done.Jobs[0].ID)
-	if !strings.Contains(string(logBytes), "main-line") {
-		t.Fatalf("fork merge-result job did not see base1's data.txt:\n%s", logBytes)
+	data, _, err := f.Git(r).Blob(ctx, payload.SHA, "data.txt", 1024)
+	if err != nil || !strings.Contains(string(data), "main-line") {
+		t.Fatalf("fork job did not receive base1's merge result: %s %v", data, err)
 	}
-	if !strings.Contains(string(logBytes), "API_SET=no") {
-		t.Fatalf("unprotected secret was unexpectedly passed to fork merge-result job:\n%s", logBytes)
-	}
-	if strings.Contains(string(logBytes), "super-secret-value") || strings.Contains(string(logBytes), "prod-only-secret") {
-		t.Fatalf("secret leaked to fork merge-result job!")
-	}
+
 }
 
 // TestMergeResultInterfaces verifies enabling and inspecting merge-result

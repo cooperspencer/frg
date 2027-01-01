@@ -67,7 +67,9 @@ FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
 ssh -p 23231 localhost
 ```
 
-The server listens on SSH port 23231 and HTTP port 23232 and stores data in `./data`.
+The server listens on SSH port 23231 and HTTP at `127.0.0.1:23232` and stores data in `./data`.
+For public access, terminate TLS at a reverse proxy. Web sign-in and OIDC require an HTTPS
+`http.public_url` outside loopback. Before upgrading, read the [upgrade checklist](docs/security/deployment-hardening.md#upgrade-checklist).
 On first start it creates `admin` with the public key above. Alternatively, provision the
 account locally before starting the server.
 
@@ -83,12 +85,16 @@ git remote add frg ssh://localhost:23231/admin/myproject.git
 git push frg main
 ```
 
-Start a CI runner on any machine with Docker, Podman, or Kubernetes (see [docs/runners.md](docs/runners.md) for executors, service containers, scoping, Kubernetes RBAC, and security):
+For a local test with trusted code, create a runner and save the printed token to a file
+readable only by the runner account (mode `0600`).
 
 ```sh
 ssh -p 23231 localhost runner create builder-1                # prints a token (admin only)
-./frg runner --server http://localhost:23232 --token fgr_…   # add --concurrency 4 for parallel jobs
+./frg runner --server http://localhost:23232 --token-file /path/to/runner.token
 ```
+
+In production, use dedicated [runner hosts](docs/runners.md) and the HTTPS server URL.
+Keep protected jobs and untrusted builds on separate machines.
 
 ## Using the TUI
 
@@ -310,11 +316,11 @@ keeps it on the list; if all listed repositories are deleted, the runner serves 
 can push to any repository, including one they create themselves, can take over the runner's machine.
 That is fine if you are the only one with write access, or trust everyone who has it.
 
-**Protected runners** (`runner protect NAME`, `runner unprotect NAME`) only take jobs on protected
-branches and tags, by the same rules as [protected secrets](#secrets): nothing that somebody with just
-write access wrote alone, and no pull requests, not even approved ones from forks. Use one for
-deployments, and give it a label that those jobs ask for with `runs-on`. If protected secrets are used
-on a shell runner, protect it too: other jobs on the same machine could prepare it to read them.
+**Protected runs require protected runners.** The rules for [protected secrets](#secrets)
+determine whether a branch or tag qualifies. Put these runners on separate hosts, restrict their
+repository lists and use `runner protect NAME`. They refuse all pull requests. Ordinary runners
+cannot claim protected runs even with matching labels. If a protected revision loses protection,
+start a fresh run on a reviewed ref. See the [upgrade checklist](docs/security/deployment-hardening.md#upgrade-checklist).
 
 A job that no runner can take stays queued, and the run says why: no runner has its labels, serves the
 repository, is enabled or online, or the runner is protected.
@@ -471,8 +477,8 @@ fails a build.
   Protected branches and tags (by the rules of [protected secrets](#secrets)) share their own isolated
   scope; unprotected branches, tags and same-repository pull requests share a separate unprotected
   scope; pull requests from forks get an isolated per-PR scope. Forks and unprotected branches can
-  never read or poison a protected branch's cache. Never cache credentials, and use isolated or
-  protected runners for untrusted code (shell runners and jobs with the Docker socket control their
+  never read or poison a protected branch's cache. Never cache credentials. Use separate, disposable
+  container runners for untrusted code (shell runners and jobs with the Docker socket control their
   host, including cache files).
 - **Runner capabilities**: runners advertise `"cache"` in their claim `features`. A job using `cache:`
   fails immediately on an older runner that does not support it instead of silently running without a
@@ -954,6 +960,10 @@ code on your runners (still without secrets). Every new push to the PR needs a n
 replaces the run still waiting. Collaborators with write access are trusted and run right away,
 as do pushes to a fork's own pipelines in the fork.
 
+Even after approval, fork PR jobs require an unprotected Docker, Podman or Kubernetes runner
+without host socket access. A shell runner cannot take them, even with an explicit repository
+allowlist. Treat the job token, repository contents, logs and outputs as visible to the job author.
+
 ## Jujutsu (jj)
 
 frg is a plain git server, so [jj](https://jj-vcs.dev) works with it out of the box. It also
@@ -998,8 +1008,8 @@ Create them in the TUI (Home › Account › `t`) or over SSH. Each token has:
 - **repositories** (optional): `owner/name` or `owner/*`. Outside them a token gets only what an
   anonymous client gets. This also holds for pipelines started with the token: their `trigger:`
   jobs and downloads don't reach other projects.
-- **an expiry** (optional): a lifetime, a date, or never. Expired tokens are refused with
-  "token expired" and shown in red in the Account tab.
+- **an expiry** of at most one year. The default is 90 days. New tokens default to `code:read`.
+  Restrict the repository list as well when the caller only needs one project.
 
 ```sh
 ssh -p 23231 host token create --scopes code:read,packages:write --repos acme/api --expires 90d ci-deploy
@@ -1008,8 +1018,9 @@ ssh -p 23231 host token list
 ssh -p 23231 host token rm 3
 ```
 
-A token can never do more than its user. Tokens created before scopes existed keep full access
-and never expire. Tokens can't create tokens.
+Tokens cannot create or rotate other tokens. Schema 55 gives previously non-expiring tokens
+90 days from migration and caps longer lifetimes at one year. Existing scopes remain unchanged.
+Replace broad tokens with narrow ones before the deadline. Rotation preserves the expiry.
 
 ## Packages
 
@@ -1449,33 +1460,34 @@ stop working — there are no redirects. The first admin is called `admin` unles
 
 ### Docker Compose
 
-[`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs the server and a runner, configured
-entirely from `deploy/.env`:
+[`deploy/docker-compose.yml`](deploy/docker-compose.yml) runs the server and an optional runner
+for trusted local testing. Restrict `deploy/.env` to the operator account.
 
 ```sh
 cp deploy/.env.example deploy/.env        # set ports, public addresses, your SSH key
+chmod 600 deploy/.env
 docker compose -f deploy/docker-compose.yml up -d frg
+# Optional local runner for trusted workloads only
 docker compose -f deploy/docker-compose.yml exec frg frg admin runner create compose
 # put the token into FRG_RUNNER_TOKEN in deploy/.env, then
 docker compose -f deploy/docker-compose.yml --profile runner up -d
 ```
 
-- `FRG_SSH_PORT` / `FRG_HTTP_PORT` are the host ports; inside the container the server always
-  listens on 23231/23232. Keep `FRG_SSH_PUBLIC_ADDR` / `FRG_HTTP_PUBLIC_URL` in sync with them
-  (or with your reverse proxy).
-- The runner starts job containers on the host's Docker daemon through the mounted socket. Jobs
-  join the `frg-ci` network, so they reach the server as `frg:23232` (`FRG_REGISTRY` is
-  `frg:23232` — plain HTTP, so registry tools need their insecure flag, e.g. `crane --insecure`).
+- `FRG_SSH_PORT` and `FRG_HTTP_PORT` select the host ports. Compose publishes HTTP on
+  `FRG_HTTP_BIND` (default `127.0.0.1`). The server listens on 23231/23232 inside the container.
+  Keep `FRG_SSH_PUBLIC_ADDR` and `FRG_HTTP_PUBLIC_URL` in sync with the public endpoints.
+- Use the bundled runner profile only for trusted local testing. Its Docker socket grants the
+  runner control of the host. Jobs reach the server over plain HTTP on the `frg-ci` network.
+  For production, use dedicated runner hosts and HTTPS for the server and registry.
 - Workspaces live in `/var/lib/frg-runner`, mounted at the same path inside the runner, because
   job containers bind-mount them from the host.
-- Mounting the Docker socket gives the runner root on the host; put it on a separate machine if
-  that matters to you (point `FRG_RUNNER_SERVER` at the public URL).
 - Images run as non-root may not be able to write to the workspace, which belongs to root.
 
 Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile).
 
-`GET /readyz` answers 200 if the server can read its database, write files and run git hooks, and 503 otherwise. It is
-for monitoring and load balancers; `/healthz` only checks the hooks.
+Use `GET /healthz` for process liveness and `GET /readyz` to route traffic. Readiness checks
+database reads and writes, local storage, hooks and configured S3 access. It returns 503 during
+shutdown. Enable authenticated `GET /metrics` for Prometheus.
 
 ### External authentication (OIDC and LDAP)
 
@@ -1497,7 +1509,7 @@ auth:
       client_id: "frg-client-id"
       client_secret_file: /etc/frg/oidc-sso.secret   # or client_secret / FRG_AUTH_OIDC_SSO_CLIENT_SECRET
       scopes: ["openid", "profile", "email"]         # default
-      auto_register: true                            # create accounts on first sign-in (default true)
+      auto_register: false                           # explicitly enable first-login provisioning
       admin_group: "frg-admins"                      # optional: sync site admin flag from groups claim
       groups_claim: "groups"                         # default
 ```
@@ -1510,8 +1522,9 @@ auth:
   `nonce`; rejects `alg: none` and symmetric algorithms.
 - Existing users can link and unlink OIDC identities under *Settings → Profile* (unlinking is refused
   if it is the account's only sign-in method, and unlinking immediately ends sessions opened with that
-  identity). When `admin_group` is configured, site admin status syncs on sign-in without ever
-  stripping the last remaining site admin.
+  identity). The configured issuer must match exactly, including any trailing slash. FRG imports
+  email only with `email_verified: true`. Group sync failures deny sign-in, including a proposed
+  demotion of the last admin. Keep a separate local administrator account.
 
 #### LDAP (`auth.ldap`)
 
@@ -1532,7 +1545,7 @@ auth:
     email_attr: "mail"
     name_attr: "cn"
     admin_group_dn: "cn=frg-admins,ou=groups,dc=example,dc=com"
-    auto_register: true                              # default true
+    auto_register: false                             # opt in for directory provisioning
 ```
 
 - Rejects empty usernames and empty passwords (never performs anonymous user binds) and escapes
@@ -1545,8 +1558,8 @@ auth:
 
 ### Metrics
 
-`GET /metrics` serves Prometheus metrics when enabled (`metrics.enabled: true`). It is off by default,
-and nothing is counted or allocated while disabled.
+`GET /metrics` serves Prometheus metrics when enabled (`metrics.enabled: true`). The endpoint
+is off by default. Security counters run independently of the endpoint.
 
 ```yaml
 metrics:
@@ -1563,10 +1576,11 @@ API token with the `site-admin` scope works too, so the token file is optional. 
 # prometheus.yml
 scrape_configs:
   - job_name: frg
+    scheme: https
     authorization:
       credentials_file: /etc/prometheus/frg-metrics.token
     static_configs:
-      - targets: ["git.example.com:23232"]
+      - targets: ["git.example.com:443"]
 ```
 
 All exported metrics are server-wide totals and expose no repository or user names: build info and
@@ -1575,6 +1589,10 @@ of users, organizations, repositories, and runners (registered, enabled, seen in
 unfinished CI jobs and pipeline runs by status, database pool connections and waits, Go runtime stats
 (read via `runtime/metrics` without stop-the-world pauses), and resident memory on Linux. Database
 counts are read on demand in a single read-only snapshot transaction using indexed queries.
+
+Monitor `frg_draining` during shutdown and alert on increases in `frg_audit_write_failures_total`.
+`frg_auth_events_total` groups events by kind and outcome, and `frg_rate_limit_hits_total`
+groups rejections by scope. These counters and the built-in rate limits are process-local.
 
 ### Profiling (`pprof`)
 
@@ -1646,10 +1664,12 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Security notes
 
-- The data directory must support executable Git hooks. If the protection hook is
-  unavailable, `/healthz` returns HTTP 503 and pushes to repositories with protection rules
-  are refused, which includes new ones with their rule for `v*` tags. Restore hook execution and restart the server.
-  Repositories created while hooks don't work start without that rule.
+- Anonymous reads, first-admin signup and automatic OIDC or LDAP provisioning require explicit opt-in.
+- The data directory must support executable Git hooks. FRG refuses Git pushes to repositories
+  and wikis if either receive hook is missing, changed or unusable. Restore hook execution,
+  restart the server and check `/readyz`. New repositories retain their default tag rule.
+- Read the [threat model](docs/security/threat-model.md), [deployment guide](docs/security/deployment-hardening.md),
+  [remaining risks](docs/security/security-review.md#remaining-risks) and [reporting process](SECURITY.md).
 - If repository cleanup fails, inspect the leftover repository and wiki directories under
   `data/repos` before reusing the name. Creation, forks and renames refuse existing paths.
 

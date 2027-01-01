@@ -4,6 +4,40 @@ This guide provides concrete production hardening recommendations for running FR
 
 ---
 
+## Upgrade checklist
+
+1. Drain jobs, stop writers and take a verified backup. Keep the matching encryption and SSH keys
+   separately. Rehearse the upgrade and restore on an isolated copy. A schema upgrade changes
+   credential validity. Restoring an older backup can revive revoked credentials.
+2. Run one FRG server per local SQLite data directory. Start the new binary with the data owner
+   account. A missing migration record or newer schema stops startup. Investigate with a copy,
+   preserve the pre-migration snapshot and avoid hand-editing `schema_migrations`. For rollback
+   restore the matching pre-upgrade data, keys and binary together.
+3. Schema 55 removes codes and sessions bound to downgraded SSH keys. It expires previously
+   unlimited personal tokens 90 days after upgrade and caps distant expiries at one year.
+   Inventory tokens in Account → Tokens. Issue replacements with narrow scopes and repository
+   filters. Rotation keeps the expiry. Plan for new credentials whenever site admin status changes.
+4. Native `http.listen` and Compose's host publication (`FRG_HTTP_BIND`) now default to
+   loopback. Check proxy connectivity and set `http.public_url` to the external HTTPS URL
+   before enabling the web UI or OIDC outside loopback.
+   Anonymous repository and package reads now require `anonymous_read: true`. OIDC and LDAP
+   account creation both require explicit `auto_register: true`. Verify exact issuer strings,
+   including trailing slashes. Use TLS outside loopback and keep a local recovery admin.
+   FRG rejects external logins when administrator group synchronization fails. Removing
+   an identity at the provider alone does not revoke local credentials. Suspend the FRG account too.
+5. Upgrade runners alongside the server. Provide a separate protected runner for protected refs
+   and an unprotected container pool for fork PRs. Verify an approved fork receives no CI secrets
+   and a protected job stays queued when only ordinary runners are online. Check the actual
+   isolation, network rules and resource limits on each host. Labels and executor metadata come
+   from the runner. They cannot establish that the host is trustworthy.
+6. Confirm both Git receive hooks can execute on the data volume and the installation path is
+   writable only by trusted operators. Native Git clients must use SSH or smart HTTP.
+   Check `/readyz`, a push to a test repository and a denied protected update before routing traffic.
+7. Scrape `frg_audit_write_failures_total` and alert on increases. `frg_draining` is 1 during
+   shutdown while scrapes can still reach the listener. Route on `/readyz` and allow time for
+   in-flight requests and background work to finish. Limit slow requests, response duration,
+   open connections and per-client throughput at the proxy. Use OS limits for Git processes.
+
 ## 1. Network, TLS & Reverse Proxy
 
 - **Always terminate TLS in front of FRG** (Caddy, Nginx, Traefik, Envoy, or Kubernetes Ingress) and set `http.public_url` to an `https://` URL. This enables:
@@ -71,7 +105,7 @@ This guide provides concrete production hardening recommendations for running FR
 - **OIDC (optional):**
   - Always use an `https://` `issuer`.
   - Set `auto_register: false` unless you explicitly want any user in your IdP to auto-provision an FRG account.
-  - Ensure your IdP sets accurate `email_verified` claims; FRG ignores email claims marked `email_verified: false`.
+  - Ensure your IdP sets accurate `email_verified` claims; FRG imports the address only for a boolean `email_verified: true`. Never reuse a provider name for another issuer.
   - Encourage users (especially site/org admins) to enable WebAuthn passkeys or TOTP MFA in FRG (`/-/account/security`).
 - **LDAP (optional):**
   - Always use `ldaps://` or `ldap://` with `starttls: true`, and keep `insecure_skip_verify: false`.
@@ -80,15 +114,18 @@ This guide provides concrete production hardening recommendations for running FR
   - Issue minimal scopes (`code:read`, `packages:write`, etc.), restrict tokens to specific repositories (`owner/repo`; this also limits what their pipelines reach in other projects), set explicit expirations (e.g., 30–90 days), and rotate periodically via `/-/account/tokens`.
 - **Offboarding / Incident Response:**
   - Suspend compromised or departing accounts immediately (`/-/admin/users/<name>` or `POST /api/v1/users/{name}/suspend`), which revokes all active web sessions and PATs, ends SSH and debug sessions, and blocks SSH/HTTP/Git/LFS/OIDC/LDAP/passkey auth without destroying repositories.
-  - Inspect `GET /api/v1/admin/audit-logs` and structured `"audit": true` JSON logs. Every entry has `by`, `action` (such as `repo.visibility`, `protection.remove`, `ssh_key.add`), `target`, `outcome`, `remote_ip` and `detail`. Behind a proxy the address is only right with `http.trusted_proxies`.
-  - Send the log to another host: the `audit_logs` table is in the same database that an attacker with access to the server could change.
+  - Inspect `GET /api/v1/admin/audit-logs` and structured `"audit": true` JSON logs. Structured fields include `by`, `action` (such as `repo.visibility`, `protection.remove`, `ssh_key.add`), `target`, `outcome`, `remote_ip` and `detail`. Behind a proxy the address is only right with `http.trusted_proxies`.
+  - Forward the structured log to a separate host. The server can modify its local audit database.
+    During repeated `rate limited` denials, FRG keeps emitting structured events and updating
+    counters. It samples SQLite writes at roughly one per minute per action and source IP
+    (IPv6 /64). The limiter has bounded memory and resets on process restart.
 
 ## 4. CI/CD Runner Isolation
 
 - **Never run the `shell` executor for untrusted repositories or pull requests.** Reserve `shell` strictly for single-purpose trusted repositories via `ci.runner_repos`.
 - **Separate protected runners from untrusted PR runners:**
   - Register dedicated `protected: true` runners with distinct labels (e.g., `prod`, `protected`) for protected branches/tags and production deployments.
-  - Run untrusted PR workloads on ephemeral, unprivileged Docker/Podman or Kubernetes runners with strict egress filtering.
+  - Run untrusted PR workloads on disposable, unprivileged Docker/Podman or Kubernetes runners. Deny access to host sockets, metadata, internal networks and privileged service accounts. Limit CPU, memory, processes, work volume size and runtime. Keep protected caches, credentials and networks separate.
 - **Docker / Podman runners:**
   - Drop all capabilities (`--cap-drop ALL`), enforce `--memory`, `--cpus`, and `--pids-limit`, and avoid mounting `/var/run/docker.sock` into job containers.
   - Run rootless Docker/Podman or isolate runner VMs per trust tier.

@@ -76,3 +76,31 @@ func TestSecurityBuildSecretMasksEncodings(t *testing.T) {
 		}
 	}
 }
+
+func TestSecurityCacheMetadataAndShortSecrets(t *testing.T) {
+	t.Parallel()
+	for _, p := range []string{".Git/config", "vendor/.git/hooks/install", "sub/git~1/config"} {
+		if _, ok := CleanCachePath(p); ok {
+			t.Errorf("cache permitted %q", p)
+		}
+		if _, ok := CleanCacheFilePattern(p); ok {
+			t.Errorf("hashing permitted %q", p)
+		}
+	}
+	masks := BuildSecretMasks(map[string]string{"S": "xy", "P": "long/path secret"})
+	if got := RedactString("value=xy long%2Fpath%20secret", masks); got != "value=*** ***" {
+		t.Fatal(got)
+	}
+}
+
+func TestSecurityOverlappingSecretChunks(t *testing.T) {
+	masks := BuildSecretMasks(map[string]string{"small": "abc", "long": "abcdef", "star": "*"})
+	for i := 1; i < 6; i++ {
+		value := "abcdef"
+		first, tail := RedactChunk(value[:i], masks, false)
+		last, _ := RedactChunk(tail+value[i:], masks, true)
+		if first+last != "***" {
+			t.Errorf("incomplete redaction at byte %d", i)
+		}
+	}
+}

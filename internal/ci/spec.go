@@ -965,8 +965,14 @@ func ValidWorkspacePath(p string) bool {
 	if c == ".." || strings.HasPrefix(c, "../") {
 		return false
 	}
-	if c == ".git" || strings.HasPrefix(c, ".git/") || strings.Contains(c, "/.git/") || strings.HasSuffix(c, "/.git") {
-		return false
+	for _, seg := range strings.Split(c, "/") {
+		// Treat Git metadata as reserved on every runner, including
+		// case-insensitive filesystems and Windows filename aliases.
+		base, _, _ := strings.Cut(seg, ":")
+		base = strings.TrimRight(base, ". ")
+		if strings.EqualFold(base, ".git") || strings.EqualFold(base, "git~1") {
+			return false
+		}
 	}
 	return true
 }

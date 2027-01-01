@@ -510,30 +510,8 @@ func buildMaskPatterns(secrets map[string]string) []string {
 	return ci.BuildSecretMasks(secrets)
 }
 
-// maskStreaming masks complete secret occurrences in data and, unless final is
-// true, holds back the longest suffix that is a proper prefix of any secret so
-// secrets split across flush boundaries cannot leak.
 func maskStreaming(data string, masks []string, final bool) (emit, keep string) {
-	for _, m := range masks {
-		data = strings.ReplaceAll(data, m, "***")
-	}
-	if final || len(masks) == 0 || len(data) == 0 {
-		return data, ""
-	}
-	keepLen := 0
-	for _, m := range masks {
-		maxK := len(m) - 1
-		if maxK > len(data) {
-			maxK = len(data)
-		}
-		for k := maxK; k > keepLen; k-- {
-			if data[len(data)-k] == m[0] && strings.HasPrefix(m, data[len(data)-k:]) {
-				keepLen = k
-				break
-			}
-		}
-	}
-	return data[:len(data)-keepLen], data[len(data)-keepLen:]
+	return ci.RedactChunk(data, masks, final)
 }
 
 func newLogShipper(r *Runner, p *ci.JobPayload, secrets map[string]string) *logShipper {
@@ -878,6 +856,10 @@ func runSteps(ctx context.Context, ex executor, steps []ci.Step, out stepOutput)
 
 // runJob prepares the workspace, runs every step and collects artifacts.
 func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, dbg *jobDebugManager) (status string, exit int, failureReason string) {
+	if p.Spec.Fork && (r.cfg.Executor == "shell" || r.cfg.DockerSocket != "" || len(p.Secrets) != 0) {
+		out.Printf("[frg] refusing unsafe fork job before checkout\n")
+		return "error", -1, "unsafe_fork_job"
+	}
 	ws, err := os.MkdirTemp(r.area.dir, fmt.Sprintf("job-%d-", p.JobID))
 	if err != nil {
 		out.Printf("%s[frg] cannot create workspace: %v%s\n", cRed, err, cReset)
@@ -979,8 +961,7 @@ func (r *Runner) runJob(ctx context.Context, p *ci.JobPayload, out *logShipper, 
 		d.socket = r.socketForJob(p.Spec)
 		if d.socket != "" {
 			out.Printf("%s[frg] the host's Docker daemon is available at /var/run/docker.sock%s\n", cDim, cReset)
-		} else if p.Spec.Fork && r.cfg.DockerSocket != "" {
-			out.Printf("%s[frg] pull request from a fork: the Docker socket is not available%s\n", cDim, cReset)
+
 		}
 		ex = d
 	}

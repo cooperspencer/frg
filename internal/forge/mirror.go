@@ -329,7 +329,7 @@ func (f *Forge) newDeployKey(m *store.Mirror) error {
 }
 
 func (f *Forge) mirrorAdmin(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	return nil

@@ -31,7 +31,7 @@ var tokenPresets = []struct{ name, scopes string }{
 	{"publish packages", "packages:write"},
 }
 
-var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year", "never"}
+var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year"}
 
 // newTokenForm creates an API token: a preset or individual scopes, an
 // optional list of repositories, and a lifetime.

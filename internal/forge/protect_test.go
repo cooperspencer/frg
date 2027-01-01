@@ -80,6 +80,14 @@ func TestBranchProtectionReviewHardening(t *testing.T) {
 		t.Errorf("outsider regular comment failed: %v", err)
 	}
 
+	// A review with no recorded head cannot authorize any revision.
+	if err := f.Store.AddComment(ctx, &store.Comment{IssueID: pr.ID, AuthorID: writer.ID, Review: "approve"}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := f.PRStatus(ctx, r, pr); err != nil || len(st.Approvals) != 0 {
+		t.Fatalf("unbound approval counted: %+v, %v", st, err)
+	}
+
 	// 2. Writer approves commit A, then author pushes commit B -> approval becomes stale.
 	if err := f.Comment(ctx, writer, r, pr, &store.Comment{Review: "approve", Body: "ok for A"}); err != nil {
 		t.Fatalf("writer approve: %v", err)

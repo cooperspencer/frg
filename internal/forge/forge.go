@@ -56,6 +56,7 @@ type Forge struct {
 	ticketBox    *secretbox.Box         // isolated AES-GCM subkey for ephemeral auth tickets
 	auditLog     zerolog.Logger         // always-on structured security audit logger
 	secMetrics   securityMetrics        // low-cardinality security counters for /metrics
+	auditLimit   rateLimiter            // repeated rate-limit denials only
 	rateLimit    rateLimiter            // bounded-memory auth & endpoint rate limiter
 	mfaTries     tries                  // in-memory fallback for MFA tries
 	usedTickets  usedTickets            // in-memory fallback for consumed tickets
@@ -72,6 +73,7 @@ type Forge struct {
 	mirrors      mirrorRunner           // mirror sync scheduling
 	webhooks     webhookSender          // webhook deliveries
 	email        *emailNotifier         // nil unless cfg.SMTP.Enabled
+	hookScript   string                 // expected pre-receive script installed on startup
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
 	mergeMu      [64]sync.Mutex         // serializes MergePR per repo against concurrent merge races
@@ -104,6 +106,9 @@ type Forge struct {
 func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 	if p := cfg.Path(restoring); fileExists(p) {
 		return nil, fmt.Errorf("a restore into %s didn't finish: empty the directory and restore again, or delete %s to use what is there", cfg.DataDir, p)
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
 	}
 	for _, d := range []string{"repos", "logs", "artifacts", "lfs"} {
 		if err := os.MkdirAll(cfg.Path(d), 0o755); err != nil {
@@ -165,7 +170,7 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, fmt.Errorf("migrating secrets: %w", err)
 	}
 	if err := f.installHooks(); err != nil {
-		log.Error().Err(err).Str("dir", cfg.Path("hooks")).Msg("git hooks don't work: pushes to protected repositories are disabled. Simultaneous pushes can start pipelines twice. Is the data directory mounted noexec?")
+		log.Error().Err(err).Str("dir", cfg.Path("hooks")).Msg("git hooks don't work: all pushes are disabled. Is the data directory mounted noexec?")
 	} else {
 		f.hooksOK = true
 	}
@@ -492,7 +497,7 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 }
 
 func (f *Forge) CreateOrg(ctx context.Context, actor *store.User, name string) (*store.User, error) {
-	if actor == nil || actor.IsOrg || (actor.Grant != nil && len(actor.Grant.Repos) > 0) {
+	if !actor.CanWriteScope(store.ScopeAdmin) || (actor.Grant != nil && len(actor.Grant.Repos) > 0) {
 		return nil, ErrForbidden // tokens limited to some repositories can't create owners
 	}
 	org, err := f.Store.CreateUser(ctx, name, false, true)
@@ -508,7 +513,7 @@ func (f *Forge) CreateOrg(ctx context.Context, actor *store.User, name string) (
 
 // CanManageOrg: site admins and org owners.
 func (f *Forge) CanManageOrg(ctx context.Context, actor, org *store.User) bool {
-	if actor == nil || !actor.Grant.CoversOwner(org.Name) {
+	if !actor.CanWriteScope(store.ScopeAdmin) || org == nil || !org.IsOrg || !actor.Grant.CoversOwner(org.Name) {
 		return false
 	}
 	if actor.SiteAdmin() {
@@ -520,7 +525,7 @@ func (f *Forge) CanManageOrg(ctx context.Context, actor, org *store.User) bool {
 
 // CanViewOrg: site admins and org members (including owners).
 func (f *Forge) CanViewOrg(ctx context.Context, actor, org *store.User) bool {
-	if actor == nil || !actor.Grant.CoversOwner(org.Name) {
+	if actor == nil || actor.Suspended || actor.IsOrg || org == nil || !org.IsOrg || !actor.Grant.CoversOwner(org.Name) {
 		return false
 	}
 	if actor.SiteAdmin() {
@@ -536,6 +541,9 @@ func (f *Forge) CanViewOrg(ctx context.Context, actor, org *store.User) bool {
 // AnonymousRead whenever access falls back to anonymous (nil actor, or a
 // token whose repository list does not cover r).
 func (f *Forge) AccessLevel(ctx context.Context, actor *store.User, r *store.Repo) store.Access {
+	if actor != nil && (actor.Suspended || actor.IsOrg) {
+		return store.AccessNone
+	}
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
 		if !f.Cfg.AnonymousRead {
 			return store.AccessNone
@@ -862,7 +870,7 @@ func (f *Forge) unmarkForking(srcID int64) {
 }
 
 func (f *Forge) Fork(ctx context.Context, actor *store.User, src *store.Repo, ownerName string) (*store.Repo, error) {
-	if actor == nil {
+	if !actor.CanWriteScope(store.ScopeAdmin) || !actor.Grant.Allows(store.ScopeCode, store.AccessRead) {
 		return nil, ErrForbidden
 	}
 	if ownerName == "" {
@@ -1008,7 +1016,7 @@ func (f *Forge) removeForkClones() error {
 }
 
 func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	f.renameMu.Lock()
@@ -1041,7 +1049,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 }
 
 func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	name = strings.TrimSpace(name)
@@ -1086,7 +1094,7 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 }
 
 func (f *Forge) UpdateRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	old, err := f.Store.RepoByID(ctx, r.ID)
@@ -1148,7 +1156,7 @@ func sortUpdates(ups []RefUpdate) {
 // ------------------------------------------------------------------ issues & PRs
 
 func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Repo, title, body string) (*store.Issue, error) {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	if err := checkIssueText(title, body); err != nil {
@@ -1166,7 +1174,7 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 
 // OpenPR creates a pull request from headRepo:headBranch into base:baseBranch.
 func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo, baseBranch string, head *store.Repo, headBranch, title, body string) (*store.Issue, error) {
-	if actor == nil || actor.Suspended || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
 		return nil, ErrForbidden
 	}
 	// Same-repository PRs run unheld with repository secrets, so they require
@@ -1222,7 +1230,7 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 // they showed; if the pull request has another one by now, approving fails with
 // ErrHeadMoved. Empty means whatever is there now.
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
 	}
 	acc := f.AccessLevel(ctx, actor, r)
@@ -1276,6 +1284,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	switch c.Review {
 	case "approve":
 		kind = "approved"
+		f.audited(ctx, actor, "pr.approve", r.FullName(), "pr=%d head=%s", i.Number, c.CommitSHA)
 	case "changes":
 		kind = "requested changes on"
 	}
@@ -1292,7 +1301,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 // SetIssueState closes/reopens. Authors may close their own issues (while they
 // still have at least read access to the repository); others need write.
 func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, state string) error {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
 	}
 	if i == nil || i.RepoID != r.ID {
@@ -1306,7 +1315,10 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 		return fmt.Errorf("invalid state %q (open or closed)", state)
 	}
 	// i may be older than a merge: the database decides.
+	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
+	mu.Lock()
 	ok, err := f.Store.SetIssueState(ctx, i.ID, state)
+	mu.Unlock()
 	if err != nil {
 		return err
 	}
@@ -1338,7 +1350,7 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 // EditIssue saves the title, body and labels of i, never its state (see
 // SetIssueState).
 func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) error {
-	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
 	}
 	if i == nil || i.RepoID != r.ID {
@@ -1422,7 +1434,7 @@ func (f *Forge) PRStatus(ctx context.Context, r *store.Repo, i *store.Issue) (*P
 		}
 	}
 	{
-		mb, err := g.MergeBase(ctx, baseRef, headSHA)
+		mb, err := g.MergeBase(ctx, baseSHA, headSHA)
 		if err != nil {
 			return st, err
 		}
@@ -1499,7 +1511,7 @@ afterGit:
 			seenAuthor[c.Author] = true
 			order = append(order, c.Author)
 		}
-		if c.Review == "approve" && c.CommitSHA != "" && c.CommitSHA != headSHA {
+		if c.Review == "approve" && c.CommitSHA != headSHA {
 			// Approval was for an earlier commit; pushing new commits invalidates it.
 			delete(latest, c.Author)
 			continue
@@ -1517,7 +1529,10 @@ afterGit:
 	var runs []*store.Run
 	if st.MergeResult {
 		if i.State == "open" && baseSHA != "" {
-			runs, _ = f.Store.RunsForPRMerge(ctx, r.ID, i.Number, headSHA, baseSHA)
+			runs, err = f.Store.RunsForPRMerge(ctx, r.ID, i.Number, headSHA, baseSHA)
+			if err != nil {
+				return st, err
+			}
 			if len(runs) == 0 {
 				if prev, _ := f.Store.RunsForPRMergeHead(ctx, r.ID, i.Number, headSHA); len(prev) > 0 {
 					st.MergeResultStale = true
@@ -1539,11 +1554,17 @@ afterGit:
 					}
 				}
 			} else {
-				runs, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+				runs, err = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+				if err != nil {
+					return st, err
+				}
 			}
 		}
 	} else {
-		runs, _ = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+		runs, err = f.Store.RunsForSHA(ctx, r.ID, headSHA)
+		if err != nil {
+			return st, err
+		}
 	}
 	// keep only the latest eligible run per pipeline. Never let manual,
 	// scheduled, or cross-project pipeline runs (which can skip pull_request
@@ -1589,7 +1610,7 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 // commit, the one that the caller has seen: if somebody pushed since then, it
 // fails with ErrHeadMoved. An empty head merges whatever is there now.
 func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method, head string) (string, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeIssues) || !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return "", ErrForbidden
 	}
 	if i == nil || i.RepoID != r.ID {
@@ -1608,16 +1629,22 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 	mu.Lock()
 	defer mu.Unlock()
 
+	current, err := f.Store.RepoByID(ctx, r.ID)
+	if err != nil {
+		return "", err
+	}
+	r = current
+	if r.Mirror || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return "", ErrForbidden
+	}
 	freshIssue, ferr := f.Store.IssueByID(ctx, i.ID)
-	if errors.Is(ferr, store.ErrNotFound) {
+	if ferr != nil {
+		return "", fmt.Errorf("cannot verify branch protection for pull request: %w", ferr)
+	}
+	if freshIssue.RepoID != r.ID {
 		return "", store.ErrNotFound
 	}
-	if ferr == nil {
-		if freshIssue.RepoID != r.ID {
-			return "", store.ErrNotFound
-		}
-		i = freshIssue
-	}
+	i = freshIssue
 	if !i.IsPR || i.State != "open" {
 		return "", fmt.Errorf("pull request is not open")
 	}
@@ -1628,9 +1655,7 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 
 	st, err := f.PRStatus(ctx, r, i)
 	if err != nil {
-		if protected {
-			return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, err)
-		}
+		return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, err)
 	} else if b := f.MergeBlockers(ctx, actor, r, i, st); len(b) > 0 {
 		return "", fmt.Errorf("%s is protected: %s", i.PR.BaseBranch, strings.Join(b, "; "))
 	}
@@ -1675,13 +1700,14 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 	if now, err := f.Store.IssueByID(context.WithoutCancel(ctx), i.ID); err != nil || now.State != "merged" {
 		return "", fmt.Errorf("%s has the merge commit %s, but the pull request couldn't be marked as merged; that is tried again when the server starts", i.PR.BaseBranch, sha)
 	}
+	f.audited(ctx, actor, "pr.merge", r.FullName(), "pr=%d head=%s base=%s commit=%s", i.Number, headSHA, oldBase, sha)
 	return sha, nil
 }
 
 // ------------------------------------------------------------------ releases
 
 func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.Repo, tag, target, title, notes string) (*store.Release, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	if err := checkSize("the title", title, maxTitleBytes); err != nil {
@@ -1710,7 +1736,7 @@ func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.R
 			msg = tag
 		}
 		apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: "refs/tags/" + tag, Old: gitx.ZeroSHA},
-			func(ctx context.Context) error { return g.CreateTag(ctx, tag, target, msg, actor.Name) })
+			func(ctx context.Context) error { return g.CreateTag(ctx, tag, sha, msg, actor.Name) })
 		if err != nil {
 			return nil, err
 		}
@@ -1754,7 +1780,7 @@ func isRestrictedManualEnv(k string) bool {
 // TriggerManualWithOptions starts one or more pipelines manually with optional
 // typed inputs and pipeline variable overrides.
 func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string, inputs, env map[string]string) ([]*store.Run, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	for k, v := range env {
@@ -1802,7 +1828,7 @@ func (f *Forge) trusted(ctx context.Context, userID int64, r *store.Repo) bool {
 // access: the approver vouches for running the code on the repository's
 // runners. Approved fork runs still get no secrets.
 func (f *Forge) ApproveRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	if run == nil || run.RepoID != r.ID {
@@ -1831,7 +1857,7 @@ func shortSHA(s string) string {
 }
 
 func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	if run == nil || run.RepoID != r.ID {
@@ -1842,10 +1868,10 @@ func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo,
 
 // CancelJob cancels a single active job within run.
 func (f *Forge) CancelJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	if run.RepoID != r.ID {
+	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
 	}
 	if err := f.CI.CancelJob(ctx, run.ID, jobID, "manual"); err != nil {
@@ -1866,11 +1892,14 @@ func (f *Forge) ActiveQueue(ctx context.Context, actor *store.User, limit int) (
 }
 
 func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, failedOnly bool) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
-	if run.RepoID != r.ID {
+	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
+	}
+	if err := f.checkRetryProtection(ctx, r, run); err != nil {
+		return err
 	}
 	if run.IsMergeResult() {
 		if cur, err := f.Git(r).ResolveRef(ctx, run.Ref); err != nil || cur != run.SHA {
@@ -1880,15 +1909,33 @@ func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, 
 	return f.CI.RerunAs(ctx, run.ID, failedOnly, actor.ID)
 }
 
+// Do not downgrade an old protected run into the general pool, where
+// previous attempts' artifacts could still be available.
+func (f *Forge) checkRetryProtection(ctx context.Context, r *store.Repo, run *store.Run) error {
+	if run.Protected {
+		why, err := f.notProtected(ctx, r, run)
+		if err != nil {
+			return err
+		}
+		if why != "" {
+			return fmt.Errorf("cannot retry protected run: %s", why)
+		}
+	}
+	return nil
+}
+
 // RetryJob starts a new attempt of a current finished job in run, plus any
 // downstream jobs skipped because it failed. Earlier attempts keep their logs
 // and artifacts.
 func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
-	if run.RepoID != r.ID {
+	if run == nil || run.RepoID != r.ID {
 		return nil, store.ErrNotFound
+	}
+	if err := f.checkRetryProtection(ctx, r, run); err != nil {
+		return nil, err
 	}
 	nj, err := f.CI.RetryJobAs(ctx, run.ID, id, actor.ID, store.RetryManual, 0)
 	if err != nil {
@@ -1902,10 +1949,10 @@ func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, 
 // the starter. Only repository writers may start jobs, and runs waiting for
 // fork approval cannot be bypassed.
 func (f *Forge) StartJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
-	if run.RepoID != r.ID {
+	if run == nil || run.RepoID != r.ID {
 		return nil, store.ErrNotFound
 	}
 	if run.Status == store.StatusApproval {

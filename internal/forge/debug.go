@@ -541,7 +541,7 @@ func (f *Forge) AuthorizeJobDebug(ctx context.Context, actor *store.User, r *sto
 	if !f.Cfg.CI.AllowDebug {
 		return nil, ErrDebugDisabled
 	}
-	if actor == nil {
+	if !actor.CanWriteScope(store.ScopeCI) {
 		return nil, ErrForbidden
 	}
 	if r == nil || run == nil || run.RepoID != r.ID {
@@ -574,7 +574,7 @@ func (f *Forge) AuthorizeJobDebug(ctx context.Context, actor *store.User, r *sto
 // CanDebugJob reports whether actor is allowed to start an interactive debug
 // session on the already-loaded job j (used by UI hints).
 func (f *Forge) CanDebugJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, j *store.Job) bool {
-	if !f.Cfg.CI.AllowDebug || actor == nil || r == nil || run == nil || j == nil {
+	if !f.Cfg.CI.AllowDebug || !actor.CanWriteScope(store.ScopeCI) || r == nil || run == nil || j == nil {
 		return false
 	}
 	if run.RepoID != r.ID || j.RunID != run.ID || j.Archived || j.Status != store.StatusRunning {
@@ -613,6 +613,14 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 	}
 
 	maxDur := f.debugMaxDuration()
+	deadline := time.Now().Add(maxDur)
+	if expiry := actor.TokenExpiry(); !expiry.IsZero() && expiry.Before(deadline) {
+		deadline = expiry
+		maxDur = time.Until(expiry)
+		if maxDur <= 0 {
+			return nil, store.ErrTokenExpired
+		}
+	}
 	rendezvous := f.debugRendezvousTimeout()
 	maxTotal := f.Cfg.CI.DebugMaxSessions
 	if maxTotal < 1 {
@@ -622,7 +630,7 @@ func (f *Forge) StartJobDebug(ctx context.Context, actor *store.User, r *store.R
 		maxTotal = config.MaxDebugSessions
 	}
 
-	sessCtx, cancel := context.WithTimeout(ctx, maxDur)
+	sessCtx, cancel := context.WithDeadline(ctx, deadline)
 	entry, err := f.debug.register(j.ID, j.Attempt, actor.ID, req, maxTotal, maxDebugSessionsPerJob, maxDebugSessionsPerUser, cancel)
 	if err != nil {
 		cancel()

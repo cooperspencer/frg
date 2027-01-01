@@ -136,7 +136,7 @@ func TestParseUpdates(t *testing.T) {
 	}
 }
 
-// TestPushWithoutHooks: where git can't run hooks, refs are compared instead.
+// Both live access checks and push attribution require working hooks.
 func TestPushWithoutHooks(t *testing.T) {
 	t.Parallel()
 
@@ -168,25 +168,29 @@ func TestPushWithoutHooks(t *testing.T) {
 		}
 	}
 	ctx := context.Background()
-	// a repository created now has no default rule, which would refuse every push
+	for _, wiki := range []bool{false, true} {
+		if _, err := f.BeginPush(ctx, admin, r, wiki); err == nil {
+			t.Fatalf("unprotected push accepted without hooks, wiki=%t", wiki)
+		}
+	}
 	r2, err := f.CreateRepo(ctx, admin, "", "nohooks", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rules, err := f.Protections(ctx, admin, r2); err != nil || len(rules) != 0 {
-		t.Errorf("rules without hooks: %+v, %v", rules, err)
+	if rules, err := f.Protections(ctx, admin, r2); err != nil || len(rules) != len(protect.DefaultRules()) {
+		t.Fatalf("missing default protections: %+v %v", rules, err)
 	}
-	if _, err := f.BeginPush(ctx, admin, r2, false); err != nil {
-		t.Errorf("push to a repository without rules: %v", err)
-	}
-	g := f.Git(r)
-	p, err := f.BeginPush(ctx, admin, r, false)
-	if err != nil {
+	if err := f.installHooks(); err != nil {
 		t.Fatal(err)
 	}
-	sha, _ := g.WriteFiles(ctx, "main", map[string][]byte{"a": []byte("1")}, "1", gitx.Signature{Name: "a", Email: "a@x"}, "")
-	ups := p.Finish()
-	if len(ups) != 1 || ups[0] != (RefUpdate{"refs/heads/main", gitx.ZeroSHA, sha}) {
-		t.Errorf("%+v", ups)
+	f.hooksOK = true
+	if !f.HooksReady() {
+		t.Fatal("hooks not restored")
+	}
+	if err := os.WriteFile(f.Cfg.Path("hooks", "post-receive"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.BeginPush(ctx, admin, r, false); err == nil {
+		t.Fatal("altered post-receive allowed")
 	}
 }

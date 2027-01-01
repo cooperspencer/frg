@@ -616,7 +616,7 @@ func (f *Forge) authorizeCrossArtifactRepo(ctx context.Context, curRepo *store.R
 	}
 	// Pull requests (fork or same-repo) must never read artifacts from other
 	// private repositories.
-	if spec.Fork || curRun.PRNumber != 0 {
+	if curRun.IsFork || spec.Fork || curRun.PRNumber != 0 {
 		return fmt.Errorf("pull requests cannot download artifacts from private project %s", targetRepo.FullName())
 	}
 	// Always verify that the run's triggering actor has explicit read access to
@@ -634,7 +634,7 @@ func (f *Forge) authorizeCrossArtifactRepo(ctx context.Context, curRepo *store.R
 // canAccessProtectedArtifact prevents exposing protected pipeline outputs to
 // untrusted fork PRs or unauthorized cross-project runs.
 func (f *Forge) canAccessProtectedArtifact(curRepo *store.Repo, curRun *store.Run, spec *ci.JobSpec, targetRepo *store.Repo, crossProject bool) bool {
-	if spec.Fork {
+	if curRun.IsFork || spec.Fork {
 		return false
 	}
 	if !crossProject {

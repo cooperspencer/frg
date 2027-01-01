@@ -139,7 +139,7 @@ func hasUnsafePathPart(p string) bool {
 // It rejects absolute paths, parent traversal, globs, the workspace root,
 // Git metadata, and internal runner staging directories.
 func CleanCachePath(p string) (string, bool) {
-	if hasUnsafePathPart(p) || strings.ContainsAny(p, "*?[]") {
+	if !ValidWorkspacePath(p) || hasUnsafePathPart(p) || strings.ContainsAny(p, "*?[]") {
 		return "", false
 	}
 	c := path.Clean(p)
@@ -152,7 +152,7 @@ func CleanCachePath(p string) (string, bool) {
 // CleanCacheFilePattern validates and normalizes a workspace-relative pattern
 // for cache.files (supports ** recursive globs).
 func CleanCacheFilePattern(p string) (string, bool) {
-	if hasUnsafePathPart(p) {
+	if !ValidWorkspacePath(p) || hasUnsafePathPart(p) {
 		return "", false
 	}
 	c := path.Clean(p)

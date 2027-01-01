@@ -20,7 +20,7 @@ type tokenScope struct{ Scope, Label string }
 var tokenScopes = []tokenScope{{store.ScopeCode, "Code"}, {store.ScopeIssues, "Issues and pull requests"},
 	{store.ScopeCI, "Pipelines"}, {store.ScopePackages, "Packages"}}
 
-var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year", "never"}
+var tokenExpiries = []string{"7 days", "30 days", "90 days", "1 year"}
 
 type linkedIdentity struct {
 	store.ExternalIdentity

@@ -166,3 +166,37 @@ func TestWaitingRunnerWokenByNewJob(t *testing.T) {
 		t.Error("the waiting runner was not woken")
 	}
 }
+
+func TestRunnerRotationRevokesPendingClaim(t *testing.T) {
+	t.Parallel()
+	e := setup(t)
+	ctx := t.Context()
+	tok, err := e.f.Store.CreateRunner(ctx, "poller", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := e.f.Store.RunnerByToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan int, 1)
+	go func() { result <- claim(t, e.srv.URL, tok, true) }()
+	until := time.Now().Add(5 * time.Second)
+	for e.f.CI.Runners.Waiting() != 1 {
+		if time.Now().After(until) {
+			t.Fatal("no poller")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := e.f.RotateRunnerToken(ctx, e.admin, rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-result:
+		if code != http.StatusUnauthorized {
+			t.Fatalf("rotated poll got %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("rotated credential still waiting for jobs")
+	}
+}

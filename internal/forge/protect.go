@@ -33,13 +33,17 @@ func (f *Forge) Protections(ctx context.Context, actor *store.User, r *store.Rep
 
 // SetProtection creates or replaces a rule (repository admins).
 func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.Repo, rule protect.Rule) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	if err := rule.Validate(); err != nil {
 		return err
 	}
-	if err := f.Store.SaveProtection(ctx, r.ID, rule); err != nil {
+	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
+	mu.Lock()
+	err := f.Store.SaveProtection(ctx, r.ID, rule)
+	mu.Unlock()
+	if err != nil {
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Title(), rule.Summary()))
@@ -57,10 +61,14 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 }
 
 func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *store.Repo, pattern string) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
-	if err := f.Store.DeleteProtection(ctx, r.ID, pattern); err != nil {
+	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
+	mu.Lock()
+	err := f.Store.DeleteProtection(ctx, r.ID, pattern)
+	mu.Unlock()
+	if err != nil {
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed the protection of %s", actor.Name, protect.Rule{Pattern: pattern}.Title()))
@@ -105,15 +113,21 @@ func (f *Forge) protectAccess(ctx context.Context, actor *store.User, r *store.R
 // enforce disallowed refs (refs/replace/*, refs/pull/*, HEAD), live user
 // suspension/access checks, and branch/tag protection rules inside pre-receive.
 func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) (config, env []string, err error) {
-	rules, err := f.rules(ctx, r)
-	if err != nil {
-		return nil, nil, err
+	return f.pushHook(ctx, actor, r, false)
+}
+
+func (f *Forge) pushHook(ctx context.Context, actor *store.User, r *store.Repo, wiki bool) (config, env []string, err error) {
+	if actor == nil || !actor.Grant.Allows(store.ScopeCode, store.AccessWrite) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return nil, nil, ErrForbidden
 	}
 	if !f.HooksReady() {
-		if len(rules) > 0 {
-			return nil, nil, errors.New("push refused: protection hook unavailable")
+		return nil, nil, errors.New("push refused: git hooks unavailable")
+	}
+	var rules []protect.Rule
+	if !wiki {
+		if rules, err = f.rules(ctx, r); err != nil {
+			return nil, nil, err
 		}
-		return nil, nil, nil
 	}
 	hint := fmt.Sprintf("%s pr create %s <branch>", f.Cfg.SSHCommand(), r.FullName())
 	access := f.protectAccess(ctx, actor, r)
@@ -122,14 +136,16 @@ func (f *Forge) PushHook(ctx context.Context, actor *store.User, r *store.Repo) 
 		protect.EnvDB+"="+dbPath(f.Cfg),
 		fmt.Sprintf("%s=%d", protect.EnvRepoID, r.ID),
 	)
-	if actor != nil {
-		env = append(env, fmt.Sprintf("%s=%d", protect.EnvActorID, actor.ID))
-		grantAdmin := "1"
-		if actor.Grant != nil && (actor.Grant.Cap() < store.AccessAdmin || !actor.Grant.Covers(r.Owner, r.Name)) {
-			grantAdmin = "0"
-		}
-		env = append(env, protect.EnvGrantAdmin+"="+grantAdmin)
+	hash, key := actor.PushCredential()
+	env = append(env, fmt.Sprintf("%s=%d", protect.EnvActorID, actor.ID),
+		protect.EnvTokenHash+"="+hash, protect.EnvKeyFingerprint+"="+key,
+		fmt.Sprintf("%s=%t", protect.EnvGrantSite, actor.SiteAdmin()),
+		fmt.Sprintf("%s=%t", protect.EnvWiki, wiki))
+	grantAdmin := "0"
+	if access == protect.PushAdmin {
+		grantAdmin = "1"
 	}
+	env = append(env, protect.EnvGrantAdmin+"="+grantAdmin)
 	return []string{"core.hooksPath=" + f.Cfg.Path("hooks")}, env, nil
 }
 
@@ -155,12 +171,8 @@ func (f *Forge) checkTag(ctx context.Context, actor *store.User, r *store.Repo, 
 	return protect.CheckPushFold(rules, f.protectAccess(ctx, actor, r), protect.Update{Old: old, New: new, Ref: protect.TagPrefix + name}, nil, f.caseFold(r))
 }
 
-// protectNew gives a new repository the default rules. Where git hooks don't
-// work it gets none: they would refuse every push.
+// protectNew gives a new repository the default rules even during hook outages.
 func (f *Forge) protectNew(ctx context.Context, r *store.Repo) error {
-	if !f.HooksReady() {
-		return nil
-	}
 	for _, rule := range protect.DefaultRules() {
 		if err := f.Store.SaveProtection(ctx, r.ID, rule); err != nil {
 			return err
@@ -171,7 +183,7 @@ func (f *Forge) protectNew(ctx context.Context, r *store.Repo) error {
 
 // DeleteBranch deletes a branch unless it is the default or protected.
 func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	caseFold := f.caseFold(r)

@@ -24,6 +24,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/tui"
 	gossh "golang.org/x/crypto/ssh"
@@ -265,7 +266,14 @@ func (l *boundedListener) Accept() (net.Conn, error) {
 	}
 }
 
-func (s *Server) Shutdown(ctx context.Context) error { return s.srv.Shutdown(ctx) }
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.F.MarkDraining()
+	err := s.srv.Shutdown(ctx)
+	if err != nil {
+		_ = s.srv.Close()
+	}
+	return err
+}
 
 func (s *Server) auth(sess ssh.Session) (*store.User, *store.SSHKey) {
 	pk := sess.PublicKey()
@@ -287,6 +295,10 @@ func withRemote(sess ssh.Session) context.Context {
 
 func (s *Server) handle(next ssh.Handler) ssh.Handler {
 	return func(sess ssh.Session) {
+		if s.F.Draining() {
+			sess.Exit(1)
+			return
+		}
 		defer next(sess)
 		u, key := s.auth(sess)
 		untrack := s.trackSession(sess, u, key)
@@ -295,21 +307,22 @@ func (s *Server) handle(next ssh.Handler) ssh.Handler {
 		who := "anonymous"
 		if u != nil {
 			who = u.Name
+			s.F.AuditEvent(withRemote(sess), u, "auth.ssh", key.Fingerprint, "ok", "", key.Access)
 		}
 		if len(cmd) > 0 && strings.HasPrefix(cmd[0], "git-") {
-			s.F.Log.Info().Str("user", who).Str("cmd", strings.Join(cmd, " ")).Str("remote", sess.RemoteAddr().String()).Msg("git")
+			s.F.Log.Info().Str("user", who).Str("cmd", logging.SafeField(cmd[0])).Str("remote", sess.RemoteAddr().String()).Msg("git")
 			code := s.git(sess, u, key, cmd)
 			sess.Exit(code)
 			return
 		}
 		if len(cmd) > 0 {
 			if key != nil && !key.AllowsCLI() {
-				s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("access", key.Access).Str("remote", sess.RemoteAddr().String()).Msg("cli denied by key access")
+				s.F.Log.Info().Str("user", who).Str("cmd", logging.SafeField(cmd[0])).Str("access", key.Access).Str("remote", sess.RemoteAddr().String()).Msg("cli denied by key access")
 				fmt.Fprintf(sess.Stderr(), "frg: CLI commands are not allowed for this SSH key (access: %s)\n", key.Access)
 				sess.Exit(1)
 				return
 			}
-			s.F.Log.Info().Str("user", who).Str("cmd", cmd[0]).Str("remote", sess.RemoteAddr().String()).Msg("cli")
+			s.F.Log.Info().Str("user", who).Str("cmd", logging.SafeField(cmd[0])).Str("remote", sess.RemoteAddr().String()).Msg("cli")
 			cli := &CLI{F: s.F, User: u, PubKey: sess.PublicKey(), In: sess, Out: sess, Err: sess.Stderr(), Ctx: withRemote(sess)}
 			if pty, winCh, ok := sess.Pty(); ok {
 				cli.PTY = true

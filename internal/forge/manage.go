@@ -14,7 +14,7 @@ import (
 
 // DeleteTag deletes a tag unless it is protected; a release of it stays.
 func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	if r.Mirror {
@@ -43,7 +43,7 @@ func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo,
 
 // DeleteRelease deletes a release; its tag stays.
 func (f *Forge) DeleteRelease(ctx context.Context, actor *store.User, r *store.Repo, tag string) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	return f.Store.DeleteRelease(ctx, r.ID, tag)
@@ -60,7 +60,7 @@ func (f *Forge) person(ctx context.Context, name string) (*store.User, error) {
 
 // SetCollaborator gives a user read, write or admin access to a repository.
 func (f *Forge) SetCollaborator(ctx context.Context, actor *store.User, r *store.Repo, name, role string) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	u, err := f.person(ctx, name)
@@ -76,7 +76,7 @@ func (f *Forge) SetCollaborator(ctx context.Context, actor *store.User, r *store
 }
 
 func (f *Forge) RemoveCollaborator(ctx context.Context, actor *store.User, r *store.Repo, userID int64) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
 		return ErrForbidden
 	}
 	cs, err := f.Store.Collaborators(ctx, r.ID)
@@ -131,6 +131,9 @@ func (f *Forge) RemoveOrgMember(ctx context.Context, actor, org *store.User, use
 
 // SetKeyAccess and DeleteKey change u's own keys. They protect the last login key in the same transaction as the change.
 func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, access string) error {
+	if u == nil || u.Suspended || u.IsOrg || (u.Grant != nil && !u.Grant.Full) {
+		return ErrForbidden
+	}
 	access, err := store.NormalizeKeyAccess(access)
 	if err != nil {
 		return err
@@ -146,6 +149,9 @@ func (f *Forge) SetKeyAccess(ctx context.Context, u *store.User, id int64, acces
 }
 
 func (f *Forge) DeleteKey(ctx context.Context, u *store.User, id int64) error {
+	if u == nil || u.Suspended || u.IsOrg || (u.Grant != nil && !u.Grant.Full) {
+		return ErrForbidden
+	}
 	if err := f.Store.ChangeOwnKey(ctx, u.ID, id, ""); err != nil {
 		return err
 	}

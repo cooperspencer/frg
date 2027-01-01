@@ -205,11 +205,20 @@ func TestDebugHubLimitsAndCleanup(t *testing.T) {
 
 	run, job := createJobForDebugTest(t, f, repo, owner, false, ci.JobSpec{Key: "j"}, true)
 
+	expiry := time.Now().Add(time.Minute).Truncate(time.Second)
+	token, err := f.CreateToken(ctx, owner, TokenSpec{Name: "debug", Grant: &store.Grant{Scopes: map[string]store.Access{store.ScopeCI: store.AccessWrite}}, Expires: expiry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := f.Store.UserByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Start first session in background and attach a synthetic runner pipe.
 	sessCh := make(chan *DebugSession, 1)
 	errCh := make(chan error, 1)
 	go func() {
-		s, err := f.StartJobDebug(ctx, owner, repo, run, job.ID, DebugOptions{})
+		s, err := f.StartJobDebug(ctx, client, repo, run, job.ID, DebugOptions{})
 		if err != nil {
 			errCh <- err
 			return
@@ -254,6 +263,9 @@ func TestDebugHubLimitsAndCleanup(t *testing.T) {
 	case err := <-errCh:
 		t.Fatalf("StartJobDebug failed: %v", err)
 	case sess := <-sessCh:
+		if deadline, ok := sess.ctx.Deadline(); !ok || deadline.After(expiry) {
+			t.Error("debug can outlive its credential")
+		}
 		// Closing the job must terminate the active session promptly.
 		done := make(chan struct{})
 		go func() {

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -166,7 +167,7 @@ func (f *Forge) oidcDiscover(ctx context.Context, p config.OIDCProvider) (oidcDi
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return oidcDiscovery{}, fmt.Errorf("oidc discovery json: %w", err)
 	}
-	if strings.TrimRight(doc.Issuer, "/") != strings.TrimRight(p.Issuer, "/") {
+	if doc.Issuer != p.Issuer {
 		return oidcDiscovery{}, fmt.Errorf("oidc discovery issuer mismatch: got %q, want %q", doc.Issuer, p.Issuer)
 	}
 	if doc.AuthorizationEndpoint == "" || doc.TokenEndpoint == "" || doc.JWKSURI == "" {
@@ -179,10 +180,10 @@ func (f *Forge) oidcDiscover(ctx context.Context, p config.OIDCProvider) (oidcDi
 		{"jwks_uri", doc.JWKSURI},
 	} {
 		eu, err := url.Parse(ep.raw)
-		if err != nil || eu.Host == "" || (eu.Scheme != "https" && eu.Scheme != "http") {
+		if err != nil || eu.Hostname() == "" || eu.User != nil || eu.Fragment != "" || (eu.Scheme != "https" && eu.Scheme != "http") {
 			return oidcDiscovery{}, fmt.Errorf("oidc discovery invalid %s", ep.name)
 		}
-		if requireHTTPS && eu.Scheme != "https" {
+		if eu.Scheme != "https" && (requireHTTPS || !net.ParseIP(eu.Hostname()).IsLoopback()) {
 			return oidcDiscovery{}, fmt.Errorf("oidc discovery %s must use https", ep.name)
 		}
 	}
@@ -377,11 +378,7 @@ func (f *Forge) CompleteOIDC(ctx context.Context, providerName, state, code stri
 		return nil, fmt.Errorf("%w: %v", ErrOIDCAuth, err)
 	}
 
-	// Never trust an email address explicitly marked unverified by the IdP.
 	verifiedEmail := claims.Email
-	if claims.HasEmailVerified && !claims.EmailVerified {
-		verifiedEmail = ""
-	}
 
 	providerKey := "oidc:" + p.Name
 	if st.LinkUserID != 0 {
@@ -404,7 +401,9 @@ func (f *Forge) CompleteOIDC(ctx context.Context, providerName, state, code stri
 			ext.Email = verifiedEmail
 		}
 		if p.AdminGroup != "" {
-			f.syncExternalAdmin(ctx, usr, providerKey, slices.Contains(claims.Groups, p.AdminGroup))
+			if err := f.syncExternalAdmin(ctx, usr, providerKey, slices.Contains(claims.Groups, p.AdminGroup)); err != nil {
+				return nil, ErrOIDCAuth
+			}
 		}
 		return &OIDCResult{User: usr, Identity: ext, NextURL: st.NextURL}, nil
 	}
@@ -736,7 +735,6 @@ func parseOIDCClaims(payload []byte, groupsClaim string) (oidcClaims, error) {
 	c.Subject = str("sub")
 	c.AuthorizedParty = str("azp")
 	c.Nonce = str("nonce")
-	c.Email = strings.TrimSpace(str("email"))
 	if evRaw, ok := raw["email_verified"]; ok {
 		var b bool
 		if err := json.Unmarshal(evRaw, &b); err == nil {
@@ -747,6 +745,10 @@ func parseOIDCClaims(payload []byte, groupsClaim string) (oidcClaims, error) {
 			c.EmailVerified = false
 			c.HasEmailVerified = true
 		}
+	}
+	// Identity is bound by subject. Only import a positively verified address.
+	if c.EmailVerified {
+		c.Email = strings.TrimSpace(str("email"))
 	}
 	c.Name = strings.TrimSpace(str("name"))
 	c.PreferredUsername = strings.TrimSpace(str("preferred_username"))
@@ -807,17 +809,24 @@ func (f *Forge) UnlinkExternalIdentity(ctx context.Context, actor, target *store
 
 // syncExternalAdmin updates u's site admin flag according to external group membership,
 // never stripping the last remaining site admin.
-func (f *Forge) syncExternalAdmin(ctx context.Context, u *store.User, provider string, wantAdmin bool) {
-	if u == nil || u.IsOrg || u.IsAdmin == wantAdmin {
-		return
+func (f *Forge) syncExternalAdmin(ctx context.Context, u *store.User, provider string, wantAdmin bool) error {
+	if u == nil || u.IsOrg {
+		return ErrForbidden
+	}
+	if u.IsAdmin == wantAdmin {
+		return nil
 	}
 	if err := f.Store.SetAdmin(ctx, u.ID, wantAdmin); err != nil {
 		f.Log.Warn().Err(err).Str("user", u.Name).Str("provider", provider).Bool("want_admin", wantAdmin).
 			Msg("external auth: could not sync admin flag")
-		return
+		f.AuditEvent(ctx, u, "auth.role_sync", provider, "denied", "", "could not sync site admin role")
+		return err
 	}
+	f.revokeUserSessions(u.ID)
+	f.CloseUserDebugSessions(u.ID)
 	u.IsAdmin = wantAdmin
 	f.audited(ctx, nil, "user.set_admin", u.Name, "admin=%v provider=%s", wantAdmin, provider)
+	return nil
 }
 
 // sanitizeUsername converts candidate strings into a valid FRG username base.

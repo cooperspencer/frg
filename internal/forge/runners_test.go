@@ -180,6 +180,9 @@ func TestProtectedRunner(t *testing.T) {
 
 	good := store.Run{Protected: true}
 	first := e.queue(e.app, good, "deploy")
+	ordinary := e.runner("ordinary", RunnerAccess{}, "deploy")
+	e.claims("unprotected runner with identical labels", ordinary, nil)
+	e.must(f.DeleteRunner(e.ctx, e.admin, ordinary.ID))
 	e.claims("no rule", rn, nil)
 	waits(first, "only for protected branches and tags: people with write access can change branch main by themselves")
 	e.must(f.SetProtection(e.ctx, e.admin, e.app, protect.Rule{Pattern: "main", Push: protect.PushAdmin}))
@@ -259,5 +262,36 @@ func TestWaitForJobFiltering(t *testing.T) {
 				t.Errorf("%s: matching runner stayed asleep", c.name)
 			}
 		}
+	}
+}
+
+func TestSecurityForkRunnerIsolation(t *testing.T) {
+	t.Parallel()
+	e := newRunnerEnv(t)
+	run := e.queue(e.app, store.Run{IsFork: true, PRNumber: 3, Ref: "refs/pull/3/head"})
+	a := RunnerAccess{Repos: []string{"admin/app"}}
+	for _, kind := range []string{"shell", "docker-socket", "unknown"} {
+		rn := e.runner(kind, a, kind)
+		e.must(e.f.Store.RunnerSeenMeta(e.ctx, rn.ID, store.RunnerMeta{Executor: map[string]string{"docker-socket": "docker", "shell": "shell"}[kind]}))
+		e.claims(kind, rn, nil)
+	}
+	rn := e.runner("isolated", a)
+	e.must(e.f.Store.RunnerSeenMeta(e.ctx, rn.ID, store.RunnerMeta{Executor: "docker"}))
+	e.claims("container", rn, run)
+	j, err := e.f.ClaimJob(e.ctx, rn.ID, nil)
+	e.must(err)
+	rn, err = e.f.Store.RunnerByID(e.ctx, rn.ID)
+	e.must(err)
+	if !e.f.CanDeliverJob(e.ctx, rn, j, true) {
+		t.Fatal("valid fork claim rejected")
+	}
+	rn.Repos = []string{"admin/other"}
+	if e.f.CanDeliverJob(e.ctx, rn, j, true) {
+		t.Fatal("revoked runner permission ignored at delivery")
+	}
+	e.must(e.f.SetRepoSecret(e.ctx, e.admin, e.app, "UNPROTECTED", "hidden", new(bool)))
+	ss, err := e.f.JobSecrets(e.ctx, e.app, run, []string{"UNPROTECTED"})
+	if err != nil || len(ss.Values) != 0 {
+		t.Fatalf("fork secret policy: %v", err)
 	}
 }

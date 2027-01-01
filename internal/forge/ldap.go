@@ -115,13 +115,22 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 			_ = f.Store.UpdateExternalIdentityEmail(ctx, ext.ID, email)
 			ext.Email = email
 		}
-		if cfg.AdminGroupDN != "" && adminKnown {
-			f.syncExternalAdmin(ctx, usr, "ldap", isAdminGroup)
+		if cfg.AdminGroupDN != "" {
+			if !adminKnown {
+				f.AuditEvent(ctx, usr, "auth.role_sync", "ldap", "denied", "", "group membership unavailable")
+				return nil, nil, ErrInvalidCredentials
+			}
+			if err := f.syncExternalAdmin(ctx, usr, "ldap", isAdminGroup); err != nil {
+				return nil, nil, ErrInvalidCredentials
+			}
 		}
 		return usr, ext, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, nil, err
+	}
+	if cfg.AdminGroupDN != "" && !adminKnown {
+		return nil, nil, ErrInvalidCredentials
 	}
 	if !cfg.AutoRegisterEnabled() {
 		return nil, nil, ErrRegistrationDisabled

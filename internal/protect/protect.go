@@ -369,6 +369,13 @@ func CheckPush(rules []Rule, access string, u Update, isAncestor func(old, new s
 // repositories stored on case-insensitive filesystems.
 func CheckPushFold(rules []Rule, access string, u Update, isAncestor func(old, new string) bool, caseFold bool) error {
 	refLower := strings.ToLower(u.Ref)
+	if caseFold {
+		for _, prefix := range []string{"refs/heads/", TagPrefix} {
+			if strings.HasPrefix(refLower, prefix) && !strings.HasPrefix(u.Ref, prefix) {
+				return errors.New("noncanonical branch or tag namespace")
+			}
+		}
+	}
 	if refLower == "head" {
 		return errors.New("ref HEAD cannot be pushed directly")
 	}
@@ -440,13 +447,17 @@ func checkTagFold(rules []Rule, access, tag string, u Update, caseFold bool) err
 
 // Hook environment, set by the server when it runs git receive-pack.
 const (
-	EnvRules      = "FRG_PROTECT_RULES"
-	EnvAccess     = "FRG_PROTECT_ACCESS"
-	EnvHint       = "FRG_PROTECT_HINT"        // how to open a pull request instead
-	EnvDB         = "FRG_PROTECT_DB"          // SQLite DB path for live protection/authz & signature checks
-	EnvRepoID     = "FRG_PROTECT_REPO_ID"     // target repository ID for live pre-receive checks
-	EnvActorID    = "FRG_PROTECT_ACTOR_ID"    // pushing actor ID for live suspension/access checks
-	EnvGrantAdmin = "FRG_PROTECT_GRANT_ADMIN" // "1" if credential may exercise admin access, "0" otherwise
+	EnvRules          = "FRG_PROTECT_RULES"
+	EnvAccess         = "FRG_PROTECT_ACCESS"
+	EnvHint           = "FRG_PROTECT_HINT"     // how to open a pull request instead
+	EnvDB             = "FRG_PROTECT_DB"       // SQLite DB path for live protection/authz & signature checks
+	EnvRepoID         = "FRG_PROTECT_REPO_ID"  // target repository ID for live pre-receive checks
+	EnvActorID        = "FRG_PROTECT_ACTOR_ID" // pushing actor ID for live suspension/access checks
+	EnvTokenHash      = "FRG_PROTECT_TOKEN_HASH"
+	EnvKeyFingerprint = "FRG_PROTECT_KEY_FINGERPRINT"
+	EnvWiki           = "FRG_PROTECT_WIKI"
+	EnvGrantSite      = "FRG_PROTECT_GRANT_SITE"
+	EnvGrantAdmin     = "FRG_PROTECT_GRANT_ADMIN" // "1" if credential may exercise admin access, "0" otherwise
 )
 
 // EnvUpdates names the file the post-receive hook writes a push's ref updates
@@ -471,7 +482,7 @@ if [ -n "${` + EnvUpdates + `}" ]; then
 	cat > "$` + EnvUpdates + `.pre" || exit 1
 	exec < "$` + EnvUpdates + `.pre"
 fi
-if [ -z "${` + EnvRules + `+x}" ] && [ -z "${` + EnvDB + `+x}" ]; then
+if [ -z "$` + EnvUpdates + `" ] && [ -z "${` + EnvRules + `+x}" ] && [ -z "${` + EnvDB + `+x}" ]; then
 	own="${GIT_DIR:-.}/hooks/pre-receive"
 	[ -x "$own" ] && exec "$own"
 	exit 0
@@ -503,20 +514,19 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 	dbPath := os.Getenv(EnvDB)
 	repoIDStr := os.Getenv(EnvRepoID)
 
-	if dbPath != "" && repoIDStr != "" {
+	if dbPath != "" || repoIDStr != "" || os.Getenv(EnvUpdates) != "" {
 		repoID, err := strconv.ParseInt(repoIDStr, 10, 64)
 		if err != nil || repoID <= 0 {
 			fmt.Fprintf(stderr, "frg: invalid repository id\n")
 			return 1
 		}
-		var actorID int64
-		if s := os.Getenv(EnvActorID); s != "" {
-			if id, err := strconv.ParseInt(s, 10, 64); err == nil && id > 0 {
-				actorID = id
-			}
+		actorID, err := strconv.ParseInt(os.Getenv(EnvActorID), 10, 64)
+		if err != nil || actorID <= 0 || dbPath == "" {
+			fmt.Fprintln(stderr, "frg: missing push identity or database")
+			return 1
 		}
-		grantAdmin := os.Getenv(EnvGrantAdmin) != "0"
-		liveRules, liveAccess, err := loadLivePushState(dbPath, repoID, actorID, grantAdmin)
+		cred := pushCredential{siteAdmin: os.Getenv(EnvGrantSite) == "true", tokenHash: os.Getenv(EnvTokenHash), fingerprint: os.Getenv(EnvKeyFingerprint), wiki: os.Getenv(EnvWiki) == "true"}
+		liveRules, liveAccess, err := loadLivePushState(dbPath, repoID, actorID, os.Getenv(EnvGrantAdmin) == "1", cred)
 		if err != nil {
 			fmt.Fprintf(stderr, "frg: ✗ %v\n", err)
 			return 1
@@ -549,7 +559,12 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 		}
 		return kr, krErr
 	}
-	in, err := io.ReadAll(stdin)
+	const maxUpdates = 4 << 20
+	in, err := io.ReadAll(io.LimitReader(stdin, maxUpdates+1))
+	if len(in) > maxUpdates {
+		fmt.Fprintln(stderr, "frg: too many ref updates")
+		return 1
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "frg: reading the pushed changes: %v\n", err)
 		return 1
@@ -557,10 +572,13 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 	var problems []string
 	branches := false // whether a pull request would help
 	sc := bufio.NewScanner(bytes.NewReader(in))
-	for sc.Scan() {
-		f := strings.Fields(sc.Text())
-		if len(f) != 3 {
-			continue
+	for n := 0; sc.Scan(); n++ {
+		// Git separates fields with ASCII spaces. Unicode whitespace may
+		// be part of a ref name and must not hide an update from policy.
+		f := strings.SplitN(sc.Text(), " ", 3)
+		if n >= 4096 || len(f) != 3 || f[0] == "" || f[1] == "" || f[2] == "" || strings.ContainsAny(f[2], " \t\r\x00") {
+			fmt.Fprintln(stderr, "frg: invalid or excessive ref updates")
+			return 1
 		}
 		u := Update{Old: f[0], New: f[1], Ref: f[2]}
 		err := CheckPushFold(rules, access, u, isAncestor, caseFold)
@@ -571,6 +589,10 @@ func RunHook(stdin io.Reader, stderr io.Writer) int {
 			problems = append(problems, err.Error())
 			branches = branches || !strings.HasPrefix(u.Ref, TagPrefix)
 		}
+	}
+	if sc.Err() != nil {
+		fmt.Fprintln(stderr, "frg: could not read all ref updates")
+		return 1
 	}
 	if len(problems) == 0 {
 		return ownHook(in, stderr)

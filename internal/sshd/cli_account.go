@@ -738,9 +738,9 @@ func (tokenListCmd) Run(c *CLI) error {
 }
 
 type tokenCreateCmd struct {
-	Scopes  string `default:"*" placeholder:"code:write,issues:read,…" help:"What the token may do: code, issues, ci, packages (each :read or :write), admin, site-admin; * is full access."`
+	Scopes  string `default:"code:read" placeholder:"code:write,issues:read,…" help:"What the token may do: code, issues, ci, packages (each :read or :write), admin, site-admin; * is full access."`
 	Repos   string `placeholder:"owner/name,owner/*" help:"Limit the token to these repositories (default: all)."`
-	Expires string `default:"never" placeholder:"30d|1y|2027-03-31|never" help:"Lifetime, date, or never."`
+	Expires string `default:"90d" placeholder:"30d|1y|2027-03-31" help:"Lifetime or date, up to one year."`
 	Name    string `arg:""`
 }
 

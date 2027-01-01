@@ -25,6 +25,7 @@ import (
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/store"
 	"github.com/cooperspencer/frg/internal/webui"
 	"github.com/rs/zerolog"
@@ -91,6 +92,7 @@ func (s *Server) ListenAndServe() error {
 func (s *Server) Shutdown(ctx context.Context) error {
 	// Cancel long-lived request contexts (runner claim long-polls, FollowLog
 	// streams) first so Shutdown completes cleanly before SQLite closes.
+	s.F.MarkDraining()
 	s.cancelBase()
 	err := s.srv.Shutdown(ctx)
 	if err != nil {
@@ -115,11 +117,26 @@ func (w *statusWriter) Flush() {
 }
 
 func (s *Server) logging(h http.Handler) http.Handler {
+	cross := http.NewCrossOriginProtection()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		t := time.Now()
 		sw := &statusWriter{ResponseWriter: w, code: 200}
-		h.ServeHTTP(sw, r.WithContext(forge.WithRemote(r.Context(), func() string { return s.F.RequestIP(r) })))
+		// Browsers can replay cached HTTP Basic credentials on cross-site
+		// requests even though the API does not accept session cookies.
+		auth := r.Header.Get("Authorization") != ""
+		probe := r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/metrics"
+		if auth || probe {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		switch {
+		case s.F.Draining() && !probe:
+			http.Error(sw, "server is shutting down", http.StatusServiceUnavailable)
+		case auth && cross.Check(r) != nil:
+			http.Error(sw, "cross-origin request denied", http.StatusForbidden)
+		default:
+			h.ServeHTTP(sw, r.WithContext(forge.WithRemote(r.Context(), func() string { return s.F.RequestIP(r) })))
+		}
 		if s.metrics != nil {
 			s.metrics.request(sw.code)
 		}
@@ -127,7 +144,7 @@ func (s *Server) logging(h http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/runner/") && sw.code < 400 {
 			return
 		}
-		s.F.Log.Debug().Str("method", r.Method).Str("path", r.URL.Path).Int("status", sw.code).Dur("dur_ms", time.Since(t)).Msg("http")
+		s.F.Log.Debug().Str("method", r.Method).Str("path", logging.SafeField(r.URL.Path)).Int("status", sw.code).Dur("dur_ms", time.Since(t)).Msg("http")
 	})
 }
 
@@ -236,6 +253,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, errUnauthorized):
 		code = http.StatusUnauthorized
 	case errors.Is(err, forge.ErrDebugLimit), errors.Is(err, forge.ErrRateLimited):
+		w.Header().Set("Retry-After", "10")
 		code = http.StatusTooManyRequests
 	case errors.Is(err, forge.ErrDebugTimeout):
 		code = http.StatusGatewayTimeout
@@ -309,23 +327,56 @@ var errUnauthorized = errors.New("authentication required")
 
 func (s *Server) isGitRequest(r *http.Request) (repo, rest string, ok bool) {
 	p := strings.TrimPrefix(r.URL.Path, "/")
-	for _, suffix := range []string{"/info/refs", "/git-upload-pack", "/git-receive-pack", "/HEAD", "/objects/"} {
-		if i := strings.Index(p, suffix); i > 0 {
-			return strings.TrimSuffix(p[:i], ".git"), p[i:], true
+	owner, tail, _ := strings.Cut(p, "/")
+	name, rpc, _ := strings.Cut(tail, "/")
+	if owner != "" && name != "" {
+		switch rpc {
+		case "info/refs", "git-upload-pack", "git-receive-pack":
+			return owner + "/" + strings.TrimSuffix(name, ".git"), "/" + rpc, true
 		}
 	}
 	return "", "", false
 }
 
+// net/http/cgi exports request headers to Git and its child processes.
+func gitBackendRequest(r *http.Request) *http.Request {
+	req := r.Clone(r.Context())
+	req.Header = make(http.Header)
+	for _, name := range []string{"Content-Type", "Content-Encoding", "Git-Protocol"} {
+		if value := r.Header.Get(name); value != "" {
+			req.Header.Set(name, value)
+		}
+	}
+	return req
+}
+
 func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest string) {
+	// Only smart HTTP. The operation authorized here must be the one
+	// http-backend executes, including for service discovery.
+	service := strings.TrimPrefix(rest, "/")
+	if rest == "/info/refs" {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		service = query.Get("service")
+		if r.Method != http.MethodGet || err != nil || len(query) != 1 || len(query["service"]) != 1 || (service != "git-upload-pack" && service != "git-receive-pack") {
+			http.Error(w, "invalid git service discovery", http.StatusBadRequest)
+			return
+		}
+	} else if r.Method != http.MethodPost || r.URL.RawQuery != "" {
+		http.Error(w, "invalid git request", http.StatusBadRequest)
+		return
+	}
 	ctx := r.Context()
 	pr, err := s.authenticate(r)
+	if errors.Is(err, forge.ErrRateLimited) {
+		writeErr(w, err)
+		return
+	}
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="frg"`)
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	push := rest == "/git-receive-pack" || r.URL.Query().Get("service") == "git-receive-pack"
+	push := service == "git-receive-pack"
 	need := store.AccessRead
 	if push {
 		need = store.AccessWrite
@@ -418,23 +469,28 @@ func (s *Server) serveGit(w http.ResponseWriter, r *http.Request, full, rest str
 	if s.F.Cfg.Git.MaxPackMB > 0 {
 		gitCfg = append(gitCfg, fmt.Sprintf("receive.maxInputSize=%dm", s.F.Cfg.Git.MaxPackMB))
 	}
-	if rest == "/git-upload-pack" || rest == "/git-receive-pack" {
-		var jobRepo int64
-		if pr.jobID != 0 {
-			jobRepo = repo.ID
-		}
-		release, serr := s.F.AcquireGitSlot(ctx, forge.GitClient(pr.user, jobRepo, s.F.RequestIP(r)))
-		if serr != nil {
-			http.Error(w, "request cancelled", http.StatusServiceUnavailable)
-			return
-		}
-		defer release()
-		if s.F.Cfg.Git.TimeoutSeconds > 0 {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(ctx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
-			defer cancel()
-			r = r.WithContext(ctx)
-		}
+	if s.F.Cfg.Git.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(s.F.Cfg.Git.TimeoutSeconds)*time.Second)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(deadline)
+		_ = rc.SetWriteDeadline(deadline)
+	}
+	var jobRepo int64
+	if pr.jobID != 0 {
+		jobRepo = repo.ID
+	}
+	release, serr := s.F.AcquireGitSlot(ctx, forge.GitClient(pr.user, jobRepo, s.F.RequestIP(r)))
+	if serr != nil {
+		http.Error(w, "request cancelled", http.StatusServiceUnavailable)
+		return
+	}
+	defer release()
+	r = gitBackendRequest(r.WithContext(ctx))
+	if rest == "/info/refs" {
+		r.URL.RawQuery = "service=" + service
 	}
 	var pu *forge.Push
 	if rest == "/git-receive-pack" {
@@ -561,6 +617,10 @@ func (s *Server) api(scopes string, fn apiFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		pr, err := s.authenticate(r)
 		if err != nil {
+			if errors.Is(err, forge.ErrRateLimited) {
+				writeErr(w, err)
+				return
+			}
 			writeErr(w, fmt.Errorf("%w: %v", errUnauthorized, err))
 			return
 		}
@@ -605,7 +665,7 @@ type logWriter struct {
 func (w logWriter) Write(p []byte) (int, error) {
 	for _, line := range strings.Split(strings.TrimRight(string(p), "\n"), "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			w.log.WithLevel(w.level).Str("component", "git-http").Msg(line)
+			w.log.WithLevel(w.level).Str("component", "git-http").Msg(logging.SafeField(line))
 		}
 	}
 	return len(p), nil

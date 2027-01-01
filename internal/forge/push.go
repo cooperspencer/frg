@@ -91,39 +91,36 @@ func (f *Forge) HooksReady() bool {
 	if !f.hooksOK {
 		return false
 	}
-	path := f.Cfg.Path("hooks", "pre-receive")
+	return hookReady(f.Cfg.Path("hooks", "pre-receive"), f.hookScript) &&
+		hookReady(f.Cfg.Path("hooks", "post-receive"), protect.PostReceiveScript)
+}
+
+func hookReady(path, script string) bool {
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o022 != 0 ||
+		info.Size() != int64(len(script)) || script == "" {
 		return false
 	}
-	_, err = exec.LookPath(path)
-	return err == nil
+	if _, err := exec.LookPath(path); err != nil {
+		return false
+	}
+	b, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(b, []byte(script))
 }
 
 // BeginPush prepares a push by actor to r or, with wiki, to its wiki. The
 // caller runs git with Config and Env, then calls Finish.
 func (f *Forge) BeginPush(ctx context.Context, actor *store.User, r *store.Repo, wiki bool) (*Push, error) {
-	info := pushInfo{Wiki: wiki}
-	if actor != nil {
-		info.Actor, info.Repos = actor.ID, actor.OnlyRepos()
+	cfg, env, err := f.pushHook(ctx, actor, r, wiki)
+	if err != nil {
+		return nil, err
 	}
-	var env []string
-	var err error
-	if !wiki {
-		if _, env, err = f.PushHook(ctx, actor, r); err != nil { // branch protection
-			return nil, err
-		}
-	}
-	if !f.hooksOK {
-		if info.Before, err = info.git(f, r).RefMap(ctx); err != nil {
-			return nil, err
-		}
-	}
+	info := pushInfo{Wiki: wiki, Actor: actor.ID, Repos: actor.OnlyRepos()}
 	p, err := f.follow(r, info)
 	if err != nil {
 		return nil, err
 	}
-	p.Config = []string{"core.hooksPath=" + f.Cfg.Path("hooks")}
+	p.Config = cfg
 	p.Env = append(env, protect.EnvUpdates+"="+f.pushFile(p.id))
 	return p, nil
 }
@@ -190,7 +187,7 @@ func (i pushInfo) changes(id string, ups []RefUpdate) []store.RefChange {
 func parseUpdates(s string) []RefUpdate {
 	var ups []RefUpdate
 	for _, l := range strings.Split(s, "\n") {
-		w := strings.Fields(l)
+		w := strings.SplitN(l, " ", 3)
 		if len(w) != 3 || w[0] == w[1] || (!strings.HasPrefix(w[2], "refs/heads/") && !strings.HasPrefix(w[2], "refs/tags/")) {
 			continue
 		}
@@ -214,7 +211,8 @@ func (f *Forge) installHooks() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for name, script := range map[string]string{"pre-receive": protect.HookScript(exe), "post-receive": protect.PostReceiveScript} {
+	f.hookScript = protect.HookScript(exe)
+	for name, script := range map[string]string{"pre-receive": f.hookScript, "post-receive": protect.PostReceiveScript} {
 		if err := writeHook(filepath.Join(dir, name), script); err != nil {
 			return err
 		}
@@ -225,8 +223,8 @@ func (f *Forge) installHooks() error {
 // writeHook replaces the file in one step, and only if it differs: `frg admin`
 // gets here too, while the server may be handling pushes.
 func writeHook(path, script string) error {
-	if b, err := os.ReadFile(path); err == nil && bytes.Equal(b, []byte(script)) {
-		return os.Chmod(path, 0o755)
+	if hookReady(path, script) {
+		return nil
 	}
 	t, err := os.CreateTemp(filepath.Dir(path), ".hook-*")
 	if err != nil {

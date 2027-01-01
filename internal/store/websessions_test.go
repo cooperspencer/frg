@@ -127,6 +127,26 @@ func TestWebSessions(t *testing.T) {
 		t.Errorf("a git-only key could sign in: %v", err)
 	}
 
+	if err := s.SetSSHKeyAccess(ctx, u.ID, key, KeyAccessFull); err != nil {
+		t.Fatal(err)
+	}
+	if valid(tok) {
+		t.Fatal("a restored key resurrected a revoked session")
+	}
+	if _, err := redeem(c); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("restored key accepted old login code: %v", err)
+	}
+	tok, c = open(key), code(key)
+	if err := s.DeleteAllWebSessions(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if valid(tok) {
+		t.Fatal("session survived revoke all")
+	}
+	if _, err := redeem(c); !errors.Is(err, ErrNotFound) {
+		t.Fatal("code survived revoke all")
+	}
+
 	// so does a key that is removed, but not the other keys' sessions
 	k2 := addKey("two")
 	gone, k3 := open(k2), addKey("three")
