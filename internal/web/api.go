@@ -1297,12 +1297,45 @@ func (s *Server) createIssue(w http.ResponseWriter, r *http.Request, u *store.Us
 }
 
 func (s *Server) getIssue(w http.ResponseWriter, r *http.Request, u *store.User) error {
-	_, i, err := s.issue(r, u)
+	rp, i, err := s.issue(r, u)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, 200, toIssue(i))
+	links, err := s.closingLinks(r, rp, i)
+	if err != nil {
+		return err
+	}
+	d := struct {
+		issueDTO
+		ClosedBy []closingDTO `json:"closing_pull_requests,omitempty"`
+		Closes   []closingDTO `json:"closes_issues,omitempty"`
+	}{issueDTO: toIssue(i)}
+	if i.IsPR {
+		d.Closes = links
+	} else {
+		d.ClosedBy = links
+	}
+	writeJSON(w, 200, d)
 	return nil
+}
+
+type closingDTO struct {
+	Number int64  `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"`
+	Closed bool   `json:"closed_by_merge"` // merging the pull request closed the issue
+}
+
+func (s *Server) closingLinks(r *http.Request, rp *store.Repo, i *store.Issue) ([]closingDTO, error) {
+	links, err := s.F.ClosingLinks(r.Context(), rp, i)
+	if err != nil {
+		return nil, err
+	}
+	out := []closingDTO{}
+	for _, l := range links {
+		out = append(out, closingDTO{l.Number, l.Title, l.State, l.Closed})
+	}
+	return out, nil
 }
 
 func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -1466,6 +1499,10 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	for _, f := range st.Files {
 		files = append(files, map[string]any{"path": f.NewPath, "status": f.Status, "additions": f.Additions, "deletions": f.Deletions, "truncated": f.Truncated})
 	}
+	closes, err := s.closingLinks(r, rp, i)
+	if err != nil {
+		return err
+	}
 	below, above := s.F.PRStack(r.Context(), rp, i)
 	nums := func(is []*store.Issue) []int64 {
 		out := []int64{}
@@ -1479,7 +1516,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		"approvals": st.Approvals, "changes_requested": st.Changes, "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
 		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
-		"merge_result_pipelines": st.MergeResult,
+		"merge_result_pipelines": st.MergeResult, "closes_issues": closes,
 	}
 	if len(st.Reports) > 0 {
 		sum := forge.SummarizeReports(st.Reports)

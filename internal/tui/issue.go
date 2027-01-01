@@ -132,6 +132,7 @@ type issueState struct {
 	revs     []store.PRRevision
 	below    []*store.Issue
 	above    []*store.Issue
+	links    []forge.ClosingLink
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string
@@ -271,6 +272,7 @@ func (s *issueState) reload() {
 		s.issue = i
 	}
 	s.comments, _ = s.ctx.F.Store.Comments(s.ctx.Ctx, s.issue.ID)
+	s.links, _ = s.ctx.F.ClosingLinks(s.ctx.Ctx, s.repo, s.issue)
 	if s.issue.IsPR {
 		s.prs, s.prsErr = s.ctx.F.PRStatus(s.ctx.Ctx, s.repo, s.issue)
 		s.revs, _ = s.ctx.F.Store.PRRevisions(s.ctx.Ctx, s.issue.ID)
@@ -303,6 +305,9 @@ func (s *issueState) renderConversationCached(w int) string {
 		body = st.Faint.Render("No description provided.")
 	}
 	b.WriteString(commentBox(st, i.Author, i.CreatedAt.Format("2006-01-02 15:04"), "", body, cw) + "\n")
+	if len(s.links) > 0 {
+		b.WriteString(s.linksView(cw) + "\n")
+	}
 	if i.IsPR && s.prs != nil {
 		b.WriteString(s.mergeBox(cw) + "\n")
 	}
@@ -330,6 +335,25 @@ func (s *issueState) renderConversationCached(w int) string {
 		b.WriteString(st.Faint.Render("  No comments yet — press c to add one.") + "\n")
 	}
 	return b.String()
+}
+
+// linksView lists the issues a pull request closes, or the pull requests that
+// close an issue.
+func (s *issueState) linksView(w int) string {
+	st := s.ctx.St
+	what := "PR"
+	if s.issue.IsPR {
+		what = "issue"
+	}
+	var lines []string
+	for _, l := range s.links {
+		line := fmt.Sprintf("%s %s #%d %s", st.StatusText(l.State), what, l.Number, SanitizeLine(l.Title))
+		if l.Note != "" {
+			line += st.Faint.Render(" · " + SanitizeLine(l.Note))
+		}
+		lines = append(lines, "  "+wrap(line, w-4))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // codeContext shows the referenced line from the PR head for review comments.

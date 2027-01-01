@@ -134,8 +134,9 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 
 		Revisions    []store.PRRevision
 		Inter        *interdiff
-		Below, Above []*store.Issue // the stack: pull requests this one builds on, and those built on it
-		Apply        *applyForm     // to revert or cherry-pick it
+		Below, Above []*store.Issue      // the stack: pull requests this one builds on, and those built on it
+		Apply        *applyForm          // to revert or cherry-pick it
+		Links        []forge.ClosingLink // the issues this closes, or the pull requests that close this
 
 		Runs []forge.PRRun
 		Live bool // some of them aren't finished
@@ -146,6 +147,11 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	if p.Me != nil {
 		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()
 		data.Reviewer = i.IsPR && p.Me.ID != i.AuthorID && p.Repo.CanWrite()
+	}
+	if view == "" {
+		if data.Links, err = u.F.ClosingLinks(ctx, p.Repo.Repo, i); err != nil {
+			return err
+		}
 	}
 	if data.CanEdit && !i.IsPR {
 		b, err := u.F.Board(ctx, p.Me, p.Repo.Repo)

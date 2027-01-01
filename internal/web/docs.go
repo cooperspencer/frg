@@ -190,7 +190,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## Issues
     GET    .../issues?state=open|closed|all&q=&page=&limit=
     POST   .../issues                           {title, body}
-    GET    .../issues/{n}
+    GET    .../issues/{n}                       includes closing_pull_requests: those whose description
+                                                says "Closes #n", with closed_by_merge if that closed it
     PATCH  .../issues/{n}                       {title?, body?, state?, labels?}
     GET    .../issues/{n}/comments
     POST   .../issues/{n}/comments              {body}
@@ -225,7 +226,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     GET    .../pulls?state=
     POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
     GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports, merge_blockers,
-                                                merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale
+                                                merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale,
+                                                closes_issues (from "Closes #12" in the body)
     GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}

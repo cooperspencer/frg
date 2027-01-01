@@ -241,6 +241,12 @@ func (s *Store) migrate(path string) (err error) {
 				return err
 			}
 		}
+		if cur > 0 && i+1 == closesVersion {
+			if err := findCloses(tx); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("migration %d: %w", i+1, err)
+			}
+		}
 		// Validate foreign keys BEFORE committing so a broken migration rolls
 		// back cleanly instead of recording schema_migrations permanently.
 		// On a brand-new empty database (cur == 0), validate once on the final
