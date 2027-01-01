@@ -44,6 +44,7 @@ type accountPage struct {
 	Scopes        []tokenScope
 	Expiries      []string
 	Secrets       []forge.SecretInfo
+	Variables     []forge.VariableInfo
 	NewToken      string // shown once
 	NewWhat       string
 	API           string
@@ -88,6 +89,8 @@ func (u *UI) accountPage(r *http.Request) (accountPage, error) {
 		d.Tokens, err = u.F.Store.AccessTokens(ctx, d.Me.ID)
 	case "secrets":
 		d.Secrets, err = u.F.OwnerSecrets(ctx, d.Me, d.Me)
+	case "variables":
+		d.Variables, err = u.F.OwnerVariables(ctx, d.Me, d.Me)
 	default:
 		err = store.ErrNotFound
 	}
@@ -110,7 +113,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 	}
 	what := section + ":" + r.PostFormValue("do")
 	if what == "keys:add" || what == "keys:access" || what == "keys:remove" || what == "keys:gpg" || what == "keys:gpg-remove" ||
-		what == "tokens:create" || what == "tokens:rotate" || what == ":unlink" || what == ":rename" || section == "secrets" { // sensitive account controls
+		what == "tokens:create" || what == "tokens:rotate" || what == ":unlink" || what == ":rename" || section == "secrets" || section == "variables" { // sensitive account controls
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -181,7 +184,7 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 		}
 	default:
 		err = store.ErrNotFound
-		if section == "secrets" {
+		if section == "secrets" || section == "variables" {
 			err = u.ownerSecret(r, me)
 		}
 	}
@@ -192,7 +195,8 @@ func (u *UI) saveAccount(w http.ResponseWriter, r *http.Request) error {
 }
 
 // ownerSecret handles what accounts and organizations have in common: CI
-// secrets for all their repositories, and keys that sign their packages.
+// secrets and variables for all their repositories, and keys that sign their
+// packages.
 func (u *UI) ownerSecret(r *http.Request, owner *store.User) error {
 	ctx, me := r.Context(), viewer(r)
 	switch do := r.PostFormValue("do"); do {
@@ -202,6 +206,10 @@ func (u *UI) ownerSecret(r *http.Request, owner *store.User) error {
 		return u.F.ProtectOwnerSecret(ctx, me, owner, r.PostFormValue("id"), do == "protect")
 	case "remove":
 		return u.F.DeleteOwnerSecret(ctx, me, owner, r.PostFormValue("id"))
+	case "var-set":
+		return u.F.SetOwnerVariable(ctx, me, owner, line(r, "name"), text(r, "value"))
+	case "var-remove":
+		return u.F.DeleteOwnerVariable(ctx, me, owner, r.PostFormValue("id"))
 	case "rotate":
 		_, err := u.F.RotateSigningKey(ctx, me, owner, r.PostFormValue("id"))
 		return err
@@ -334,16 +342,20 @@ func (u *UI) org(w http.ResponseWriter, r *http.Request) error {
 	}
 	d := struct {
 		page
-		Org     *store.User
-		Members []store.OrgMember
-		Manage  bool
-		Secrets []forge.SecretInfo
+		Org       *store.User
+		Members   []store.OrgMember
+		Manage    bool
+		Secrets   []forge.SecretInfo
+		Variables []forge.VariableInfo
 	}{page: u.page(r, o.Name), Org: o, Manage: u.F.CanManageOrg(ctx, me, o)}
 	if d.Members, err = u.F.Store.OrgMembers(ctx, o.ID); err != nil {
 		return err
 	}
 	if d.Manage {
 		if d.Secrets, err = u.F.OwnerSecrets(ctx, me, o); err != nil {
+			return err
+		}
+		if d.Variables, err = u.F.OwnerVariables(ctx, me, o); err != nil {
 			return err
 		}
 	}

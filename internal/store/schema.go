@@ -1372,4 +1372,24 @@ CREATE TABLE release_packages (
 ) WITHOUT ROWID;
 CREATE INDEX release_packages_package ON release_packages(package_id);
 `,
+	// 59: plaintext CI variables of a repository, and of a user or organization
+	// that all of its repositories inherit.
+	`
+CREATE TABLE repo_variables (
+	repo_id    INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	name       TEXT NOT NULL,
+	value      TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (repo_id, name)
+);
+CREATE TABLE owner_variables (
+	owner_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name       TEXT NOT NULL,
+	value      TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (owner_id, name)
+);
+`,
 }

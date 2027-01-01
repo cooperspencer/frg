@@ -10,16 +10,18 @@
 <form method="post" class="form card pad"><h3>Add a member</h3><input type="hidden" name="do" value="member">
   <div class="pair"><label class="grow">User name<input name="user" required autocomplete="off" spellcheck="false"></label>
   <label>Role<select name="role"><option value="member">Member</option><option value="owner">Owner</option></select></label></div>
-  <p class="meta">Members can use the organization's repositories and create new ones. Owners also manage members and secrets.</p>
+  <p class="meta">Members can use the organization's repositories and create new ones. Owners also manage members, secrets and variables.</p>
   <div class="acts"><button class="btn primary">Add</button></div></form>
 <h2>Secrets</h2>
 {{template "secrets" dict "List" .Secrets "To" $to "Hint" "For the pipelines of all repositories here. A repository's own secret with the same name wins."}}
+<h2>Variables</h2>
+{{template "variables" dict "List" .Variables "To" $to "Hint" "For the pipelines of all repositories here. A repository's own variable with the same name wins."}}
 {{if .Pkgs}}<h2>Package signing keys</h2>{{template "signing" dict "Owner" .Org.Name "To" $to}}{{end}}
 {{template "picform" dict "Name" .Org.Name "Next" (printf "/-/orgs/%s" .Org.Name)}}
 <form method="post" class="form card pad"><h2>Rename</h2><input type="hidden" name="do" value="rename">
   <p class="meta">Clone addresses and image names under {{.Org.Name}}/ change with it, and the old ones stop working.</p>
   <label>New name<input name="name" value="{{.Org.Name}}" required maxlength="64" autocomplete="off" spellcheck="false"></label>
   <div class="acts"><button class="btn">Rename</button></div></form>
-{{else}}<p class="meta">Owners manage members, secrets and the name.</p>{{end}}
+{{else}}<p class="meta">Owners manage members, secrets, variables and the name.</p>{{end}}
 </div>
 {{end}}

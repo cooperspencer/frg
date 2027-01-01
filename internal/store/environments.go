@@ -51,12 +51,7 @@ type Environment struct {
 }
 
 // EnvironmentVariable is a non-secret configuration variable scoped to an environment.
-type EnvironmentVariable struct {
-	Name      string    `json:"name"`
-	Value     string    `json:"value"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+type EnvironmentVariable = Variable
 
 // DeploymentAuditEntry records one auditable environment/deployment lifecycle event.
 type DeploymentAuditEntry struct {
@@ -362,22 +357,7 @@ func (s *Store) PruneStoppedEnvironments(ctx context.Context, cutoff time.Time) 
 
 // EnvironmentVariables lists all plaintext variables scoped to envID.
 func (s *Store) EnvironmentVariables(ctx context.Context, envID int64) ([]EnvironmentVariable, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT name, value, created_at, updated_at FROM environment_variables WHERE environment_id=? ORDER BY name`, envID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []EnvironmentVariable{}
-	for rows.Next() {
-		var v EnvironmentVariable
-		var c, u int64
-		if err := rows.Scan(&v.Name, &v.Value, &c, &u); err != nil {
-			return nil, err
-		}
-		v.CreatedAt, v.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
-		out = append(out, v)
-	}
-	return out, rows.Err()
+	return s.variables(ctx, "environment_variables", "environment_id", envID)
 }
 
 // SetEnvironmentVariable sets a variable on envID and bumps the environment's revision.

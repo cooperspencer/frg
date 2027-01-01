@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -344,6 +345,48 @@ func dependencyResults(run *store.Run, needs []string, byKey map[string][]*store
 	return r, true
 }
 
+// runVariables are the variables of a run's repository and owner, read when a
+// condition needs them: most don't.
+type runVariables struct {
+	o    *Orchestrator
+	run  *store.Run
+	vars map[string]string
+}
+
+func (o *Orchestrator) runVariables(run *store.Run) *runVariables {
+	return &runVariables{o: o, run: run}
+}
+
+// under is env with the variables that it doesn't set itself, if cond looks at
+// any.
+func (v *runVariables) under(ctx context.Context, env map[string]string, cond string) (map[string]string, error) {
+	if v.o.Variables == nil || !usesVariables(cond) {
+		return env, nil
+	}
+	if v.vars == nil {
+		vars, err := v.o.Variables(ctx, v.run)
+		if err != nil {
+			return nil, err
+		}
+		if vars == nil {
+			vars = map[string]string{}
+		}
+		v.vars = vars
+	}
+	return withDefaults(env, v.vars), nil
+}
+
+func usesVariables(cond string) bool {
+	return strings.Contains(cond, "env.") || strings.Contains(cond, "var.")
+}
+
+func withDefaults(env, defaults map[string]string) map[string]string {
+	out := make(map[string]string, len(env)+len(defaults))
+	maps.Copy(out, defaults)
+	maps.Copy(out, env)
+	return out
+}
+
 // FilterSteps evaluates upstream/pipeline step predicates on the server before
 // issuing credentials, while preserving pure step-level lifecycle conditions
 // (`always`, `failure`/`on_failure`, `success`) so the runner can run cleanup
@@ -366,7 +409,7 @@ func (o *Orchestrator) FilterSteps(ctx context.Context, run *store.Run, spec *Jo
 	if !ready {
 		return fmt.Errorf("job dependencies are not ready")
 	}
-	res.env = spec.Env
+	vars := o.runVariables(run)
 	steps := spec.Steps[:0]
 	// A step inherits its job’s permission to run after failure.
 	for _, s := range spec.Steps {
@@ -380,6 +423,10 @@ func (o *Orchestrator) FilterSteps(ctx context.Context, run *store.Run, spec *Jo
 			}
 			steps = append(steps, s)
 			continue
+		}
+		var err error
+		if res.env, err = vars.under(ctx, spec.Env, s.If); err != nil {
+			return err
 		}
 		ok, err := res.evaluate(s.If, spec.Needs, true)
 		if err != nil {

@@ -44,6 +44,16 @@ func (f *Forge) PlanPipelines(ctx context.Context, actor *store.User, r *store.R
 		req.Event = "push"
 	}
 
+	// whoever can't read the variables could ask for them with a condition
+	if f.AccessLevel(ctx, actor, r) >= store.AccessWrite {
+		var err error
+		if req.Variables, err = f.repoVariables(ctx, r); err != nil {
+			return nil, err
+		}
+	} else {
+		req.HideVariables = true
+	}
+
 	var plans []ci.PipelinePlan
 	if strings.TrimSpace(req.YAML) != "" {
 		p, err := f.LintRawPipeline(ctx, actor, r, []byte(req.YAML))

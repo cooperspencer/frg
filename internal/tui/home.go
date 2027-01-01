@@ -279,9 +279,13 @@ func accountTab(ctx *Ctx) *Tab {
 		for _, sc := range ss {
 			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("secret"), sc.Name, st.Faint.Render("•••••• " + protectedNote(sc) + "inherited by all your repositories"), st.Faint.Render(ago(sc.UpdatedAt))}, Data: accountItem{kind: "secret", name: sc.Name}})
 		}
+		vs, _ := f.OwnerVariables(c, ctx.User, ctx.User)
+		for _, v := range vs {
+			rows = append(rows, Row{Cols: []string{st.StatusWait.Render("variable"), v.Name, SanitizeLine(v.Value), st.Faint.Render(ago(v.UpdatedAt))}, Data: accountItem{kind: "variable", name: v.Name}})
+		}
 		return rows
 	}
-	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"P", "protect secret"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
+	t.Keys = []Key{{"a", "add ssh key"}, {"g", "add gpg key"}, {"t", "new API token"}, {"s", "CI secret"}, {"P", "protect secret"}, {"V", "CI variable"}, {"e", "edit profile"}, {"R", "rename"}, {"T", "theme"}, {"d", "delete"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		switch k {
 		case "enter":
@@ -289,6 +293,9 @@ func accountTab(ctx *Ctx) *Tab {
 				return nil, false
 			}
 			it := row.Data.(accountItem)
+			if it.kind == "variable" {
+				return editOwnerVariable(ctx, ctx.User, it.name), true
+			}
 			if it.kind != "key" {
 				return nil, false
 			}
@@ -329,6 +336,8 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(secretForm(ctx, "Set CI secret for all your repositories", "", func(name, value string, protected *bool) error {
 				return f.SetOwnerSecret(c, ctx.User, ctx.User, name, value, protected)
 			})), true
+		case "V":
+			return push(ownerVariableForm(ctx, ctx.User, nil)), true
 		case "P":
 			if row == nil || row.Data.(accountItem).kind != "secret" {
 				return toastErr(fmt.Errorf("select a secret first")), true
@@ -363,6 +372,8 @@ func accountTab(ctx *Ctx) *Tab {
 						return f.DeleteGPGKey(c, ctx.User, it.id)
 					case "secret":
 						return f.DeleteOwnerSecret(c, ctx.User, ctx.User, it.name)
+					case "variable":
+						return f.DeleteOwnerVariable(c, ctx.User, ctx.User, it.name)
 					}
 					return f.RevokeAccessToken(c, ctx.User, ctx.User, it.id)
 				}, "deleted", refreshCmd)
@@ -489,7 +500,7 @@ func newOrgPage(ctx *Ctx, org *store.User) Page {
 		}
 		return nil, false
 	}
-	return NewTabPage(ctx, org.Name, []*Tab{t, ownerSecretsTab(ctx, org)})
+	return NewTabPage(ctx, org.Name, []*Tab{t, ownerSecretsTab(ctx, org), ownerVariablesTab(ctx, org)})
 }
 
 // ownerSecretsTab manages secrets of an organization, inherited by all of its
