@@ -427,3 +427,32 @@ func TestIdleRunnerWrites(t *testing.T) {
 		}
 	})
 }
+
+// TestCancelledReads: a read that is cancelled, because somebody left a page
+// for example, must not leave its connection with an old state of the database.
+func TestCancelledReads(t *testing.T) {
+	t.Parallel()
+
+	s, _ := tempStore(t)
+	s.read.SetMaxOpenConns(1) // the connection of the cancelled read is used again
+	ctx := context.Background()
+	if _, err := s.db.ExecContext(ctx, `CREATE TABLE n(v INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	for end, want := time.Now().Add(3*time.Second), 1; time.Now().Before(end); want++ {
+		c, cancel := context.WithCancel(ctx)
+		timer := time.AfterFunc(time.Duration(want%60)*time.Microsecond, cancel)
+		for c.Err() == nil {
+			var n int
+			_ = s.read.QueryRowContext(c, `SELECT COUNT(*) FROM n`).Scan(&n)
+		}
+		timer.Stop()
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO n VALUES(1)`); err != nil {
+			t.Fatal(err)
+		}
+		var got int
+		if err := s.read.QueryRowContext(ctx, `SELECT COUNT(*) FROM n`).Scan(&got); err != nil || got != want {
+			t.Fatalf("after a cancelled read: %d rows, want %d (%v)", got, want, err)
+		}
+	}
+}
