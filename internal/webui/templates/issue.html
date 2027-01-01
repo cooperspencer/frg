@@ -3,9 +3,9 @@
 <div class="ih"><h1>{{$i.Title}} <span class="no">#{{$i.Number}}</span></h1>
 <p class="meta">{{template "state" $i}} {{$i.Author}} opened this {{template "time" $i.CreatedAt}}{{with $i.PR}} · <code>{{if ne .HeadRepo $.Repo.FullName}}{{.HeadRepo}}:{{end}}{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</p></div>
 {{if and .CanEdit (not .View)}}<details class="edit"><summary class="btn">Edit</summary>
-<form method="post" action="{{$url}}/edit" class="form card pad">
+<form method="post" action="{{$url}}/edit" class="form card pad" enctype="multipart/form-data">
   <label>Title<input name="title" value="{{$i.Title}}" required autocomplete="off"></label>
-  {{template "editor" dict "Repo" .Repo.FullName "Text" $i.Body "Label" "Description" "Rows" 10}}
+  {{template "editor" dict "Repo" .Repo.FullName "Text" $i.Body "Label" "Description" "Rows" 10 "Files" true}}
   <label>Labels<input name="labels" value="{{join $i.Labels ", "}}" placeholder="bug, docs" autocomplete="off"></label>
   <div class="acts"><button class="btn primary">Save</button></div>
 </form></details>{{end}}
@@ -40,14 +40,14 @@
   {{else if eq .View "commits"}}{{template "commits" .}}
   {{else}}
   {{if .Me}}<details class="edit"><summary class="btn primary">Review changes</summary>
-  <form method="post" action="{{$url}}/review" class="form card pad"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
-    {{template "editor" dict "Repo" .Repo.FullName "Label" "What do you think"}}
+  <form method="post" action="{{$url}}/review" class="form card pad" enctype="multipart/form-data"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
+    {{template "editor" dict "Repo" .Repo.FullName "Label" "What do you think" "Files" true}}
     <div class="acts">{{if .Reviewer}}<button class="btn bad" name="event" value="changes">Request changes</button><button class="btn good" name="event" value="approve">Approve</button>{{end}}
     <button class="btn primary" name="event" value="comment">Comment</button></div>
   </form></details>
-  <template data-line-form><tr class="cmrow"><td colspan="4"><form method="post" action="{{$url}}/comment" class="form">
+  <template data-line-form><tr class="cmrow"><td colspan="4"><form method="post" action="{{$url}}/comment" class="form" enctype="multipart/form-data">
     <input type="hidden" name="path"><input type="hidden" name="line">
-    {{template "editor" dict "Repo" .Repo.FullName "Label" "Comment on this line" "Rows" 4 "Required" true}}
+    {{template "editor" dict "Repo" .Repo.FullName "Label" "Comment on this line" "Rows" 4 "Required" true "Files" true}}
     <div class="acts"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Comment</button></div></form></td></tr></template>{{end}}
   {{template "filelist" .Diff}}{{template "diff" .Diff}}{{end}}
 {{else}}
@@ -80,8 +80,8 @@
       <span class="grow"></span><button class="btn good">Merge pull request</button></form>{{end}}
   </section>{{end}}
   {{with .Apply}}{{template "apply" dict "Form" . "To" $url "What" "this pull request"}}{{end}}
-  {{if .Me}}<form method="post" action="{{$url}}/comment" class="form card pad">
-    {{template "editor" dict "Repo" .Repo.FullName "Label" "Leave a comment" "Rows" 5}}
+  {{if .Me}}<form method="post" action="{{$url}}/comment" class="form card pad" enctype="multipart/form-data">
+    {{template "editor" dict "Repo" .Repo.FullName "Label" "Leave a comment" "Rows" 5 "Files" true}}
     <div class="acts">{{if and .CanEdit (ne $i.State "merged")}}{{if eq $i.State "open"}}<button class="btn" name="state" value="closed">Close {{if $i.IsPR}}pull request{{else}}issue{{end}}</button>{{else}}<button class="btn" name="state" value="open">Reopen</button>{{end}}{{end}}
     <button class="btn primary">Comment</button></div>
   </form>{{else}}<p class="empty"><a href="{{.Login}}">Sign in</a> to comment.</p>{{end}}

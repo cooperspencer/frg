@@ -3,6 +3,7 @@ package sshd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/forge"
@@ -15,17 +16,24 @@ type issueCmds struct {
 	List    issueListCmd    `cmd:"" help:"List issues."`
 	Create  issueCreateCmd  `cmd:"" help:"Open an issue (-b - reads the body from stdin)."`
 	View    issueViewCmd    `cmd:"" help:"Show an issue and its comments."`
+	Edit    issueEditCmd    `cmd:"" help:"Change the title or description of an issue or pull request."`
 	Comment issueCommentCmd `cmd:"" help:"Comment on an issue or pull request."`
-	Close   issueStateCmd   `cmd:"" help:"Close an issue or pull request."`
-	Reopen  issueStateCmd   `cmd:"" help:"Reopen an issue or pull request."`
-	Label   issueLabelCmd   `cmd:"" help:"Set labels."`
-	Move    issueMoveCmd    `cmd:"" help:"Move an issue on the board (column name or 1-based position)."`
+
+	EditComment issueEditCommentCmd `cmd:"" help:"Change a comment (view shows its ID)."`
+	Upload      issueUploadCmd      `cmd:"" help:"Upload a picture or file from stdin, and print the Markdown that shows it."`
+	Download    issueDownloadCmd    `cmd:"" help:"Write an uploaded file to stdout."`
+
+	Close  issueStateCmd `cmd:"" help:"Close an issue or pull request."`
+	Reopen issueStateCmd `cmd:"" help:"Reopen an issue or pull request."`
+	Label  issueLabelCmd `cmd:"" help:"Set labels."`
+	Move   issueMoveCmd  `cmd:"" help:"Move an issue on the board (column name or 1-based position)."`
 }
 
 type prCmds struct {
 	List      issueListCmd    `cmd:"" help:"List pull requests."`
 	Create    prCreateCmd     `cmd:"" help:"Open a pull request."`
 	View      issueViewCmd    `cmd:"" help:"Show a pull request, its checks and comments."`
+	Edit      issueEditCmd    `cmd:"" help:"Change the title or description."`
 	Diff      prDiffCmd       `cmd:"" help:"Print the diff."`
 	Approve   issueCommentCmd `cmd:"" help:"Approve."`
 	Reject    issueCommentCmd `cmd:"" help:"Request changes."`
@@ -192,9 +200,108 @@ func (x *issueViewCmd) Run(c *CLI) error {
 		if cm.Path != "" {
 			tag += fmt.Sprintf(" %s:%d", cm.Path, cm.Line)
 		}
-		fmt.Fprintf(c.Out, "\n--- %s on %s%s\n%s\n", cm.Author, ts(cm.CreatedAt), tag, cm.Body)
+		if cm.EditedBy != "" {
+			tag += ", edited"
+			if cm.EditedBy != cm.Author {
+				tag += " by " + cm.EditedBy
+			}
+		}
+		fmt.Fprintf(c.Out, "\n--- %s on %s%s (comment %d)\n%s\n", cm.Author, ts(cm.CreatedAt), tag, cm.ID, cm.Body)
 	}
 	return nil
+}
+
+type issueEditCmd struct {
+	Title  *string `short:"t" help:"Title."`
+	Body   *string `short:"b" help:"Description (- reads stdin)."`
+	Repo   string  `arg:"" help:"owner/name"`
+	Number string  `arg:""`
+}
+
+func (x *issueEditCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if x.Title == nil && x.Body == nil {
+		return errors.New("nothing to change: give --title or --body")
+	}
+	if x.Title != nil {
+		i.Title = *x.Title
+	}
+	if x.Body != nil {
+		if i.Body, err = c.bodyArg(*x.Body); err != nil {
+			return err
+		}
+	}
+	if err := c.F.EditIssue(c.Ctx, c.User, r, i); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "saved #%d\n", i.Number)
+	return nil
+}
+
+type issueEditCommentCmd struct {
+	Body   string `short:"b" required:"" help:"The new text (- reads stdin)."`
+	Repo   string `arg:"" help:"owner/name"`
+	Number string `arg:""`
+	ID     int64  `arg:"" help:"ID of the comment."`
+}
+
+func (x *issueEditCommentCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	b, err := c.bodyArg(x.Body)
+	if err != nil {
+		return err
+	}
+	if err := c.F.EditComment(c.Ctx, c.User, r, i, x.ID, b); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "saved comment %d\n", x.ID)
+	return nil
+}
+
+type issueUploadCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Name string `arg:"" help:"Name of the file, such as screenshot.png."`
+}
+
+func (x *issueUploadCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	a, err := c.F.AddAttachment(c.Ctx, c.User, r, x.Name, c.In)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Out, forge.AttachmentMarkdown(a))
+	return nil
+}
+
+type issueDownloadCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	UID  string `arg:"" help:"The end of its address: /-/attachments/UID."`
+}
+
+func (x *issueDownloadCmd) Run(c *CLI) error {
+	if c.PTY {
+		return errors.New("a file can't be shown in a terminal: redirect it, without ssh -t")
+	}
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	_, rc, err := c.F.OpenAttachment(c.Ctx, c.User, r, strings.TrimPrefix(x.UID, store.AttachmentPath))
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	_, err = io.Copy(c.Out, rc)
+	return err
 }
 
 // issueCommentCmd is also pr approve (review "approve") and pr reject ("changes").

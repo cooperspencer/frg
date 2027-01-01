@@ -102,6 +102,14 @@ func TestNoTableScans(t *testing.T) {
 		"PRs of a base branch":  func() { s.OpenPRsForBase(ctx, 1, "x") },
 		"recent base PRs":       func() { s.OpenPRsForBaseRecent(ctx, 1, "x", 10) },
 		"PR revisions":          func() { s.PRRevisions(ctx, 1) },
+		"comment":               func() { s.Comment(ctx, 1, 1) },
+		"attachment":            func() { s.Attachment(ctx, "x") },
+		"attachments of a repo": func() { s.RepoAttachments(ctx, 1) },
+		"attachment space":      func() { s.CheckAttachmentSpace(ctx, 1, 1, 1, AttachmentLimits{RepoBytes: 1}) },
+		"unused attachments":    func() { s.UnusedAttachments(ctx, time.Now(), 10) },
+		"edit comment": func() {
+			s.UpdateComment(ctx, &Comment{ID: 1, IssueID: 1, Body: "x"}, 1)
+		},
 		"runs":                  func() { s.Runs(ctx, 1, 10) },
 		"runs of a commit":      func() { s.RunsForSHA(ctx, 1, "x") },
 		"merge-result runs":     func() { s.RunsForPRMerge(ctx, 1, 1, "x", "y") },

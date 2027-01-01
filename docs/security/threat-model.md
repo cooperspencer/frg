@@ -33,7 +33,7 @@ The [review](security-review.md#remaining-risks) describes recovery and isolatio
 | Package signing keys (OpenPGP / RSA) | Supply-chain trust for APT/RPM/Alpine repositories | Encrypted at rest with AES-256-GCM + AAD |
 | Runner bearer tokens (`fgr_`) & registration tokens (`fgrreg_`) | Authorize claiming jobs, receiving job secrets, uploading artifacts/caches/logs/reports | SHA-256 hashed in DB; plaintext on runner host (`0600`) |
 | User credentials (PATs `fgp_`, web sessions `fgw_`, SSH keys, passkeys, TOTP) | Account access across API, Git, Web UI, SSH, TUI, and registries | Tokens/sessions SHA-256 hashed; TOTP AEAD-encrypted |
-| Object storage (`local` or S3) | Package blobs, LFS objects, CI artifacts, shared CI caches | `<data_dir>/{packages,lfs,artifacts,caches}` or S3 bucket |
+| Object storage (`local` or S3) | Package blobs, LFS objects, files in issues and comments, CI artifacts, shared CI caches | `<data_dir>/{packages,lfs,attachments,artifacts,caches}` or S3 bucket |
 
 ## 2. Trust Boundaries
 

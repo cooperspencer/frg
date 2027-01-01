@@ -47,7 +47,7 @@ This guide provides concrete production hardening recommendations for running FR
 - **Bind `http.listen` to loopback (`127.0.0.1:23232`)** when the reverse proxy runs on the same host, so FRG's plaintext HTTP listener is never exposed directly to the network.
 - **Configure `http.trusted_proxies`** with the exact CIDR(s) of your reverse proxy (e.g., `["127.0.0.1/32"]` or your ingress subnet) so FRG extracts real client IPs from `X-Forwarded-For` for per-IP rate limiting (including IPv6 `/64` bucketing) and accurate `audit_logs.remote_ip` attribution, without trusting spoofed headers from untrusted peers.
 - **Apply edge rate limiting** at your reverse proxy on `/-/login`, `/-/auth/oidc/*`, `/api/v1/runner/register`, and `/api/v1/search/code` in addition to FRG's built-in rate limiter.
-- **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, `git.max_pack_mb`, and `ci.max_artifact_mb`.
+- **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, `attachments.max_file_mb`, `git.max_pack_mb`, and `ci.max_artifact_mb`.
 - **Do not forward untrusted `Host` or `X-Forwarded-Proto` headers** from external clients; overwrite them at the TLS reverse proxy.
 
 - **Cache public package feeds** (`/api/packages/*/debian/dists/`, `/rpm/…/repodata/`, `/alpine/…/APKINDEX.tar.gz`) at the proxy if many hosts use them, only for anonymous requests: frg builds and signs them for each request.

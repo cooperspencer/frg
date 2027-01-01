@@ -22,7 +22,7 @@ func (u *UI) pictureFuncs() map[string]any {
 			return picturePath + url.PathEscape(name) + "?v=" + ver
 		}
 		return ""
-	}}
+	}, "uploads": u.uploads}
 	maps.Copy(m, funcs)
 	return m
 }

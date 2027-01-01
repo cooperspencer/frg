@@ -244,7 +244,7 @@ func writeErr(w http.ResponseWriter, err error) {
 	code := http.StatusBadRequest
 	msg := err.Error()
 	switch {
-	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled), errors.Is(err, store.ErrAccountSuspended):
+	case errors.Is(err, forge.ErrForbidden), errors.Is(err, store.ErrScope), errors.Is(err, forge.ErrDebugDisabled), errors.Is(err, store.ErrAccountSuspended), errors.Is(err, forge.ErrAttachmentsOff):
 		code = http.StatusForbidden
 	case errors.Is(err, store.ErrNotFound), errors.Is(err, gitx.ErrNotFound):
 		code = http.StatusNotFound
@@ -255,6 +255,8 @@ func writeErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, forge.ErrDebugLimit), errors.Is(err, forge.ErrRateLimited):
 		w.Header().Set("Retry-After", "10")
 		code = http.StatusTooManyRequests
+	case errors.Is(err, forge.ErrAttachmentTooLarge), errors.Is(err, store.ErrRepoAttachmentsFull), errors.Is(err, store.ErrAuthorAttachmentsFull):
+		code = http.StatusRequestEntityTooLarge
 	case errors.Is(err, forge.ErrDebugTimeout):
 		code = http.StatusGatewayTimeout
 	default:

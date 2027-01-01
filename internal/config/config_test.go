@@ -91,6 +91,12 @@ func TestConfigFile(t *testing.T) {
 	if c, err := load("ci:\n  keep_log_days: 0\n  max_repo_artifacts_mb: 5\n"); err != nil || c.CI.KeepLogDays != 0 || c.CI.MaxRepoArtifactsMB != 5 || c.CI.KeepArtifactDays != ByInstallation {
 		t.Errorf("limits that are given and that aren't: %+v, %v", c, err)
 	}
+	if c, err := load("attachments:\n  max_file_mb: 5\n"); err != nil || !c.Attachments.Enabled || c.Attachments.MaxFileMB != 5 || c.Attachments.MaxRepoMB != 2048 {
+		t.Errorf("attachments: %+v, %v", c, err)
+	}
+	if _, err := load("attachments:\n  max_repo_mb: -1\n"); err == nil {
+		t.Error("negative size of attachments accepted")
+	}
 	if _, err := load(Example); err != nil {
 		t.Errorf("the example of `frg config`: %v", err)
 	}

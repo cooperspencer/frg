@@ -136,7 +136,7 @@ Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
@@ -192,6 +192,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   move cards on the board; open, review (also line by line), approve and merge pull requests; run,
   approve, cancel and rerun pipelines; and read your inbox. The rules are those of the TUI and the
   API, branch protection included.
+- Pictures and other files in issues, pull requests and comments: choose them under the text, or paste or drop them
+  into it. Comments can be edited, too. See [Files in issues and comments](#files-in-issues-and-comments).
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
   session also ends when the SSH key or passkey it was opened with is removed, when that SSH key loses
   `full` access, after two weeks without use, and after 60 days at the latest.
@@ -203,7 +205,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   menu (profile, SSH and GPG keys, API tokens, secrets, organizations); and for site admins
   *Administration* (users, runners, package cleanup).
 - Serve it over https (`http.public_url: https://…`): then its cookie is only ever sent encrypted.
-- Part of the binary, and works without JavaScript, except for passkeys, previews, line comments and dragging cards. Images in READMEs that point to other sites are
+- Part of the binary, and works without JavaScript, except for passkeys, previews, line comments, dragging cards, and
+  pasting or dropping files. Images in READMEs that point to other sites are
   loaded from there by the visitor's browser.
 
 To run without the TUI, set `tui.enabled: false` (`FRG_TUI_ENABLED=false`). `ssh host` then prints a
@@ -219,6 +222,9 @@ ssh -p 23231 host mfa reset                                      # remove your s
 ssh -p 23231 host repo create --private -d "API server" acme/api
 ssh -p 23231 host 'issue create -t "Crash on start" -b "Steps: …" acme/api'
 ssh -p 23231 host 'issue move acme/api 12 "In progress"'
+ssh -p 23231 host 'issue edit -t "Crash on first start" acme/api 12'    # also: pr edit
+ssh -p 23231 host issue upload acme/api shot.png < shot.png      # prints the Markdown that shows it, for a comment
+ssh -p 23231 host 'issue edit-comment -b "Better text" acme/api 12 345'   # issue view shows the IDs of the comments
 ssh -p 23231 host 'board view acme/api'
 ssh -p 23231 host repo branch acme/api hotfix v1.2.0              # new branch from a tag (or branch/commit)
 ssh -p 23231 host 'repo tag -m "Stable" acme/api v1.3.0 main'    # annotated tag; without -m lightweight
@@ -1293,6 +1299,29 @@ URLs of your own forge (`http.public_url`) are shown as short: `https://git.exam
 `1a2b3c4d`, with the repository in front if it is another one. The text itself stays as you wrote it. Links
 with a text of their own, code, and URLs that say more (a file, a line, the files of a pull request) don't change.
 
+### Files in issues and comments
+
+Pictures and other files can be part of the description of an issue or pull request, and of any comment or review.
+Uploading one gives a line of Markdown, and the file is shown wherever that line is:
+
+- In the web UI, choose files below the text, paste a screenshot, or drop files on it.
+- Over SSH, `issue upload REPO NAME < file` prints the line, and `issue download REPO UID > file` gets a file back.
+- With the API, `POST /api/v1/repos/{owner}/{name}/attachments?name=shot.png` takes the file and returns the line.
+- The TUI can't upload files, but shows their names and addresses.
+
+To change or remove a file later, edit the text: *Edit* on an issue or comment, `e` and `E` in the TUI, `issue edit` and
+`issue edit-comment` over SSH, or `PATCH` in the API. You can edit what you wrote, and people with write access can edit
+everything; the comment then says that it was edited, and by whom.
+
+- Who can read the repository can read its files: everybody, if it is public and `anonymous_read` is on. Before its line
+  is posted, only you can open a file.
+- A file that no text refers to any more is visible only to who uploaded it, and deleted after a day.
+- PNG, JPEG, GIF and WebP pictures are shown. Everything else, SVG included, is only offered as a download.
+- Files are stored as they are. **A photo can contain the place where it was taken**; remove that before uploading it.
+- One file can have 25 MB and all of a repository 2 GB (`attachments.max_file_mb`, `attachments.max_repo_mb`; `0`: no
+  limit). People without write access can upload 100 files or 100 MB to a repository. `attachments.enabled: false` stops
+  uploads; files that are there stay.
+
 ### Closing issues with a pull request
 
 Write a keyword and the issue in the description of a pull request, and merging it into the default
@@ -1524,6 +1553,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CI_MAX_JOB_ARTIFACTS_MB`, `FRG_CI_MAX_REPO_ARTIFACTS_MB` | `ci.max_job_artifacts_mb` (default `1024`), `ci.max_repo_artifacts_mb` (default `10240`) — total size of the artifacts of a job / repository (`0`: no limit, the default of older installations) |
 | `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
+| `FRG_ATTACHMENTS_ENABLED`, `FRG_ATTACHMENTS_MAX_FILE_MB`, `FRG_ATTACHMENTS_MAX_REPO_MB` | `attachments.enabled` (default `true`), `attachments.max_file_mb` (default `25`), `attachments.max_repo_mb` (default `2048`) — see [Files in issues and comments](#files-in-issues-and-comments) |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
 | `FRG_HEALTHCHECKS_PING_URL`, `FRG_HEALTHCHECKS_PING_URL_FILE`, `FRG_HEALTHCHECKS_INTERVAL_SECONDS` | `healthchecks.ping_url` (default empty: off), `healthchecks.ping_url_file`, `healthchecks.interval_seconds` (default `300`) — see [Healthchecks.io](#healthchecksio) |
@@ -1759,9 +1789,9 @@ frg admin restore --key-file secret.key frg-2026-12-27.tar   # into an empty dat
 ```
 
 Run them on the server, as the user it runs as, with the same configuration (`frg admin -c FILE backup …`). A backup is
-one tar file, readable only by you, with the database, repositories, wikis, packages, LFS objects, logs and artifacts.
-Your configuration file isn't in it. `-` instead of a file name is the standard output or input, so that a backup can go
-through `zstd` or `ssh`, and `--rate-limit 20` writes at most 20 MB per second. While it runs, a copy of the database
+one tar file, readable only by you, with the database, repositories, wikis, packages, LFS objects, files
+in issues, logs and artifacts. Your configuration file isn't in it. `-` instead of a file name is the standard output or
+input, so that a backup can go through `zstd` or `ssh`, and `--rate-limit 20` writes at most 20 MB per second. While it runs, a copy of the database
 needs room in the data directory.
 
 - **Keep `data/secret.key` somewhere else.** It isn't in the backup, and the command reminds you: without it, CI

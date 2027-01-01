@@ -281,6 +281,59 @@
     text.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("button.primary", text.form)?.click(); }
     });
+    const pick = $("input[type=file]", el);
+    if (pick) files(el, text, pick, () => mode(false));
+  };
+
+  // files: chosen, pasted or dropped ones are uploaded at once, and their
+  // Markdown is put where the cursor is. Without this, the form sends them.
+  const files = (el, text, pick, writing) => {
+    const note = $(".edfiles [role=status]", el), max = Number(pick.dataset.max), hint = note.textContent;
+    const url = "/" + el.dataset.repo.split("/").map(encodeURIComponent).join("/") + "/attachments";
+    let busy = 0, n = 0;
+    note.textContent = ["or paste or drop them here", hint].filter(Boolean).join(", ");
+    const replace = (was, now) => {
+      const at = text.value.indexOf(was);
+      if (at >= 0) text.setRangeText(now, at, at + was.length, "preserve");
+    };
+    const add = async (list) => {
+      writing();
+      const todo = [...list].map((file) => {
+        const mark = `[Uploading ${file.name.replace(/[[\]\\]/g, "_")} (${++n})…]()`, at = text.selectionEnd;
+        const before = at && text.value[at - 1] !== "\n" ? "\n" : "";
+        text.setRangeText(before + mark + "\n", text.selectionStart, at, "end");
+        return [file, mark];
+      });
+      const failed = [];
+      busy++; note.textContent = "Uploading…";
+      for (const [file, mark] of todo) {
+        try {
+          if (max && file.size > max) throw new Error(`it is larger than allowed (${hint})`);
+          const data = new FormData();
+          data.append("file", file, file.name || "file");
+          const res = await fetch(url, { method: "POST", body: data, headers: { "X-Requested-With": "fetch" } });
+          if (res.redirected) throw new Error("sign in again first");
+          if (!res.ok) throw new Error(await res.text());
+          replace(mark, (await res.json()).markdown);
+        } catch (e) {
+          replace(mark + "\n", ""); replace(mark, "");
+          failed.push(`${file.name}: ${e.message.trim()}`);
+        }
+      }
+      busy--;
+      note.textContent = failed.length ? `Not uploaded: ${failed.join("; ")}` : busy ? "Uploading…" : "Uploaded. Remove the line to remove a file.";
+      note.classList.toggle("bad-t", failed.length > 0);
+    };
+    pick.addEventListener("change", () => { const list = [...pick.files]; pick.value = ""; if (list.length) add(list); });
+    text.addEventListener("paste", (e) => { // text that comes with a picture of itself, as from a spreadsheet, stays text
+      const d = e.clipboardData;
+      if (d.files.length && !d.types.includes("text/plain")) { e.preventDefault(); add(d.files); }
+    });
+    const has = (e) => e.dataTransfer?.types.includes("Files");
+    el.addEventListener("dragover", (e) => { if (has(e)) { e.preventDefault(); el.classList.add("over"); } });
+    el.addEventListener("dragleave", (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove("over"); });
+    el.addEventListener("drop", (e) => { if (has(e)) { e.preventDefault(); el.classList.remove("over"); add(e.dataTransfer.files); } });
+    text.form.addEventListener("submit", (e) => { if (busy) { e.preventDefault(); note.textContent = "Wait until the files are uploaded…"; } });
   };
   document.querySelectorAll("[data-editor]").forEach(editor);
 

@@ -115,6 +115,9 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 			return nil, err
 		}
 	}
+	if err := useAttachments(ctx, tx, id, 0, authorID, body); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -212,9 +215,10 @@ func (s *Store) OpenPRsForHead(ctx context.Context, headRepoID int64, branch str
 	return out, rows.Err()
 }
 
-// UpdateIssue saves the title, body and labels. The state has its own
-// functions, so that an edit of an issue read earlier can't undo a merge.
-func (s *Store) UpdateIssue(ctx context.Context, i *Issue) error {
+// UpdateIssue saves the title, body and labels as editorID wants them. The
+// state has its own functions, so that an edit of an issue read earlier can't
+// undo a merge.
+func (s *Store) UpdateIssue(ctx context.Context, i *Issue, editorID int64) error {
 	if i.Partial {
 		return fmt.Errorf("issue #%d was read without its description", i.Number)
 	}
@@ -231,6 +235,9 @@ func (s *Store) UpdateIssue(ctx context.Context, i *Issue) error {
 		if err := updateCloses(ctx, tx, i); err != nil {
 			return err
 		}
+	}
+	if err := useAttachments(ctx, tx, i.ID, 0, editorID, i.Body); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -282,20 +289,72 @@ type Comment struct {
 	Line      int
 	CommitSHA string // PR head SHA at the time of a review
 	CreatedAt time.Time
+	EditedAt  time.Time // zero = never
+	EditedBy  string
 }
 
-func (s *Store) AddComment(ctx context.Context, c *Comment) error {
+// checkEmpty: only a verdict on a pull request says something without text.
+func (c *Comment) checkEmpty() error {
 	if strings.TrimSpace(c.Body) == "" && c.Review == "" {
 		return fmt.Errorf("comment is empty")
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+	return nil
+}
+
+func (s *Store) AddComment(ctx context.Context, c *Comment) error {
+	if err := c.checkEmpty(); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at) VALUES (?,?,?,?,?,?,?,?)`,
 		c.IssueID, c.AuthorID, c.Body, c.Review, c.Path, c.Line, c.CommitSHA, now())
 	if err != nil {
 		return err
 	}
-	c.ID, _ = res.LastInsertId()
-	s.db.ExecContext(ctx, `UPDATE issues SET updated_at=? WHERE id=?`, now(), c.IssueID)
+	id, _ := res.LastInsertId()
+	if err := useAttachments(ctx, tx, c.IssueID, id, c.AuthorID, c.Body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at=? WHERE id=?`, now(), c.IssueID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	c.ID = id
 	return nil
+}
+
+// UpdateComment saves the text of a comment, and nothing else of it, as
+// editorID wants it.
+func (s *Store) UpdateComment(ctx context.Context, c *Comment, editorID int64) error {
+	if err := c.checkEmpty(); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	t := now()
+	res, err := tx.ExecContext(ctx, `UPDATE comments SET body=?, edited_at=?, edited_by=? WHERE id=? AND issue_id=?`, c.Body, t, orNull(editorID), c.ID, c.IssueID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if err := useAttachments(ctx, tx, c.IssueID, c.ID, editorID, c.Body); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE issues SET updated_at=? WHERE id=?`, t, c.IssueID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ThreadSize is how many comments an issue has, and their size in bytes.
@@ -305,8 +364,25 @@ func (s *Store) ThreadSize(ctx context.Context, issueID int64) (n int, size int6
 }
 
 func (s *Store) Comments(ctx context.Context, issueID int64) ([]Comment, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at
-		FROM comments c LEFT JOIN users u ON u.id=c.author_id WHERE c.issue_id=? ORDER BY c.id`, issueID)
+	return s.comments(ctx, `c.issue_id=? ORDER BY c.id`, issueID)
+}
+
+// Comment returns a comment of an issue.
+func (s *Store) Comment(ctx context.Context, issueID, id int64) (*Comment, error) {
+	cs, err := s.comments(ctx, `c.id=? AND c.issue_id=?`, id, issueID)
+	if err != nil {
+		return nil, err
+	}
+	if len(cs) == 0 {
+		return nil, ErrNotFound
+	}
+	return &cs[0], nil
+}
+
+func (s *Store) comments(ctx context.Context, where string, args ...any) ([]Comment, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at,
+		c.edited_at, CASE WHEN c.edited_at>0 THEN COALESCE(e.name,'deleted') ELSE '' END
+		FROM comments c LEFT JOIN users u ON u.id=c.author_id LEFT JOIN users e ON e.id=c.edited_by WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -314,11 +390,14 @@ func (s *Store) Comments(ctx context.Context, issueID int64) ([]Comment, error) 
 	var out []Comment
 	for rows.Next() {
 		var c Comment
-		var ts int64
-		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts); err != nil {
+		var ts, edited int64
+		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts, &edited, &c.EditedBy); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = time.Unix(ts, 0)
+		if edited > 0 {
+			c.EditedAt = time.Unix(edited, 0)
+		}
 		out = append(out, c)
 	}
 	return out, rows.Err()

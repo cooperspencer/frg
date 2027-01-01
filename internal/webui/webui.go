@@ -240,6 +240,7 @@ func (u *UI) routes() {
 	admin("POST", "/-/admin/runners", u.saveRunner)
 	h("/-/activity", u.activity)
 	h(picturePath+"{name}", u.picture)
+	h(store.AttachmentPath+"{uid}", u.attachment)
 	me("POST", picturePath+"{name}", u.savePicture)
 	if u.F.Cfg.Packages.Enabled {
 		h("/-/packages", u.packages)
@@ -294,6 +295,7 @@ func (u *UI) routes() {
 	me("POST", R+"/issues/new", u.newIssue)
 	me("GET", R+"/pulls/new", u.newPull)
 	me("POST", R+"/pulls/new", u.newPull)
+	me("POST", R+"/attachments", u.upload)
 	me("POST", R+"/issues/{n}/{action}", u.issueAction)
 	me("POST", R+"/pulls/{n}/{action}", u.issueAction)
 	me("POST", R+"/runs", u.trigger)
@@ -329,7 +331,7 @@ func (u *UI) routes() {
 // repoPages are the path segments after owner/name that belong to the web UI.
 var repoPages = map[string]bool{"tree": true, "blob": true, "edit": true, "new": true, "delete": true, "raw": true, "commits": true, "commit": true, "branches": true,
 	"tags": true, "issues": true, "pulls": true, "board": true, "runs": true, "deployments": true, "releases": true, "wiki": true, "fork": true, "watch": true,
-	"settings": true, "packages": true, "activity": true}
+	"settings": true, "packages": true, "activity": true, "attachments": true}
 
 // Owns reports whether a request is certainly for a web page. Ask before
 // looking for git requests: those are recognised by names anywhere in the
@@ -373,10 +375,21 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, picturePath) {
 			limit = forge.MaxAvatarUpload + 1<<16 // and the rest of the form
 		}
+		files := takesFiles(r) && viewer(r) != nil
+		if files {
+			limit = u.formLimit()
+		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		if err := r.ParseForm(); err != nil {
 			u.failPost(w, r, err)
 			return
+		}
+		if files && !strings.HasSuffix(r.URL.Path, "/attachments") { // that one reads its file itself
+			if err := r.ParseMultipartForm(1 << 20); err != nil { // the rest waits on the disk
+				u.failPost(w, r, err)
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
 		}
 	}
 	if strings.HasPrefix(r.URL.Path, "/-/") {

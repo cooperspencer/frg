@@ -239,7 +239,7 @@ const uploadAge = time.Hour
 // left when the server was stopped.
 func (f *Forge) removeAbandonedUploads() error {
 	var errs []error
-	for _, u := range []struct{ dir, prefix string }{{f.Cfg.Path("artifacts"), ".upload-"}, {f.Cfg.Path("lfs", "tmp"), "upload-"}, {f.Cfg.Path("caches", ".tmp"), "upload-"}} {
+	for _, u := range []struct{ dir, prefix string }{{f.Cfg.Path("artifacts"), ".upload-"}, {f.Cfg.Path("lfs", "tmp"), "upload-"}, {f.Cfg.Path("caches", ".tmp"), "upload-"}, {f.Cfg.Path("attachments", "tmp"), "upload-"}} {
 		es, err := os.ReadDir(u.dir)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
@@ -312,6 +312,11 @@ func (f *Forge) ExpireLoop(ctx context.Context) {
 		caches, cerr := f.ExpireCaches(ctx)
 		if cerr != nil && ctx.Err() == nil {
 			f.Log.Warn().Err(cerr).Msg("expiring old dependency caches")
+		}
+		if n, aerr := f.ExpireAttachments(ctx); aerr != nil && ctx.Err() == nil {
+			f.Log.Warn().Err(aerr).Msg("deleting unused attachments")
+		} else if n > 0 {
+			f.Log.Info().Int("attachments", n).Msg("deleted unused attachments")
 		}
 		reports, rerr := f.ExpireJobReports(ctx)
 		if rerr != nil && ctx.Err() == nil {
