@@ -64,6 +64,9 @@
   <label>Only for these repositories<input name="repos" placeholder="All of them, or for example {{.Me.Name}}/app, {{.Me.Name}}/*" autocomplete="off" spellcheck="false"></label>
   <div class="acts"><button class="btn primary">Create token</button></div></form>
 
+{{else if eq .Section "variables"}}
+{{template "variables" dict "List" .Variables "To" "/-/account/variables" "Hint" "For the pipelines of all your repositories. A repository's own variable with the same name wins."}}
+
 {{else}}
 {{template "secrets" dict "List" .Secrets "To" "/-/account/secrets" "Hint" "For the pipelines of all your repositories. A repository's own secret with the same name wins."}}
 {{if .Pkgs}}<h2>Package signing keys</h2>{{template "signing" dict "Owner" .Me.Name "To" "/-/account/secrets"}}{{end}}

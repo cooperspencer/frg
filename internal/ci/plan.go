@@ -21,6 +21,10 @@ type PlanRequest struct {
 	Env          map[string]string `json:"env,omitempty"`
 	Pipeline     string            `json:"pipeline,omitempty"` // optional filter
 	YAML         string            `json:"yaml,omitempty"`     // optional raw uncommitted pipeline YAML
+	// Variables are those of the repository and its owner. The server fills
+	// them in; HideVariables says instead that the caller may not know them.
+	Variables     map[string]string `json:"-"`
+	HideVariables bool              `json:"-"`
 }
 
 // PipelinePlan is the resolved dry-run execution plan for one pipeline file.
@@ -134,6 +138,10 @@ func Plan(file string, p *Pipeline, req PlanRequest) PipelinePlan {
 	specs := p.Expand(name)
 	depths := computeSpecDepths(specs)
 
+	if req.HideVariables && slices.ContainsFunc(specs, func(s JobSpec) bool { return usesVariables(s.Condition) }) {
+		out.Warnings = append(out.Warnings, "conditions don't consider the variables in the settings, which only people with write access can see")
+	}
+
 	// Track predicted key-level outcomes to cascade skips cleanly in topological order.
 	statusByKey := map[string]string{}
 	// Sort indices by depth (stable) so upstream keys are decided before dependents.
@@ -151,10 +159,7 @@ func Plan(file string, p *Pipeline, req PlanRequest) PipelinePlan {
 	planned := make([]PlannedJob, len(specs))
 	for _, idx := range order {
 		s := specs[idx]
-		env := maps.Clone(s.Env)
-		if env == nil {
-			env = map[string]string{}
-		}
+		env := withDefaults(s.Env, req.Variables)
 		for k, v := range req.Env {
 			if ValidEnvName(k) == nil {
 				env[k] = v

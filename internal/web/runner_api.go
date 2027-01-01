@@ -528,6 +528,9 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 		s.F.Logs.Append(j.ID, []byte(fmt.Sprintf("\x1b[33m[frg] warning: this job runs without the protected secrets it lists: %s\x1b[0m\n\x1b[33m[frg] why: %s\x1b[0m\n",
 			strings.Join(secrets.Withheld, ", "), secrets.Reason)))
 	}
+	if err := s.F.AddVariables(ctx, run, &spec); err != nil {
+		return nil, err
+	}
 	cache, err := s.F.JobCacheScope(ctx, repo, run, &spec)
 	if err != nil {
 		return nil, err

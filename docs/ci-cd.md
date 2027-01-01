@@ -144,6 +144,9 @@ exposed to jobs as `INPUT_<UPPER_NAME>` environment variables (never unsafe text
 shell commands). `variables:` is accepted as an alias for `env:` at pipeline, defaults, template,
 and job levels (defining the same variable in both `env` and `variables` is rejected).
 
+Variables can also be set outside the file, in the settings of a repository or its owner (see
+[Variables](../README.md#variables)). They are defaults: `env:` in the pipeline wins.
+
 ```yaml
 version: 1
 on:

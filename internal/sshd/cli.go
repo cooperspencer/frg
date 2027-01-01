@@ -49,33 +49,34 @@ var Version = "dev"
 
 // root is the command tree.
 type root struct {
-	Repo          repoCmds    `cmd:"" help:"Repositories: create, browse, branches, tags, revert, cherry-pick."`
-	Issue         issueCmds   `cmd:"" help:"Issues."`
-	PR            prCmds      `cmd:"" name:"pr" help:"Pull requests."`
-	Wiki          wikiCmds    `cmd:"" help:"Wiki pages."`
-	Board         boardCmds   `cmd:"" help:"Kanban board columns."`
-	Release       releaseCmds `cmd:"" help:"Releases."`
-	CI            ciCmds      `cmd:"" name:"ci" help:"Pipelines and runs."`
-	Env           envCmds     `cmd:"" name:"env" help:"Deployment environments, approvals, secrets and history."`
-	Mirror        mirrorCmds  `cmd:"" help:"Pull and push mirrors."`
-	Webhook       webhookCmds `cmd:"" help:"Webhooks of a repository or owner (admin)."`
-	Protect       protectCmds `cmd:"" help:"Protection of branches and tags."`
-	Search        searchCmds  `cmd:"" help:"Code search."`
-	Secret        secretCmds  `cmd:"" help:"CI secrets."`
-	Package       packageCmds `cmd:"" help:"Container images, generic files and Linux repositories (deb, rpm, apk)."`
-	Runner        runnerCmds  `cmd:"" help:"CI runners (admin)."`
-	User          userCmds    `cmd:"" help:"Users."`
-	Key           keyCmds     `cmd:"" help:"Your SSH keys."`
-	GPG           gpgCmds     `cmd:"" name:"gpg" help:"Your GPG keys."`
-	Token         tokenCmds   `cmd:"" help:"Your API tokens."`
-	Org           orgCmds     `cmd:"" help:"Organizations."`
-	Notifications notifCmds   `cmd:"" help:"Your inbox."`
-	Activity      activityCmd `cmd:"" help:"Contribution graph of the last year: yours, or a user's."`
-	Theme         themeCmd    `cmd:"" help:"List the TUI themes, or pick one."`
-	WebLogin      webLoginCmd `cmd:"" name:"web-login" help:"Print a link that signs you in to the web UI."`
-	MFA           mfaCmds     `cmd:"" name:"mfa" help:"The second factor of the web UI: show or reset it."`
-	Whoami        whoamiCmd   `cmd:"" help:"Show your identity."`
-	Version       versionCmd  `cmd:"" help:"Show the server version."`
+	Repo          repoCmds     `cmd:"" help:"Repositories: create, browse, branches, tags, revert, cherry-pick."`
+	Issue         issueCmds    `cmd:"" help:"Issues."`
+	PR            prCmds       `cmd:"" name:"pr" help:"Pull requests."`
+	Wiki          wikiCmds     `cmd:"" help:"Wiki pages."`
+	Board         boardCmds    `cmd:"" help:"Kanban board columns."`
+	Release       releaseCmds  `cmd:"" help:"Releases."`
+	CI            ciCmds       `cmd:"" name:"ci" help:"Pipelines and runs."`
+	Env           envCmds      `cmd:"" name:"env" help:"Deployment environments, approvals, secrets and history."`
+	Mirror        mirrorCmds   `cmd:"" help:"Pull and push mirrors."`
+	Webhook       webhookCmds  `cmd:"" help:"Webhooks of a repository or owner (admin)."`
+	Protect       protectCmds  `cmd:"" help:"Protection of branches and tags."`
+	Search        searchCmds   `cmd:"" help:"Code search."`
+	Secret        secretCmds   `cmd:"" help:"CI secrets."`
+	Variable      variableCmds `cmd:"" aliases:"var" help:"CI variables: settings for pipelines that aren't secret."`
+	Package       packageCmds  `cmd:"" help:"Container images, generic files and Linux repositories (deb, rpm, apk)."`
+	Runner        runnerCmds   `cmd:"" help:"CI runners (admin)."`
+	User          userCmds     `cmd:"" help:"Users."`
+	Key           keyCmds      `cmd:"" help:"Your SSH keys."`
+	GPG           gpgCmds      `cmd:"" name:"gpg" help:"Your GPG keys."`
+	Token         tokenCmds    `cmd:"" help:"Your API tokens."`
+	Org           orgCmds      `cmd:"" help:"Organizations."`
+	Notifications notifCmds    `cmd:"" help:"Your inbox."`
+	Activity      activityCmd  `cmd:"" help:"Contribution graph of the last year: yours, or a user's."`
+	Theme         themeCmd     `cmd:"" help:"List the TUI themes, or pick one."`
+	WebLogin      webLoginCmd  `cmd:"" name:"web-login" help:"Print a link that signs you in to the web UI."`
+	MFA           mfaCmds      `cmd:"" name:"mfa" help:"The second factor of the web UI: show or reset it."`
+	Whoami        whoamiCmd    `cmd:"" help:"Show your identity."`
+	Version       versionCmd   `cmd:"" help:"Show the server version."`
 }
 
 // errUsage asks Run to print the command's usage.

@@ -153,9 +153,11 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		Rules        []protect.Rule
 		NewRule      protect.Rule
 		NewTags      protect.Rule
-		Secrets      []forge.SecretInfo // the repository's
-		Inherited    []forge.SecretInfo // its owner's
-		Refs         []string           // whose runs get protected ones
+		Secrets      []forge.SecretInfo   // the repository's
+		Inherited    []forge.SecretInfo   // its owner's
+		Refs         []string             // whose runs get protected ones
+		Variables    []forge.VariableInfo // the repository's
+		TheirVars    []forge.VariableInfo // its owner's
 		Environments []envForm
 		Mirrors      []mirrorForm
 		NewMirror    mirrorForm
@@ -211,6 +213,18 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		if d.Refs, err = u.F.SecretRefs(ctx, p.Me, rp); err != nil {
 			return err
 		}
+	case "variables":
+		all, err := u.F.RepoVariables(ctx, p.Me, rp)
+		if err != nil {
+			return err
+		}
+		for _, v := range all {
+			if v.Owner == "" {
+				d.Variables = append(d.Variables, v)
+			} else {
+				d.TheirVars = append(d.TheirVars, v)
+			}
+		}
 	case "environments":
 		envs, err := u.F.Environments(ctx, p.Me, rp)
 		if err != nil {
@@ -254,7 +268,7 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	at := p.Repo.Path() + "/settings"
 	section, do := r.PathValue("section"), r.PostFormValue("do")
-	if section == "secrets" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || section == "mirrors" || (section == "" && do == "delete") {
+	if section == "secrets" || section == "variables" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || section == "mirrors" || (section == "" && do == "delete") {
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -301,6 +315,15 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 			err = u.F.ProtectRepoSecret(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"), do == "protect")
 		case "remove":
 			err = u.F.DeleteRepoSecret(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"))
+		default:
+			err = store.ErrNotFound
+		}
+	case "variables":
+		switch do {
+		case "var-set":
+			err = u.F.SetRepoVariable(r.Context(), p.Me, p.Repo.Repo, line(r, "name"), text(r, "value"))
+		case "var-remove":
+			err = u.F.DeleteRepoVariable(r.Context(), p.Me, p.Repo.Repo, r.PostFormValue("id"))
 		default:
 			err = store.ErrNotFound
 		}

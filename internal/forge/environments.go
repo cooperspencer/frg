@@ -17,8 +17,8 @@ const (
 	MaxEnvironmentsPerRepo    = 64
 	MaxEnvironmentRefs        = 32
 	MaxEnvironmentApprovers   = 32
-	MaxEnvironmentVariables   = 64
-	MaxEnvironmentVarValue    = 8192
+	MaxVariables              = 64 // of an environment, a repository or an owner
+	MaxVariableValue          = 8192
 	MaxEnvironmentWaitSeconds = 7 * 24 * 3600 // 7 days
 	MaxRejectComment          = 500
 )
@@ -245,12 +245,12 @@ func (f *Forge) SetEnvironmentVariable(ctx context.Context, actor *store.User, r
 	if !f.canManageRepoSecrets(ctx, actor, r) {
 		return ErrForbidden
 	}
-	norm, err := ci.NormalizeSecretName(key)
+	norm, err := ci.NormalizeVariableName(key)
 	if err != nil {
 		return err
 	}
-	if len(value) > MaxEnvironmentVarValue || strings.IndexByte(value, 0) >= 0 {
-		return fmt.Errorf("variable value must be at most %d bytes without NUL bytes", MaxEnvironmentVarValue)
+	if err := validVariableValue(value); err != nil {
+		return err
 	}
 	e, err := f.Store.Environment(ctx, r.ID, envName)
 	if err != nil {
@@ -261,8 +261,8 @@ func (f *Forge) SetEnvironmentVariable(ctx context.Context, actor *store.User, r
 		return err
 	}
 	found := slices.ContainsFunc(existing, func(v store.EnvironmentVariable) bool { return v.Name == norm })
-	if !found && len(existing) >= MaxEnvironmentVariables {
-		return fmt.Errorf("environment %s already has %d variables (max %d)", e.Name, len(existing), MaxEnvironmentVariables)
+	if !found && len(existing) >= MaxVariables {
+		return fmt.Errorf("environment %s already has %d variables (max %d)", e.Name, len(existing), MaxVariables)
 	}
 	if err := f.Store.SetEnvironmentVariable(ctx, e.ID, norm, value); err != nil {
 		return err
@@ -281,7 +281,7 @@ func (f *Forge) DeleteEnvironmentVariable(ctx context.Context, actor *store.User
 	if !f.canManageRepoSecrets(ctx, actor, r) {
 		return ErrForbidden
 	}
-	norm, err := ci.NormalizeSecretName(key)
+	norm, err := ci.NormalizeVariableName(key)
 	if err != nil {
 		return err
 	}

@@ -186,6 +186,22 @@
   <div class="acts"><button class="btn primary">Save secret</button></div></form>
 {{end}}
 
+{{/* CI variables: List, To, Hint */}}
+{{define "variables"}}
+{{$to := .To}}<p class="meta">{{.Hint}} Every job gets them as environment variables, and <code>if:</code> can compare them as <code>var.NAME</code>. What a pipeline sets itself under <code>env:</code> wins. Pull requests from forks don't get them. Values aren't hidden here or in logs: keep passwords and tokens in secrets.</p>
+{{if .List}}{{range $n, $v := .List}}<details class="card fold"><summary><code class="rn">{{.Name}}</code><code class="grow">{{clip .Value 120}}</code><span class="meta">set {{template "time" .UpdatedAt}}</span></summary><div class="pad">
+  <form method="post" action="{{$to}}" class="form"><input type="hidden" name="do" value="var-set"><input type="hidden" name="name" value="{{.Name}}">
+    <label>Value<textarea name="value" rows="2" maxlength="8192" autocomplete="off" spellcheck="false">
+{{.Value}}</textarea></label>
+    <div class="acts"><button class="btn primary">Save</button></div></form>
+  {{template "confirm" dict "Key" (printf "var%d" $n) "To" $to "Do" "var-remove" "ID" .Name "Label" "Remove" "Ask" (printf "Remove the variable %s? Jobs run without it from then on." .Name)}}</div></details>{{end}}
+{{else}}<p class="empty">No variables yet.</p>{{end}}
+<form method="post" action="{{$to}}" class="form card pad"><h3>Set a variable</h3><input type="hidden" name="do" value="var-set">
+  <label>Name<input name="name" required maxlength="100" placeholder="DEPLOY_HOST" autocomplete="off" spellcheck="false"></label>
+  <label>Value<textarea name="value" rows="2" maxlength="8192" autocomplete="off" spellcheck="false"></textarea></label>
+  <div class="acts"><button class="btn primary">Save variable</button></div></form>
+{{end}}
+
 {{/* keys that sign Linux packages: Owner, To */}}
 {{define "signing"}}
 <p class="meta">Linux packages of {{.Owner}} are signed with these keys, so that package managers can check them.</p>
@@ -263,7 +279,7 @@
 
 {{define "homenav"}}<nav class="tabs sub" aria-label="Overview"><a href="/"{{if eq .At "repos"}} aria-current="page"{{end}}>Repositories</a>{{if .Pkgs}}<a href="/-/packages"{{if eq .At "packages"}} aria-current="page"{{end}}>Packages</a>{{end}}<a href="/-/activity"{{if eq .At "activity"}} aria-current="page"{{end}}>Activity</a></nav>{{end}}
 
-{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/security"{{if eq . "security"}} aria-current="page"{{end}}>Two-step sign-in</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
+{{define "accnav"}}<nav class="tabs sub" aria-label="Settings"><a href="/-/account"{{if eq . ""}} aria-current="page"{{end}}>Profile</a><a href="/-/account/keys"{{if eq . "keys"}} aria-current="page"{{end}}>Keys</a><a href="/-/account/security"{{if eq . "security"}} aria-current="page"{{end}}>Two-step sign-in</a><a href="/-/account/tokens"{{if eq . "tokens"}} aria-current="page"{{end}}>API tokens</a><a href="/-/account/secrets"{{if eq . "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="/-/account/variables"{{if eq . "variables"}} aria-current="page"{{end}}>Variables</a><a href="/-/orgs"{{if eq . "orgs"}} aria-current="page"{{end}}>Organizations</a><a href="/-/sessions"{{if eq . "sessions"}} aria-current="page"{{end}}>Sessions</a></nav>{{end}}
 
 {{define "adminnav"}}<nav class="tabs sub" aria-label="Administration"><a href="/-/admin/users"{{if eq . "users"}} aria-current="page"{{end}}>Users</a><a href="/-/admin/runners"{{if eq . "runners"}} aria-current="page"{{end}}>Runners</a><a href="/-/admin"{{if eq . "server"}} aria-current="page"{{end}}>Server</a></nav>{{end}}
 
