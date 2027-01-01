@@ -49,13 +49,19 @@ func (s *Server) pkgActor(r *http.Request) (forge.PkgActor, error) {
 	if err != nil || j.Archived || j.Status != store.StatusRunning || j.Attempt != pr.jobAttempt {
 		return forge.PkgActor{}, errors.New("job token is only valid while the job runs")
 	}
-	repo, err := s.jobRepo(ctx, pr.jobID, pr.jobAttempt)
+	run, err := s.F.Store.RunByID(ctx, j.RunID)
+	if err != nil {
+		return forge.PkgActor{}, err
+	}
+	repo, err := s.F.Store.RepoByID(ctx, run.RepoID)
 	if err != nil {
 		return forge.PkgActor{}, err
 	}
 	var spec ci.JobSpec
-	json.Unmarshal([]byte(j.Spec), &spec)
-	return forge.PkgActor{JobRepo: repo, JobFork: spec.Fork}, nil
+	if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
+		return forge.PkgActor{}, forge.ErrForbidden
+	}
+	return forge.PkgActor{JobRepo: repo, JobFork: run.IsFork || spec.Fork}, nil
 }
 
 func anonymous(a forge.PkgActor) bool { return a.User == nil && a.JobRepo == nil }

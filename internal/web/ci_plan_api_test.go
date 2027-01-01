@@ -22,7 +22,7 @@ func TestCILintPlanSchedulesQueueAndCancelJobAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok, err := f.Store.CreateToken(ctx, u.ID, store.NewToken{Name: "api"})
+	tok, err := f.Store.CreateToken(ctx, u.ID, store.NewToken{Name: "api", Grant: &store.Grant{Scopes: map[string]store.Access{store.ScopeCI: store.AccessWrite, store.ScopeCode: store.AccessRead}}})
 	if err != nil {
 		t.Fatal(err)
 	}

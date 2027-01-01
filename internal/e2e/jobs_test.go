@@ -818,6 +818,7 @@ jobs:
 	if c := e.api("POST", fmt.Sprintf("/api/v1/repos/admin/app/runs/%d/jobs/%d/start", run.Number+1, held.Jobs[0].ID), nil, nil); c != 202 {
 		t.Fatalf("start approved fork manual job: %d", c)
 	}
+	e.finishFork(r, run.Number+1)
 	e.waitRun("admin/app", run.Number+1, store.StatusSuccess)
 	jFork, _ := e.f.Store.JobByID(ctx, held.Jobs[0].ID)
 	if !strings.Contains(jFork.Spec, `"fork":true`) || jFork.ManualBy != "admin" {

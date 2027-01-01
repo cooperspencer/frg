@@ -2,6 +2,25 @@
 
 This document defines FRG's security architecture, trust boundaries, assets, and realistic attack scenarios for an internet-exposed, multi-user Git hosting and CI/CD deployment that executes potentially hostile workloads.
 
+## Operating assumptions
+
+The control plane runs once per local data directory. Its OS account, Git installation,
+server-installed hooks, database, encryption keys, identity providers and administrators
+are trusted. Network clients, contributors, Git objects, package metadata, job output,
+archive members, webhook destinations and files written by workloads are untrusted.
+A site administrator can access repositories across organizations.
+
+An attacker may operate a valid account, a revoked key, a narrowly scoped token or an
+entire runner. They may submit concurrent operations and control a fork's pipeline,
+dependencies and container image. Reviewers must check the pipeline and the exact code
+it runs. Approval allows a run to start. It confers no additional trust on the job,
+its artifacts or its cache.
+
+A runner can see material delivered to its jobs and can lie about execution. Use
+separate hosts, credentials and network policies for each trust level. A compromised
+control plane, its local hooks or an administrator can bypass application controls.
+The [review](security-review.md#remaining-risks) describes recovery and isolation limits.
+
 ## 1. High-Value Assets
 
 | Asset | Confidentiality / Integrity Impact | Storage Location |
@@ -50,12 +69,12 @@ flowchart TD
    - Runners authenticate with scoped bearer tokens (`fgr_`, single-use `fgrreg_` registration). Runners are scoped to `instance`, `org`, or `repo`, and optionally marked `protected` and/or restricted to explicit repository allowlists (`runner_repos`, mandatory for `shell` and `docker-socket` runners).
    - A compromised runner must be treated as untrusted for any scope outside its assigned repos/org/instance and for any job not currently assigned to it (`ownJob` checks `runner_id`, `status == running`, and `attempt`).
 6. **CI Runner Host -> Untrusted CI Workloads**
-   - Untrusted code (fork PRs, feature branches, third-party dependencies, arbitrary container images) executes inside ephemeral Docker/Podman containers or Kubernetes pods with `no-new-privileges`, capability drops (`--cap-drop=ALL`), PID/memory/CPU limits, and non-root execution where configured.
+   - Operators must confine untrusted code (fork PRs, feature branches, dependencies and container images) inside ephemeral Docker/Podman containers or Kubernetes pods with `no-new-privileges`, capability drops (`--cap-drop=ALL`), PID/memory/CPU limits, and non-root execution where configured.
    - Host-side runner operations (checkout, artifact collection, cache extraction, report parsing, workspace sync) MUST treat every byte written into `/workspace` by the container (including `.git/config`, symlinks, archives, XML/JSON reports, and stdout) as hostile.
 7. **Untrusted CI Workloads -> Protected CI Workloads**
-   - Fork PRs require maintainer approval before execution, never receive secrets, never access private cross-project artifacts or triggers, use isolated cache scopes (`:fork-<pr>`), and cannot pin artifacts permanently with `expire_in: never`.
+   - Fork PRs from pushers without target write access require approval by a writer. All fork PRs require a non-protected container runner without a host socket, receive no CI secrets, never access private cross-project artifacts or triggers, use isolated cache scopes (`:fork-<pr>`), and cannot pin artifacts permanently with `expire_in: never`.
    - Protected secrets and persistent deployment environment secrets are gated by protected branch/tag status, non-PR execution, environment locks, wait timers, required approvers (with no self-approval), and post-decryption TOCTOU re-verification.
-   - Protected workloads should run on dedicated `protected: true` runners isolated from untrusted PR workloads.
+   - Protected runs require `protected: true` runners isolated from untrusted PR workloads.
 8. **Control Plane -> External Integrations**
    - Outbound HTTP/Git/SSH traffic (webhooks, pull/push mirrors) crosses into untrusted remote endpoints and must enforce DNS-rebinding-resistant SSRF blocking (loopback, RFC1918, link-local, cloud metadata, CGNAT, IPv6-mapped IPv4, NAT64, 6to4, Teredo, disabled redirects, safe Git protocols, bounded output capture).
    - Optional OIDC and LDAP identity providers are external trust anchors: OIDC enforces discovery validation, PKCE (`S256`), browser-bound `state` cookies, `nonce`, strict asymmetric JWKS signature verification, `iss`/`aud`/`azp`/`exp`/`nbf`, `email_verified`, and FRG MFA enforcement; LDAP enforces RFC 4515 escaping, non-empty password binds, `baseObject` admin-group checks, and strict MFA/scope guards on HTTP Basic Auth fallback.
@@ -109,3 +128,11 @@ flowchart TD
 - Whoever controls a runner gets the secrets of the jobs it is given.
 - Weaknesses of git, the container runtime, the kernel, the identity provider and the browser.
 - Floods of traffic that fill the network connection.
+
+## Further reading
+
+See the [OWASP CI/CD Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/CI_CD_Security_Cheat_Sheet.html)
+for runner and pipeline isolation, [OWASP Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
+for credential lifecycle, [OWASP SSRF Prevention](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)
+for outbound filtering and [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html)
+for identity token validation.

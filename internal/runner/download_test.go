@@ -159,3 +159,62 @@ func TestUnpackLimits(t *testing.T) {
 		t.Errorf("shared budget: %v", err)
 	}
 }
+
+func TestArchiveDoesNotFollowWorkspaceLinks(t *testing.T) {
+	t.Parallel()
+	ws := t.TempDir()
+	root, err := os.OpenRoot(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir(".git", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile(".git/config", []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(".git", "tracked"); err != nil {
+		t.Skip(err)
+	}
+	if err := root.Symlink(".git/config", "alias"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"tracked/hooks/new", "sub/.GiT/config", ".GIT./config"} {
+		u := newUnpacker(t, ws, 1024, 10)
+		if u.unpack(".", bytes.NewReader(tgz(t, entry{name: name, body: "x"}))) == nil {
+			t.Errorf("unpacked %s", name)
+		}
+	}
+	gz, err := gzip.NewReader(bytes.NewReader(tgz(t, entry{name: "tracked/other", body: "x"}, entry{name: "alias", body: "changed"}, entry{name: "ok", body: "new"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gz.Close()
+	restoreWorkspace(root, gz)
+	for file, want := range map[string]string{".git/config": "original", "ok": "new"} {
+		if b, err := root.ReadFile(file); err != nil || string(b) != want {
+			t.Errorf("%s = %q, %v", file, b, err)
+		}
+	}
+	for _, name := range []string{".git/other", ".git/hooks/new"} {
+		if _, err := root.Stat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("unexpected file %s: %v", name, err)
+		}
+	}
+}
+
+func TestArchiveRejectsOversizeTrailer(t *testing.T) {
+	t.Parallel()
+	b := bytes.NewBuffer(tgz(t, entry{name: "file", body: "ok"}))
+	extra := gzip.NewWriter(b)
+	if _, err := extra.Write(make([]byte, 2<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := extra.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := newUnpacker(t, t.TempDir(), 1024, 10).unpack(".", b); err == nil {
+		t.Fatal("unverified oversized trailer accepted")
+	}
+}

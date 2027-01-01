@@ -133,13 +133,14 @@ func digits(code string) string {
 func (f *Forge) takeMFATry(ctx context.Context, userID int64) error {
 	if f.Store != nil {
 		ok, err := f.Store.TakeMFAAttempt(ctx, userID, maxTries, mfaWindow)
-		if err == nil {
-			if !ok {
-				f.AuditEvent(ctx, nil, "mfa.lockout", fmt.Sprintf("user:%d", userID), "denied", "", "too many failed MFA attempts")
-				return ErrTooManyTries
-			}
-			return nil
+		if err != nil {
+			return fmt.Errorf("cannot verify MFA attempt limit: %w", err)
 		}
+		if !ok {
+			f.AuditEvent(ctx, nil, "mfa.lockout", fmt.Sprintf("user:%d", userID), "denied", "", "too many failed MFA attempts")
+			return ErrTooManyTries
+		}
+		return nil
 	}
 	return f.mfaTries.take(userID)
 }

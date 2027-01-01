@@ -138,6 +138,16 @@ func runnerNeedsRepos(rn *store.Runner) bool {
 	return strings.EqualFold(rn.Executor, "shell") || needsRepos(rn.Labels) || needsRepos(rn.Reported) || needsRepos(rn.Extra)
 }
 
+// Approval permits scheduling fork code. It never grants access to a host
+// executor. Require a known container executor even on repo-bound runners.
+func acceptsFork(rn *store.Runner) bool {
+	switch rn.Executor {
+	case "docker", "podman", "kubernetes":
+		return !runnerNeedsRepos(rn) && !rn.Protected
+	}
+	return false
+}
+
 func hasLabels(rn *store.Runner, labels []string) bool {
 	return !slices.ContainsFunc(labels, func(l string) bool { return !slices.Contains(rn.Labels, l) })
 }
@@ -271,7 +281,12 @@ func hasFeatures(have, need []string) bool {
 
 func (f *Forge) mayTakeWithFeatures(rn *store.Runner, features []string) func(*store.QueuedJob) bool {
 	return func(q *store.QueuedJob) bool {
-		if !hasLabels(rn, q.Labels) || !f.serves(rn, q.Repo) || (rn.Protected && (!q.Protected || q.PRNumber != 0)) {
+		// Trust is bidirectional. Labels alone must never let a general
+		// runner consume a protected job, its cache, or its credentials.
+		if q.Protected != rn.Protected || (q.IsFork && !acceptsFork(rn)) {
+			return false
+		}
+		if !hasLabels(rn, q.Labels) || !f.serves(rn, q.Repo) || (rn.Protected && q.PRNumber != 0) {
 			return false
 		}
 		if features != nil && len(q.RequiredFeatures) > 0 && !hasFeatures(features, q.RequiredFeatures) {
@@ -279,6 +294,31 @@ func (f *Forge) mayTakeWithFeatures(rn *store.Runner, features []string) func(*s
 		}
 		return true
 	}
+}
+
+// CanDeliverJob rechecks eligibility after payload preparation. A runner's
+// repository list, trust settings or capabilities may have changed since claim.
+func (f *Forge) CanDeliverJob(ctx context.Context, rn *store.Runner, j *store.Job, fork bool) bool {
+	if rn == nil || !rn.Enabled || rn.Draining || j == nil || rn.ID != j.RunnerID {
+		return false
+	}
+	run, err := f.Store.RunByID(ctx, j.RunID)
+	if err != nil {
+		return false
+	}
+	repo, err := f.Store.RepoByID(ctx, run.RepoID)
+	if err != nil {
+		return false
+	}
+	q := store.QueuedJob{Repo: repo.FullName(), Labels: j.Labels, IsFork: fork || run.IsFork, PRNumber: run.PRNumber, Protected: run.Protected}
+	if !f.mayTakeWithFeatures(rn, nil)(&q) {
+		return false
+	}
+	if rn.Protected {
+		why, err := f.notProtected(ctx, repo, run)
+		return err == nil && why == ""
+	}
+	return true
 }
 
 // WaitForJob registers a runner waiting for work before it checks ClaimJob.
@@ -383,6 +423,12 @@ func (f *Forge) WaitingFor(ctx context.Context, r *store.Repo, run *store.Run, j
 		for _, rn := range runners {
 			switch {
 			case !hasLabels(rn, j.Labels):
+				continue
+			case run != nil && run.Protected && !rn.Protected:
+				closer(0, "protected branches and tags require a protected runner")
+				continue
+			case run != nil && run.IsFork && !acceptsFork(rn):
+				closer(0, "fork pull requests need a container runner without host socket access")
 				continue
 			case needServices && !rn.SupportsServices():
 				closer(0, "this job uses services:, which requires a docker, podman, or kubernetes runner")

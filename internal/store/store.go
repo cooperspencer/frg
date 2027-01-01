@@ -125,6 +125,19 @@ func (s *Store) Close() error {
 	return rerr
 }
 
+// readMigrationVersion rejects damaged histories even if the last version
+// happens to match this binary. Migrations are numbered consecutively from 1.
+func (s *Store) readMigrationVersion(version *int) error {
+	var count, first int
+	if err := s.db.QueryRow("SELECT COUNT(*), COALESCE(MIN(version),1), COALESCE(MAX(version),0) FROM schema_migrations").Scan(&count, &first, version); err != nil {
+		return err
+	}
+	if first != 1 || count != *version {
+		return errors.New("inconsistent migration history")
+	}
+	return nil
+}
+
 func (s *Store) migrate(path string) (err error) {
 	defer func() {
 		if err != nil {
@@ -135,7 +148,7 @@ func (s *Store) migrate(path string) (err error) {
 		return err
 	}
 	var cur int
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&cur); err != nil {
+	if err := s.readMigrationVersion(&cur); err != nil {
 		return err
 	}
 	if cur > len(migrations) {
@@ -171,7 +184,7 @@ func (s *Store) migrate(path string) (err error) {
 					time.Sleep(50 * time.Millisecond)
 				}
 				// Re-read schema version under the lock.
-				if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&cur); err != nil {
+				if err := s.readMigrationVersion(&cur); err != nil {
 					return err
 				}
 				if cur > len(migrations) {
@@ -327,7 +340,17 @@ type User struct {
 	// Grant limits what this user may do when they authenticated with an
 	// access token; nil (SSH, the TUI) means the user's own permissions.
 	Grant *Grant
+	// Kept private so user responses never serialize credential identifiers.
+	pushTokenHash      string
+	tokenExpires       time.Time
+	pushKeyFingerprint string
 }
+
+// TokenExpiry bounds long-lived sessions authorized by a personal token.
+func (u *User) TokenExpiry() time.Time { return u.tokenExpires }
+
+// PushCredential identifies the credential to recheck in pre-receive.
+func (u *User) PushCredential() (string, string) { return u.pushTokenHash, u.pushKeyFingerprint }
 
 const (
 	userCols             = `id, name, full_name, email, email_notifications, is_admin, is_org, suspended, suspended_at, created_at`
@@ -345,10 +368,15 @@ func (s *Store) userSelectCols() string {
 	return userCols
 }
 
-func scanUser(sc interface{ Scan(...any) error }) (*User, error) {
+// Authentication queries read the credential and its user's current roles
+// in the same SQLite snapshot, with credential fields after the user columns.
+const authUserCols = `u.id,u.name,u.full_name,u.email,u.email_notifications,u.is_admin,u.is_org,u.suspended,u.suspended_at,u.created_at`
+
+func scanUser(sc interface{ Scan(...any) error }, extra ...any) (*User, error) {
 	var u User
 	var ts, suspAt int64
-	if err := sc.Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &u.Suspended, &suspAt, &ts); err != nil {
+	fields := []any{&u.ID, &u.Name, &u.FullName, &u.Email, &u.EmailNotifications, &u.IsAdmin, &u.IsOrg, &u.Suspended, &suspAt, &ts}
+	if err := sc.Scan(append(fields, extra...)...); err != nil {
 		return nil, notFound(err)
 	}
 	if suspAt > 0 {
@@ -831,30 +859,21 @@ func (s *Store) UserByFingerprint(ctx context.Context, fp string) (*User, error)
 }
 
 func (s *Store) UserAndKeyByFingerprint(ctx context.Context, fp string) (*User, *SSHKey, error) {
-	var u User
 	var k SSHKey
-	var emailNotif, adm, org, susp int
-	var uts, kts, suspAt int64
-	err := s.read.QueryRowContext(ctx, `SELECT u.id, u.name, u.full_name, u.email, u.email_notifications, u.is_admin, u.is_org, u.suspended, u.suspended_at, u.created_at,
+	var kts int64
+	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+authUserCols+`,
 		k.id, k.user_id, k.title, k.fingerprint, k.public_key, k.access, k.created_at
-		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp).
-		Scan(&u.ID, &u.Name, &u.FullName, &u.Email, &emailNotif, &adm, &org, &susp, &suspAt, &uts,
-			&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &kts)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil, ErrNotFound
-	}
+		FROM users u JOIN ssh_keys k ON k.user_id=u.id WHERE k.fingerprint=?`, fp),
+		&k.ID, &k.UserID, &k.Title, &k.Fingerprint, &k.PublicKey, &k.Access, &kts)
 	if err != nil {
 		return nil, nil, err
 	}
-	if susp != 0 {
+	if u.Suspended || u.IsOrg {
 		return nil, nil, ErrAccountSuspended
 	}
-	u.EmailNotifications, u.IsAdmin, u.IsOrg, u.Suspended, u.CreatedAt = emailNotif != 0, adm != 0, org != 0, false, time.Unix(uts, 0)
-	if suspAt > 0 {
-		u.SuspendedAt = time.Unix(suspAt, 0)
-	}
+	u.pushKeyFingerprint = k.Fingerprint
 	k.CreatedAt = time.Unix(kts, 0)
-	return &u, &k, nil
+	return u, &k, nil
 }
 
 // Compact rewrites the database file and truncates the WAL so that deleted or

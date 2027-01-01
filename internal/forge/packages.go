@@ -421,6 +421,9 @@ func (f *Forge) PackageAccess(ctx context.Context, a PkgActor, owner *store.User
 }
 
 func (f *Forge) packageAccessWithGrant(ctx context.Context, a PkgActor, owner *store.User, repo *store.Repo) store.Access {
+	if a.User != nil && (a.User.Suspended || a.User.IsOrg) {
+		return store.AccessNone
+	}
 	if a.User != nil && a.User.Grant != nil {
 		g := a.User.Grant
 		// tokens: limited by the packages scope and their repositories, but

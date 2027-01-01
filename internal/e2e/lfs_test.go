@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/cooperspencer/frg/internal/sshd"
 	gossh "golang.org/x/crypto/ssh"
@@ -212,6 +213,10 @@ func TestLFS(t *testing.T) {
 		if out, err = sshRun(f.Cfg.SSH.Listen, "git-lfs-authenticate admin/assets.git download", signer); err == nil || !strings.Contains(err.Error(), "connect") {
 			break
 		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("git-lfs-authenticate over SSH: %v", err)
 	}
 	var auth struct {
 		Href   string

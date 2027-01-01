@@ -215,6 +215,7 @@ func (m *mockOIDC) handleToken(w http.ResponseWriter, r *http.Request) {
 		"iat":                now.Unix(),
 		"nonce":              nonce,
 		"email":              email,
+		"email_verified":     true,
 		"name":               name,
 		"preferred_username": pref,
 	}
@@ -279,6 +280,7 @@ func TestWebOIDCLogin(t *testing.T) {
 			Name:         "sso",
 			DisplayName:  "Company SSO",
 			Issuer:       idp.srv.URL,
+			AutoRegister: new(true),
 			ClientID:     "frg-client",
 			ClientSecret: "client-secret",
 			AdminGroup:   "frg-admins",
@@ -452,6 +454,7 @@ func TestWebOIDCLogin(t *testing.T) {
 	// Account linking: admin links via POST /link (GET ?link=1 is refused), bob cannot hijack it, unlinking ends its session
 	idp.mu.Lock()
 	idp.sub = "oidc-sub-admin-link"
+	idp.groups = []string{"frg-admins"}
 	idp.email = "admin@corp.example"
 	idp.prefUser = "admin-sso"
 	idp.mu.Unlock()
@@ -504,8 +507,8 @@ func TestWebOIDCLogin(t *testing.T) {
 	if _, err := e.f.Store.LinkExternalIdentity(ctx, e.admin.ID, "oidc:sso", "oidc-sub-last-admin", "admin@example.com"); err != nil {
 		t.Fatal(err)
 	}
-	if code, _, _ := e.browser(t).get("/-/auth/oidc/sso"); code != 200 {
-		t.Fatalf("last admin login: %d", code)
+	if code, _, _ := e.browser(t).get("/-/auth/oidc/sso"); code != 403 {
+		t.Fatalf("login with stale admin privileges: %d", code)
 	}
 	if u, _ := e.f.Store.UserByID(ctx, e.admin.ID); !u.IsAdmin {
 		t.Error("admin_group sync stripped the last site admin!")
@@ -533,6 +536,7 @@ type mockLDAPServer struct {
 	sawEmptyUserBind   bool
 	lastSearchValue    string
 	forceMultipleMatch bool
+	failGroupSearch    bool
 }
 
 func newMockLDAPServer(t *testing.T, serviceDN, servicePW string, users []mockLDAPUser) *mockLDAPServer {
@@ -662,6 +666,10 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 			// Expect equalityMatch [3] (or inside AND [0])
 			uidVal := extractEqFilter(flt, "uid")
 			s.mu.Lock()
+			if s.failGroupSearch && uidVal == "" {
+				s.mu.Unlock()
+				return
+			}
 			s.lastSearchValue = uidVal
 			multi := s.forceMultipleMatch
 			var matched []mockLDAPUser
@@ -751,6 +759,7 @@ func TestWebLDAPLogin(t *testing.T) {
 		c.Auth.LDAP = config.LDAPConfig{
 			Enabled:      true,
 			URL:          dir.url(),
+			AutoRegister: new(true),
 			BindDN:       "cn=bind,dc=example,dc=com",
 			BindPassword: "bind-secret",
 			UserBaseDN:   "ou=people,dc=example,dc=com",
@@ -818,6 +827,19 @@ func TestWebLDAPLogin(t *testing.T) {
 	if carol, err := e.f.Store.UserByName(ctx, "carol"); err != nil || !carol.IsAdmin {
 		t.Fatalf("carol should be site admin: %+v, err=%v", carol, err)
 	}
+
+	// A directory error must not grant a new session with stale administrator rights.
+	dir.mu.Lock()
+	dir.users[1].MemberOf = nil
+	dir.failGroupSearch = true
+	dir.mu.Unlock()
+	if code, _, _ := e.browser(t).post("/-/login", "do", "ldap", "username", "carol", "password", "carol-password"); code != 403 {
+		t.Fatalf("LDAP group lookup failure: %d", code)
+	}
+	dir.mu.Lock()
+	dir.users[1].MemberOf = []string{adminGroup}
+	dir.failGroupSearch = false
+	dir.mu.Unlock()
 
 	// Multiple search matches must be rejected
 	dir.mu.Lock()

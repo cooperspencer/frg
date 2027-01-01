@@ -36,6 +36,7 @@ type env struct {
 func setup(t *testing.T) *env {
 	t.Helper()
 	cfg := config.Default()
+	cfg.AnonymousRead = true // exercise public and private visibility in this fixture
 	cfg.DataDir = t.TempDir()
 	cfg.CI.StaleSeconds = 30
 	cfg.CI.RunnerRepos = map[string][]string{
@@ -99,6 +100,30 @@ func git(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// A separate, repo-bound test runner for trusted fixtures only.
+func startProtectedRunner(t *testing.T, f *forge.Forge, url string, repo *store.Repo) {
+	t.Helper()
+	ctx := t.Context()
+	token, err := f.Store.CreateScopedRunner(ctx, "test-protected", store.RunnerScopeRepo, 0, repo.ID, []string{"shell"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := f.Store.RunnerByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.SetRunnerProtected(ctx, rn.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	r, err := runner.New(runner.Config{Server: url, Token: token, Executor: "shell", WorkDir: t.TempDir(), Labels: []string{"shell"}, Concurrency: 1}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	t.Cleanup(func() { <-done })
 }
 
 func (e *env) startRunner(t *testing.T, labels ...string) context.CancelFunc {

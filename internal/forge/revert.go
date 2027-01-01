@@ -116,7 +116,7 @@ func (f *Forge) prCommit(ctx context.Context, r *store.Repo, i *store.Issue, don
 }
 
 func (f *Forge) apply(ctx context.Context, actor *store.User, r *store.Repo, opt RevertOptions, ch change) (*RevertResult, error) {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return nil, ErrForbidden
 	}
 	if r.Mirror {

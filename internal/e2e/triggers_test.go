@@ -684,6 +684,7 @@ func TestCrossProjectTriggersAuthForkAndSecrets(t *testing.T) {
 	if err := e.f.SetRepoSecret(ctx, e.owner, downstream, "PROD_SECRET", "prod-only-val", &prot); err != nil {
 		t.Fatal(err)
 	}
+	startProtectedRunner(t, e.f, e.srv.URL, downstream)
 	// Protect downstream's main branch so only admin pushes count as protected.
 	if err := e.f.SetProtection(ctx, e.owner, downstream, protect.Rule{Pattern: "main", Push: "admin"}); err != nil {
 		t.Fatal(err)
@@ -838,8 +839,7 @@ jobs:
 name: child
 jobs:
   check:
-    image: shell
-    runs-on: shell
+    image: alpine:3
     secrets: [UPSTREAM_SECRET]
     steps:
       - echo "SECRET=[$UPSTREAM_SECRET]"
@@ -859,6 +859,8 @@ jobs:
 	if err != nil || len(fcRuns) != 1 {
 		t.Fatalf("Dispatch fork child: %v %v", fcRuns, err)
 	}
+	client := &env{t: t, f: e.f, srv: e.srv, admin: e.owner}
+	payload := client.finishFork(upstream, fcRuns[0].Number+1)
 	fcParent := e.waitRun(upstream.ID, fcRuns[0].ID)
 	if fcParent.Status != store.StatusSuccess {
 		t.Fatalf("fork child parent status = %s, want success", fcParent.Status)
@@ -868,9 +870,7 @@ jobs:
 	if !fcChildRun.IsFork || fcChildRun.PRNumber != 2 {
 		t.Fatalf("fork child did not inherit fork/PR metadata: %+v", fcChildRun)
 	}
-	fcChildJobs, _ := e.f.Store.Jobs(ctx, fcChildRun.ID)
-	fcLog, _ := e.f.Logs.Read(fcChildJobs[0].ID)
-	if strings.Contains(string(fcLog), "top-secret-upstream") || !strings.Contains(string(fcLog), "SECRET=[]") {
-		t.Fatalf("SECURITY FAILURE: fork PR child pipeline received secrets!\n%s", fcLog)
+	if payload.RunID != fcChildRun.ID || len(payload.Secrets) > 0 {
+		t.Fatal("expected secret-free child assignment")
 	}
 }

@@ -94,6 +94,10 @@ func (f *Forge) SetAdmin(ctx context.Context, actor, u *store.User, on bool) err
 	if err := f.Store.SetAdmin(ctx, u.ID, on); err != nil {
 		return err
 	}
+	if u.IsAdmin != on {
+		f.revokeUserSessions(u.ID)
+		f.CloseUserDebugSessions(u.ID)
+	}
 	u.IsAdmin = on
 	f.audited(ctx, actor, "user.set_admin", u.Name, "admin=%v", on)
 	return nil
@@ -102,7 +106,10 @@ func (f *Forge) SetAdmin(ctx context.Context, actor, u *store.User, on bool) err
 // canAddKeys: keys are ways into an account, so only its user and site admins
 // add them. Organizations don't sign in.
 func canAddKeys(actor, u *store.User) error {
-	if actor == nil || u == nil || (actor.Grant != nil && len(actor.Grant.Repos) > 0) || (actor.ID != u.ID && !actor.SiteAdmin()) {
+	if actor == nil || actor.Suspended || actor.IsOrg || u == nil || (actor.Grant != nil && len(actor.Grant.Repos) > 0) || (actor.ID != u.ID && !actor.SiteAdmin()) {
+		return ErrForbidden
+	}
+	if actor.Grant != nil && !actor.Grant.Full && !actor.SiteAdmin() {
 		return ErrForbidden
 	}
 	if u.IsOrg {
@@ -137,7 +144,7 @@ func (f *Forge) CanManageRunner(ctx context.Context, actor *store.User, rn *stor
 		if err != nil {
 			return false
 		}
-		return f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+		return actor.CanWriteScope(store.ScopeAdmin) && f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
 	}
 	return false
 }
@@ -198,7 +205,7 @@ func (f *Forge) CreateOrgRunner(ctx context.Context, actor, org *store.User, nam
 
 // CreateRepoRunner registers a project-scoped runner (repo admins or site admins).
 func (f *Forge) CreateRepoRunner(ctx context.Context, actor *store.User, repo *store.Repo, name string, labels []string, protected bool) (string, error) {
-	if f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
 		return "", ErrForbidden
 	}
 	tok, err := f.Store.CreateScopedRunner(ctx, name, store.RunnerScopeRepo, 0, repo.ID, labels)
@@ -241,7 +248,7 @@ func (f *Forge) CreateRunnerRegToken(ctx context.Context, actor *store.User, sco
 		if repo == nil {
 			return "", nil, ErrNotFound
 		}
-		if f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+		if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
 			return "", nil, ErrForbidden
 		}
 		repoID = repo.ID

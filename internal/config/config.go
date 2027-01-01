@@ -86,7 +86,7 @@ type Config struct {
 	AllowFirstAdmin bool `yaml:"allow_first_admin"`
 	// AnonymousRead allows unauthenticated access to public repositories and
 	// packages. When false (and registration is off), unknown SSH keys are
-	// refused at login and every HTTP request needs a token.
+	// refused at login and repository access requires authentication.
 	AnonymousRead bool `yaml:"anonymous_read"`
 	// InitialAdminKeys are authorized_keys lines granted an admin account
 	// (InitialAdminName) on first start.
@@ -291,9 +291,9 @@ func (p OIDCProvider) EffectiveGroupsClaim() string {
 	return "groups"
 }
 
-// AutoRegisterEnabled reports whether unknown OIDC users are provisioned automatically (default true).
+// AutoRegisterEnabled reports whether unknown OIDC users are provisioned automatically (opt-in).
 func (p OIDCProvider) AutoRegisterEnabled() bool {
-	return p.AutoRegister == nil || *p.AutoRegister
+	return p.AutoRegister != nil && *p.AutoRegister
 }
 
 // LDAPConfig configures optional LDAPv3 authentication.
@@ -346,9 +346,9 @@ func (l LDAPConfig) EffectiveNameAttr() string {
 	return "cn"
 }
 
-// AutoRegisterEnabled reports whether unknown LDAP users are provisioned automatically (default true).
+// AutoRegisterEnabled reports whether unknown LDAP users are provisioned automatically (opt-in).
 func (l LDAPConfig) AutoRegisterEnabled() bool {
-	return l.AutoRegister == nil || *l.AutoRegister
+	return l.AutoRegister != nil && *l.AutoRegister
 }
 
 // Hard upper bounds for interactive job debugging configuration.
@@ -372,11 +372,11 @@ func (c *Config) ByInstallation() map[string]*int {
 }
 
 func Default() *Config {
-	c := &Config{Name: "frg", DataDir: "./data", AnonymousRead: true, InitialAdminName: "admin"}
+	c := &Config{Name: "frg", DataDir: "./data", InitialAdminName: "admin"}
 	c.SSH.Listen = ":23231"
 	c.SSH.PublicAddr = "localhost:23231"
 	c.SSH.IdleTimeout = 1800
-	c.HTTP.Listen = ":23232"
+	c.HTTP.Listen = "127.0.0.1:23232"
 	c.HTTP.PublicURL = "http://localhost:23232"
 	c.Git.MaxPackMB = 512
 	c.Git.TimeoutSeconds = 900
@@ -617,9 +617,13 @@ func Load(path string) (*Config, error) {
 	if c.CI.StaleSeconds < 0 || c.CI.MaxArtifactMB < 0 || c.CI.MaxLogMB < 0 || c.LFS.MaxObjectMB < 0 {
 		return nil, errors.New("config: ci.stale_seconds, ci.max_artifact_mb, ci.max_log_mb, and lfs.max_object_mb can't be negative")
 	}
-	if c.HTTP.PublicURL != "" {
-		if pu, err := url.Parse(c.HTTP.PublicURL); err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Host == "" {
-			return nil, fmt.Errorf("config: http.public_url must be a valid http:// or https:// URL, got %q", c.HTTP.PublicURL)
+	if c.HTTP.PublicURL != "" || c.Web.Enabled {
+		pu, err := url.Parse(c.HTTP.PublicURL)
+		if err != nil || (pu.Scheme != "http" && pu.Scheme != "https") || pu.Hostname() == "" || pu.User != nil || pu.RawQuery != "" || pu.ForceQuery || pu.Fragment != "" {
+			return nil, errors.New("config: http.public_url must be an HTTP(S) URL without credentials, query or fragment")
+		}
+		if (c.Web.Enabled || len(c.Auth.OIDC) > 0) && pu.Scheme != "https" && !strings.EqualFold(pu.Hostname(), "localhost") && !net.ParseIP(pu.Hostname()).IsLoopback() {
+			return nil, errors.New("config: web sign-in requires an HTTPS http.public_url outside loopback")
 		}
 	}
 	if c.Packages.MaxBlobMB < 0 || c.Packages.MaxOwnerBytes < 0 || c.Packages.MaxTotalBytes < 0 || c.Packages.KeepDays < 0 || c.Packages.KeepVersions < 0 {
@@ -736,8 +740,9 @@ func (c *Config) loadAndValidateAuth() error {
 			seen[key] = true
 			p.Issuer = strings.TrimSpace(p.Issuer)
 			u, err := url.Parse(p.Issuer)
-			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-				return fmt.Errorf("config: auth.oidc[%q].issuer must be an http:// or https:// URL", p.Name)
+			if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+				(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+				return fmt.Errorf("config: auth.oidc[%q].issuer requires HTTPS without credentials, query or fragment (HTTP only on a loopback IP)", p.Name)
 			}
 			p.ClientID = strings.TrimSpace(p.ClientID)
 			if p.ClientID == "" {
@@ -775,6 +780,9 @@ func (c *Config) loadAndValidateAuth() error {
 		u, err := url.Parse(l.URL)
 		if err != nil || (u.Scheme != "ldap" && u.Scheme != "ldaps") || u.Hostname() == "" {
 			return errors.New("config: auth.ldap.url must be an ldap:// or ldaps:// URL with a host")
+		}
+		if u.Scheme == "ldap" && !l.StartTLS && !net.ParseIP(u.Hostname()).IsLoopback() {
+			return errors.New("config: auth.ldap requires LDAPS or StartTLS outside loopback")
 		}
 		if l.StartTLS && u.Scheme == "ldaps" {
 			return errors.New("config: auth.ldap.starttls cannot be used with ldaps://")
@@ -1023,7 +1031,7 @@ ssh:
   listen: ":23231"
   public_addr: "git.example.com:23231"
 http:
-  listen: ":23232"
+  listen: "127.0.0.1:23232"
   public_url: "https://git.example.com"
 tui:
   enabled: true          # the terminal UI over SSH; false leaves git and the SSH commands
@@ -1035,8 +1043,8 @@ allow_first_admin: false
 allow_registration: false
 # Let clients without a registered key / token read public repositories and
 # packages. With false (and registration off) the SSH server refuses unknown
-# keys at login, and HTTP requires a token for everything.
-anonymous_read: true
+# keys at login. Repository and package access require authentication.
+anonymous_read: false
 initial_admin_keys:
   - "ssh-ed25519 AAAA... you@laptop"
 initial_admin_name: admin   # rename later with: ssh host user rename NEW
@@ -1120,7 +1128,7 @@ smtp:
 #       client_id: "frg-client-id"
 #       client_secret_file: /etc/frg/oidc-sso.secret   # or client_secret / FRG_AUTH_OIDC_SSO_CLIENT_SECRET
 #       scopes: ["openid", "profile", "email"]         # default
-#       auto_register: true                            # create accounts on first sign-in (default true)
+#       auto_register: false                           # opt in to create accounts on first sign-in
 #       admin_group: "frg-admins"                      # optional: sync site admin flag from groups claim
 #       groups_claim: "groups"                         # default
 #   ldap:
@@ -1136,7 +1144,7 @@ smtp:
 #     email_attr: "mail"
 #     name_attr: "cn"
 #     admin_group_dn: "cn=frg-admins,ou=groups,dc=example,dc=com"
-#     auto_register: true
+#     auto_register: false
 `
 
 // RegistryHost is the host[:port] of the container registry (the HTTP public

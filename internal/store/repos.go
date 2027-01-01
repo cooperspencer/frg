@@ -128,6 +128,9 @@ func (s *Store) DeleteRepo(ctx context.Context, id int64) error {
 
 // VisibleRepos lists repositories the user can read (nil user = anonymous).
 func (s *Store) VisibleRepos(ctx context.Context, u *User) ([]*Repo, error) {
+	if u != nil && (u.Suspended || u.IsOrg) {
+		return nil, nil
+	}
 	q := repoSelect + ` WHERE r.private=0`
 	args := []any{}
 	if u != nil {
@@ -278,7 +281,7 @@ func (s *Store) CanCreateIn(ctx context.Context, u *User, owner *User) bool {
 	if u == nil {
 		return false
 	}
-	if !u.Grant.CoversOwner(owner.Name) {
+	if !u.CanWriteScope(ScopeAdmin) || !u.Grant.CoversOwner(owner.Name) {
 		return false
 	}
 	if u.SiteAdmin() || u.ID == owner.ID {

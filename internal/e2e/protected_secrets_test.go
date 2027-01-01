@@ -50,6 +50,7 @@ func TestProtectedSecrets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	startProtectedRunner(t, f, e.srv.URL, r)
 	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
 	bobTok, _ := f.Store.CreateAccessToken(ctx, bob.ID, "t")
 	must := func(err error) {
@@ -153,16 +154,26 @@ func TestProtectedSecrets(t *testing.T) {
 	e.pushAs(t, work, "admin", e.token, "admin/app", "v2")
 	next("an annotated tag of an admin", "")
 
+	retryDenied := func(reason string) {
+		t.Helper()
+		old, err := f.Store.RunByNumber(ctx, r.ID, 2)
+		must(err)
+		if err := f.RerunRun(ctx, bob, r, old, false); err == nil || !strings.Contains(err.Error(), reason) {
+			t.Fatalf("protected rerun: %v", err)
+		}
+		got, err := f.JobSecrets(ctx, r, old, []string{"TOKEN"})
+		if err != nil || len(got.Values) > 0 || !strings.Contains(got.Reason, reason) {
+			t.Errorf("withheld: %+v %v", got, err)
+		}
+	}
 	// the rules count when the job starts
 	must(f.RemoveProtection(ctx, e.admin, r, "main"))
-	rerun(2)
-	check("a rerun after the protection is gone", 2, "people with write access can change branch main by themselves")
+	retryDenied("people with write access can change branch main by themselves")
 	must(f.SetProtection(ctx, e.admin, r, protect.Rule{Pattern: "main", Push: protect.PushAdmin, AllowForce: true}))
 	git(t, work, "commit", "-q", "--amend", "--allow-empty", "-m", "another history")
 	e.pushAs(t, work, "admin", e.token, "admin/app", "main")
 	next("a push of an admin", "")
-	rerun(2)
-	check("a rerun of a commit that is gone from the branch", 2, "isn't on branch main")
+	retryDenied("isn't on branch main")
 
 	// what a run gets, without a runner
 	run, _ := f.Store.RunByNumber(ctx, r.ID, n)
@@ -205,6 +216,7 @@ func TestProtectSecretsEverywhere(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	startProtectedRunner(t, f, e.srv.URL, r)
 	bob, _ := f.Store.CreateUser(ctx, "bob", false, false)
 	f.SetCollaborator(ctx, e.admin, r, "bob", "write")
 	cli := func(u *store.User, in string, line ...string) string {

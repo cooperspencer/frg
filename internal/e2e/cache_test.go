@@ -239,6 +239,7 @@ jobs:
 		t.Fatalf("unprotected branch run:\n%s", logUnprot)
 	}
 
+	startProtectedRunner(t, f, e.srv.URL, repo)
 	// 2. Admin pushes protected main: MUST NOT read unprotected-poison's cache!
 	git(t, work, "checkout", "-q", "main")
 	e.pushAs(t, work, "admin", e.token, "admin/app", "main")
@@ -289,12 +290,12 @@ jobs:
 	if c := e.api("POST", "/api/v1/repos/admin/app/runs/3/approve", nil, nil); c != 202 {
 		t.Fatalf("approve fork run: %d", c)
 	}
-	rFork := e.waitRun("admin/app", 3, store.StatusSuccess)
-	logFork := e.readJobLog(t, rFork.Jobs[0].ID)
-	// Fork must NOT read protected branch's cache either!
-	if !strings.Contains(logFork, "RESTORED=none") || !strings.Contains(logFork, "cache saved") {
-		t.Fatalf("fork PR run:\n%s", logFork)
+	p := e.finishFork(repo, 3)
+	if p.Cache == nil || !strings.HasSuffix(p.Cache.Write, ":fork-1") ||
+		len(p.Cache.Read) != 1 || p.Cache.Read[0] != p.Cache.Write {
+		t.Fatalf("fork cache crossed trust boundaries: %+v", p.Cache)
 	}
+	e.waitRun("admin/app", 3, store.StatusSuccess)
 
 	// 4. Protected main runs again (manual trigger): MUST hit protected main's clean cache,
 	//    NEVER seeing POISONED_BY_FORK or unprotected-poison!

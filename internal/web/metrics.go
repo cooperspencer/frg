@@ -140,6 +140,13 @@ func (m *metrics) write(w *bufio.Writer, c *store.Counts, sec forge.SecurityMetr
 		p.sampleInt("frg_ci_runs", int64(c.Runs[st]), "status", st)
 	}
 	p.oneInt("frg_ssh_connections_active", "gauge", "Currently open SSH connections.", sec.SSHActive)
+	var draining int64
+	if sec.Draining {
+		draining = 1
+	}
+	p.oneInt("frg_draining", "gauge", "Whether the server is shutting down.", draining)
+	p.family("frg_audit_write_failures_total", "counter", "Audit events that could not be persisted in SQLite.")
+	p.sampleUint("frg_audit_write_failures_total", sec.AuditFailures)
 	if len(sec.AuthEvents) > 0 {
 		p.family("frg_auth_events_total", "counter", "Security authentication audit events by kind and outcome.")
 		keys := make([]string, 0, len(sec.AuthEvents))

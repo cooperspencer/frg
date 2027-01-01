@@ -480,11 +480,11 @@ func (s *Store) RunnerSeen(ctx context.Context, id int64, version string, labels
 // markers ("shell", "docker-socket") are sticky once observed so a compromised
 // runner cannot downgrade its reported capabilities to bypass repository
 // allowlists.
-func (s *Store) RunnerSeenMeta(ctx context.Context, id int64, m RunnerMeta) {
+func (s *Store) RunnerSeenMeta(ctx context.Context, id int64, m RunnerMeta) error {
 	every := int64(RunnerSeenEvery / time.Second)
 	labels := strings.Join(m.Labels, ",")
 	features := strings.Join(m.Features, ",")
-	s.db.ExecContext(ctx, `UPDATE runners
+	_, err := s.db.ExecContext(ctx, `UPDATE runners
 		SET last_seen=?1, version=?2,
 			labels=trim(
 				CASE WHEN (',' || labels || ',') LIKE '%,shell,%' AND (',' || ?3 || ',') NOT LIKE '%,shell,%' THEN 'shell,' ELSE '' END ||
@@ -495,6 +495,7 @@ func (s *Store) RunnerSeenMeta(ctx context.Context, id int64, m RunnerMeta) {
 			concurrency=?8, max_memory=?9, max_cpus=?10
 		WHERE id=?11 AND (last_seen<=?1-?12 OR version<>?2 OR labels<>?3 OR features<>?4 OR os<>?5 OR arch<>?6 OR executor<>?7 OR concurrency<>?8 OR max_memory<>?9 OR max_cpus<>?10)`,
 		now(), m.Version, labels, features, m.OS, m.Arch, m.Executor, m.Concurrency, m.MaxMemory, m.MaxCPUs, id, every)
+	return err
 }
 
 // RotateRunnerToken generates a new bearer token for runner id, immediately
@@ -1247,6 +1248,7 @@ type QueuedJob struct {
 	Repo              string // owner/name
 	Labels            []string
 	RequiredFeatures  []string
+	IsFork            bool
 	Protected         bool // the run started on a protected branch or tag
 	PRNumber          int64
 }
@@ -1267,7 +1269,7 @@ func (s *Store) QueuedJobsNear(ctx context.Context, run *Run) ([]QueuedJob, erro
 }
 
 func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob) bool, where string, args ...any) ([]QueuedJob, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, j.req_features, p.protected, p.pr_number
+	rows, err := s.read.QueryContext(ctx, `SELECT j.id, j.run_id, p.repo_id, u.name || '/' || r.name, j.labels, j.req_features, p.protected, p.pr_number, p.is_fork
 		FROM jobs j JOIN pipeline_runs p ON p.id=j.run_id JOIN repos r ON r.id=p.repo_id JOIN users u ON u.id=r.owner_id
 		WHERE j.status='queued' AND j.trigger_json='' AND `+groupReady+`
 		AND (j.environment='' OR (j.environment_id IS NOT NULL AND NOT EXISTS (
@@ -1285,7 +1287,7 @@ func (s *Store) queuedJobs(ctx context.Context, limit int, match func(*QueuedJob
 	for rows.Next() {
 		var q QueuedJob
 		var labels, reqFeats string
-		if err := rows.Scan(&q.ID, &q.RunID, &q.RepoID, &q.Repo, &labels, &reqFeats, &q.Protected, &q.PRNumber); err != nil {
+		if err := rows.Scan(&q.ID, &q.RunID, &q.RepoID, &q.Repo, &labels, &reqFeats, &q.Protected, &q.PRNumber, &q.IsFork); err != nil {
 			return nil, err
 		}
 		q.Labels, q.RequiredFeatures = splitList(labels), splitList(reqFeats)
@@ -1316,7 +1318,7 @@ func (s *Store) AssignJob(ctx context.Context, runnerID, jobID int64) (*Job, err
  AND (resource_key='' OR NOT EXISTS (
   SELECT 1 FROM jobs rl WHERE rl.archived=0 AND rl.status='running' AND rl.resource_key=jobs.resource_key
  ))
- AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, runnerID, t, t, jobID, runnerID)
+ AND EXISTS(SELECT 1 FROM runners WHERE id=? AND enabled=1 AND draining=0) AND EXISTS(SELECT 1 FROM pipeline_runs p WHERE p.id=jobs.run_id AND `+groupReady+`)`, runnerID, runnerID, t, t, jobID, runnerID)
 	if err != nil {
 		return nil, err
 	}

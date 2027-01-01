@@ -57,6 +57,9 @@ func (f *Forge) Ready(ctx context.Context) error {
 		return errors.New("readiness check timed out")
 	}
 	defer r.unlock()
+	if r.draining.Load() {
+		return errors.New("server is shutting down")
+	}
 	if time.Since(r.at) < readyFor {
 		return r.last
 	}
@@ -101,6 +104,9 @@ func (f *Forge) Ready(ctx context.Context) error {
 		f.Log.Info().Msg("ready again")
 	}
 	r.at = time.Now()
+	if r.draining.Load() {
+		return errors.New("server is shutting down")
+	}
 	return r.last
 }
 

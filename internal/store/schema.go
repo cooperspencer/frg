@@ -1323,4 +1323,27 @@ CREATE TABLE recent_pushes (
 CREATE INDEX recent_pushes_repo ON recent_pushes(repo_id);
 CREATE INDEX recent_pushes_age ON recent_pushes(created_at);
 `,
+	// 55: key downgrades must permanently invalidate browser credentials.
+	// Role transitions require a fresh sign-in and newly authorized tokens.
+	`
+-- Give legacy automation one rotation window. Never extend a finite expiry.
+UPDATE access_tokens SET expires_at=unixepoch('now','+90 days') WHERE expires_at=0;
+UPDATE access_tokens SET expires_at=unixepoch('now','+1 year') WHERE expires_at>unixepoch('now','+1 year');
+DELETE FROM web_sessions WHERE ssh_key_id IN (SELECT id FROM ssh_keys WHERE access NOT IN ('','full'));
+DELETE FROM web_logins WHERE ssh_key_id IN (SELECT id FROM ssh_keys WHERE access NOT IN ('','full'));
+CREATE TRIGGER revoke_downgraded_key AFTER UPDATE OF access ON ssh_keys
+WHEN NEW.access NOT IN ('','full')
+BEGIN
+	DELETE FROM web_sessions WHERE ssh_key_id=NEW.id;
+	DELETE FROM web_logins WHERE ssh_key_id=NEW.id;
+END;
+CREATE TRIGGER revoke_role_credentials AFTER UPDATE OF is_admin ON users
+WHEN NEW.is_admin <> OLD.is_admin
+BEGIN
+	DELETE FROM web_sessions WHERE user_id=NEW.id;
+	DELETE FROM web_logins WHERE ssh_key_id IN (SELECT id FROM ssh_keys WHERE user_id=NEW.id);
+	DELETE FROM oidc_states WHERE link_user_id=NEW.id;
+	DELETE FROM access_tokens WHERE user_id=NEW.id;
+END;
+`,
 }

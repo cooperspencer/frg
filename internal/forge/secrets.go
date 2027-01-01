@@ -171,12 +171,12 @@ func (f *Forge) SecretKeyID() string { return f.box.ID() }
 // ------------------------------------------------------------- permissions
 
 func (f *Forge) canManageRepoSecrets(ctx context.Context, actor *store.User, r *store.Repo) bool {
-	return actor != nil && f.Store.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+	return actor.CanWriteScope(store.ScopeAdmin) && f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
 }
 
 // CanManageOwnerSecrets: site admins, the user themself, or an org's owners.
 func (f *Forge) CanManageOwnerSecrets(ctx context.Context, actor, owner *store.User) bool {
-	if actor == nil || !actor.Grant.CoversOwner(owner.Name) {
+	if !actor.CanWriteScope(store.ScopeAdmin) || owner == nil || !actor.Grant.CoversOwner(owner.Name) {
 		return false
 	}
 	if owner.IsOrg {
@@ -368,7 +368,7 @@ func (f *Forge) JobSecrets(ctx context.Context, r *store.Repo, run *store.Run, n
 
 func (f *Forge) jobSecrets(ctx context.Context, r *store.Repo, run *store.Run, names []string, envID int64) (*JobSecrets, error) {
 	out := &JobSecrets{Values: map[string]string{}}
-	if len(names) == 0 {
+	if run.IsFork || len(names) == 0 {
 		return out, nil
 	}
 	byName := map[string]store.Secret{}

@@ -284,7 +284,7 @@ func (f *Forge) OpenTicket(purpose, s string, v any) (use func() bool, err error
 		return nil, ErrTicket
 	}
 	if f.Store != nil {
-		if used, derr := f.Store.IsTicketUsed(context.Background(), t.ID); derr == nil && used {
+		if used, derr := f.Store.IsTicketUsed(context.Background(), t.ID); derr != nil || used {
 			return nil, ErrTicket
 		}
 	}
@@ -292,14 +292,12 @@ func (f *Forge) OpenTicket(purpose, s string, v any) (use func() bool, err error
 		return nil, ErrTicket
 	}
 	return func() bool {
+		if time.Now().Unix() >= t.Exp {
+			return false
+		}
 		if f.Store != nil {
 			ok, derr := f.Store.ConsumeTicket(context.Background(), t.ID, t.Exp)
-			if derr == nil {
-				if ok {
-					f.usedTickets.add(t.ID, t.Exp)
-				}
-				return ok
-			}
+			return derr == nil && ok
 		}
 		return f.usedTickets.add(t.ID, t.Exp)
 	}, nil

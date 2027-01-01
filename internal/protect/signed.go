@@ -168,11 +168,15 @@ func sqliteReadOnlyDSN(dbPath string) string {
 	return "file:" + esc + "?_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 }
 
+type pushCredential struct {
+	tokenHash, fingerprint string
+	wiki, siteAdmin        bool
+}
+
 // loadLivePushState re-evaluates repository mirror state, actor suspension,
 // live repository access level, and current branch/tag protection rules from
-// SQLite right before refs move in pre-receive (eliminating the BeginPush ->
-// pre-receive TOCTOU window).
-func loadLivePushState(dbPath string, repoID, actorID int64, grantAdmin bool) ([]Rule, string, error) {
+// SQLite right before refs move in pre-receive.
+func loadLivePushState(dbPath string, repoID, actorID int64, grantAdmin bool, cred pushCredential) ([]Rule, string, error) {
 	db, err := sql.Open("sqlite", sqliteReadOnlyDSN(dbPath))
 	if err != nil {
 		return nil, "", fmt.Errorf("could not open database: %v", err)
@@ -186,58 +190,74 @@ func loadLivePushState(dbPath string, repoID, actorID int64, grantAdmin bool) ([
 	var mirror int
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM mirrors WHERE repo_id=? AND direction='pull')`, repoID).Scan(&mirror); err != nil {
 		return nil, "", fmt.Errorf("could not check whether the repository is a mirror: %v", err)
-	} else if mirror != 0 {
+	} else if mirror != 0 && !cred.wiki {
 		return nil, "", errors.New("repository is a read-only pull mirror")
 	}
 
-	access := PushWrite
-	if actorID > 0 {
-		var isAdmin, suspended int
-		if err := db.QueryRow(`SELECT is_admin, suspended FROM users WHERE id=?`, actorID).Scan(&isAdmin, &suspended); err != nil {
-			return nil, "", errors.New("account no longer exists")
-		}
-		if suspended != 0 {
-			return nil, "", errors.New("account is suspended")
-		}
-		level := 0 // 0=none, 1=read, 2=write, 3=admin
-		if isAdmin != 0 || actorID == ownerID {
-			level = 3
-		} else {
-			var orgRole string
-			if err := db.QueryRow(`SELECT role FROM org_members WHERE org_id=? AND user_id=?`, ownerID, actorID).Scan(&orgRole); err == nil {
-				switch orgRole {
-				case "owner":
-					level = 3
-				case "member":
-					if level < 2 {
-						level = 2
-					}
-				}
-			}
-			var collabRole string
-			if err := db.QueryRow(`SELECT role FROM collaborators WHERE repo_id=? AND user_id=?`, repoID, actorID).Scan(&collabRole); err == nil {
-				switch collabRole {
-				case "admin":
-					level = 3
-				case "write":
-					if level < 2 {
-						level = 2
-					}
-				case "read":
-					if level < 1 {
-						level = 1
-					}
-				}
-			}
-		}
-		if level < 2 {
-			return nil, "", errors.New("permission denied: repository write access was revoked")
-		}
-		if level >= 3 && grantAdmin {
-			access = PushAdmin
+	if actorID <= 0 {
+		return nil, "", errors.New("missing pushing account")
+	}
+	if cred.tokenHash != "" {
+		var ok int
+		if err := db.QueryRow("SELECT 1 FROM access_tokens WHERE user_id=? AND token_hash=? AND expires_at>?", actorID, cred.tokenHash, time.Now().Unix()).Scan(&ok); err != nil {
+			return nil, "", errors.New("push token expired or revoked")
 		}
 	}
+	if cred.fingerprint != "" {
+		var ok int
+		if err := db.QueryRow("SELECT 1 FROM ssh_keys WHERE user_id=? AND fingerprint=? AND access IN ('','git','full')", actorID, cred.fingerprint).Scan(&ok); err != nil {
+			return nil, "", errors.New("push key revoked or read-only")
+		}
+	}
+	access := PushWrite
+	var isAdmin, suspended int
+	if err := db.QueryRow(`SELECT is_admin, suspended FROM users WHERE id=?`, actorID).Scan(&isAdmin, &suspended); err != nil {
+		return nil, "", errors.New("account no longer exists")
+	}
+	if suspended != 0 {
+		return nil, "", errors.New("account is suspended")
+	}
+	level := 0 // 0=none, 1=read, 2=write, 3=admin
+	if (isAdmin != 0 && cred.siteAdmin) || actorID == ownerID {
+		level = 3
+	} else {
+		var orgRole string
+		if err := db.QueryRow(`SELECT role FROM org_members WHERE org_id=? AND user_id=?`, ownerID, actorID).Scan(&orgRole); err == nil {
+			switch orgRole {
+			case "owner":
+				level = 3
+			case "member":
+				if level < 2 {
+					level = 2
+				}
+			}
+		}
+		var collabRole string
+		if err := db.QueryRow(`SELECT role FROM collaborators WHERE repo_id=? AND user_id=?`, repoID, actorID).Scan(&collabRole); err == nil {
+			switch collabRole {
+			case "admin":
+				level = 3
+			case "write":
+				if level < 2 {
+					level = 2
+				}
+			case "read":
+				if level < 1 {
+					level = 1
+				}
+			}
+		}
+	}
+	if level < 2 {
+		return nil, "", errors.New("permission denied: repository write access was revoked")
+	}
+	if level >= 3 && grantAdmin {
+		access = PushAdmin
+	}
 
+	if cred.wiki {
+		return nil, access, nil
+	}
 	rows, err := db.Query(`SELECT pattern, push, allow_force, allow_delete, approvals, checks, block_changes, admin_bypass, require_signed, merge_result
 		FROM branch_protections WHERE repo_id=? ORDER BY pattern`, repoID)
 	if err != nil {

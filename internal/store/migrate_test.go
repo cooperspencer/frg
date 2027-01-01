@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // at runs f with the migrations of an older or newer version.
@@ -204,6 +205,107 @@ func TestMigration50BackfillsPackageRepoLinks(t *testing.T) {
 		}
 		if p.RepoID != tc.wantRepo {
 			t.Errorf("%s %s: RepoID = %d, want %d", tc.typ, tc.name, p.RepoID, tc.wantRepo)
+		}
+	}
+}
+
+func TestMigrationRejectsIncompleteHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frg.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM schema_migrations WHERE version=2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err == nil {
+		s.Close()
+		t.Fatal("gap in migration history accepted")
+	}
+	if !strings.Contains(err.Error(), "inconsistent migration history") {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrationCredentialLifetime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "frg.db")
+	ctx := t.Context()
+	var uid, keyID int64
+	var sess, code string
+	early := time.Now().Add(time.Hour).Unix()
+	at(t, migrations[:54], func() {
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		u, err := s.CreateUser(ctx, "alice", true, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uid = u.ID
+		if err := s.AddSSHKey(ctx, uid, "test", "fp", "ssh-ed25519 test"); err != nil {
+			t.Fatal(err)
+		}
+		keys, err := s.SSHKeys(ctx, uid)
+		if err != nil || len(keys) != 1 {
+			t.Fatal("missing key")
+		}
+		keyID = keys[0].ID
+		sess, err = s.OpenWebSession(ctx, WebSignIn{UserID: uid, KeyID: keyID, Method: "ssh"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, err = s.CreateWebLogin(ctx, keyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetSSHKeyAccess(ctx, uid, keyID, KeyAccessGit); err != nil {
+			t.Fatal(err)
+		}
+		for name, exp := range map[string]int64{"never": 0, "short": early, "long": time.Now().AddDate(2, 0, 0).Unix()} {
+			if _, err := s.db.Exec("INSERT INTO access_tokens(user_id,name,token_hash,created_at,expires_at) VALUES (?,?,?,?,?)", uid, name, HashToken(name), now(), exp); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetSSHKeyAccess(ctx, uid, keyID, KeyAccessFull); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.UserByWebSession(ctx, sess); err == nil {
+		t.Error("legacy session revived")
+	}
+	if _, _, err := s.RedeemWebLogin(ctx, code); err == nil {
+		t.Error("legacy code revived")
+	}
+	tokens, err := s.AccessTokens(ctx, uid)
+	if err != nil || len(tokens) != 3 {
+		t.Fatalf("tokens: %d, err=%v", len(tokens), err)
+	}
+	for _, tok := range tokens {
+		remain := time.Until(tok.ExpiresAt)
+		switch tok.Name {
+		case "never":
+			if remain < 89*24*time.Hour || remain > 91*24*time.Hour {
+				t.Error("legacy token lifetime", remain)
+			}
+		case "long":
+			if remain < 364*24*time.Hour || remain > 367*24*time.Hour {
+				t.Error("long token lifetime", remain)
+			}
+		case "short":
+			if tok.ExpiresAt.Unix() != early {
+				t.Error("short token expiry changed")
+			}
 		}
 	}
 }

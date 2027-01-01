@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cooperspencer/frg/internal/logging"
 	"github.com/cooperspencer/frg/internal/store"
 )
 
@@ -33,6 +34,8 @@ type SecurityMetricsSnapshot struct {
 	AuthEvents    map[string]uint64 // "<kind>|<outcome>" -> count
 	RateLimitHits map[string]uint64 // "<scope>" -> count
 	SSHActive     int64
+	AuditFailures uint64
+	Draining      bool
 }
 
 type securityMetrics struct {
@@ -40,6 +43,7 @@ type securityMetrics struct {
 	authEvents    map[string]uint64
 	rateLimitHits map[string]uint64
 	sshActive     atomic.Int64
+	auditFailures atomic.Uint64
 }
 
 func (m *securityMetrics) incAuth(kind, outcome string) {
@@ -83,6 +87,8 @@ func (f *Forge) SecurityMetrics() SecurityMetricsSnapshot {
 		AuthEvents:    auth,
 		RateLimitHits: rl,
 		SSHActive:     f.secMetrics.sshActive.Load(),
+		AuditFailures: f.secMetrics.auditFailures.Load(),
+		Draining:      f.Draining(),
 	}
 }
 
@@ -259,6 +265,10 @@ func (f *Forge) AllowAuthRequest(scope, key string) bool {
 	}
 	perUser := scope == "login-user" || scope == "ldap-user"
 	if perUser {
+		if len(key) > 256 {
+			f.secMetrics.incRateLimit(scope)
+			return false
+		}
 		key = strings.TrimSpace(strings.ToLower(key))
 		if key == "" {
 			key = "unknown"
@@ -321,6 +331,7 @@ func (f *Forge) AuditEvent(ctx context.Context, actor *store.User, action, targe
 	if actor != nil {
 		by = actor.Name
 	}
+	target, remoteIP, detail = logging.SafeField(target), logging.SafeField(remoteIP), logging.SafeField(detail)
 	ev := f.auditLog.Info().
 		Str("by", by).
 		Str("action", action).
@@ -337,6 +348,12 @@ func (f *Forge) AuditEvent(ctx context.Context, actor *store.User, action, targe
 	ev.Msg("audit")
 	if strings.HasPrefix(action, "auth.") {
 		f.secMetrics.incAuth(strings.TrimPrefix(action, "auth."), outcome)
+	}
+	// A rejected flood must not turn into one SQLite transaction per request.
+	// Keep every structured log and metric, and one identical denial per
+	// source and action per minute in the database.
+	if outcome == "denied" && detail == "rate limited" && !f.auditLimit.Allow(action+":"+rateLimitIPKey(remoteIP), 1, 1.0/60) {
+		return
 	}
 	f.recordAuditDB(ctx, actor, action, target, outcome, remoteIP, detail)
 }
@@ -361,6 +378,7 @@ func (f *Forge) recordAuditDB(ctx context.Context, actor *store.User, action, ta
 		Detail:   detail,
 	})
 	if err != nil { // the event is in the log, at least
+		f.secMetrics.auditFailures.Add(1)
 		f.Log.Error().Err(err).Str("action", action).Msg("the audit event couldn't be stored")
 	}
 }
@@ -454,7 +472,7 @@ func (f *Forge) RevokeUserSessions(ctx context.Context, actor, target *store.Use
 
 // RevokeOtherSessions terminates every web session of actor except keepSessionID.
 func (f *Forge) RevokeOtherSessions(ctx context.Context, actor *store.User, keepSessionID int64) error {
-	if actor == nil || actor.IsOrg {
+	if actor == nil || actor.IsOrg || actor.Suspended || actor.Grant != nil {
 		return ErrForbidden
 	}
 	if err := f.Store.DeleteOtherWebSessions(ctx, actor.ID, keepSessionID); err != nil {
@@ -494,7 +512,7 @@ func (f *Forge) RevokeAccessToken(ctx context.Context, actor, target *store.User
 // preserving its scopes, repo filter, and expiration. The old token stops
 // working immediately. Tokens cannot rotate tokens (requires web/SSH session).
 func (f *Forge) RotateAccessToken(ctx context.Context, actor *store.User, tokenID int64) (string, error) {
-	if actor == nil || actor.IsOrg || actor.Grant != nil {
+	if actor == nil || actor.IsOrg || actor.Suspended || actor.Grant != nil {
 		return "", ErrForbidden
 	}
 	tok, err := f.Store.RotateAccessToken(ctx, actor.ID, tokenID)

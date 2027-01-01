@@ -2,6 +2,8 @@ package e2e
 
 import (
 	"context"
+	"fmt"
+	"github.com/cooperspencer/frg/internal/ci"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +85,7 @@ func TestForkApproval(t *testing.T) {
 	if c := e.api("POST", "/api/v1/repos/admin/proj/runs/3/approve", nil, nil); c != 202 {
 		t.Fatalf("approve: %d", c)
 	}
+	e.finishFork(base, 3)
 	done := e.waitRun("admin/proj", 3, store.StatusSuccess)
 	j, _ := f.Store.JobByID(ctx, done.Jobs[0].ID)
 	if !strings.Contains(j.Spec, `"fork":true`) {
@@ -108,6 +111,7 @@ func TestForkApproval(t *testing.T) {
 	if _, err := f.OpenPR(ctx, carol, base, "main", cfork, "carol-change", "", ""); err != nil {
 		t.Fatal(err)
 	}
+	e.finishFork(base, 4)
 	e.waitRun("admin/proj", 4, store.StatusSuccess)
 }
 
@@ -116,4 +120,24 @@ func (e *env) pushAs(t *testing.T, dir, user, token, repo, branch string) {
 	t.Helper()
 	remote := strings.Replace(e.srv.URL, "http://", "http://"+user+":"+token+"@", 1) + "/" + repo + ".git"
 	git(t, dir, "push", "-q", "-f", remote, branch)
+}
+
+// finishFork exercises the container runner protocol without executing fork
+// code in the host's shell. The real shell runner must leave this job queued.
+func (e *env) finishFork(repo *store.Repo, number int64) ci.JobPayload {
+	e.t.Helper()
+	tok, err := e.f.CreateRepoRunner(e.t.Context(), e.admin, repo, fmt.Sprintf("isolated-%d", number), nil, false)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	rn := &env{t: e.t, srv: e.srv, token: tok}
+	var p ci.JobPayload
+	req := map[string]any{"protocol": ci.RunnerProtocol, "executor": "docker", "features": ci.RunnerFeatures}
+	if c := rn.api("POST", "/api/v1/runner/claim", req, &p); c != 200 || p.RunNumber != number || !p.Spec.Fork || len(p.Secrets) != 0 || len(p.Spec.Secrets) != 0 {
+		e.t.Fatalf("unexpected fork assignment: HTTP %d run %d fork=%v secrets=%d", c, p.RunNumber, p.Spec.Fork, len(p.Secrets))
+	}
+	if c := rn.api("POST", fmt.Sprintf("/api/v1/runner/jobs/%d/finish?attempt=%d", p.JobID, p.Attempt), map[string]string{"status": "success"}, nil); c != 204 {
+		e.t.Fatalf("finish: %d", c)
+	}
+	return p
 }

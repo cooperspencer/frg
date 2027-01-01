@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -57,9 +56,16 @@ const webKeyOK = `(k.access='' OR k.access='full')`
 func (s *Store) CreateWebLogin(ctx context.Context, keyID int64) (string, error) {
 	code, hash := RandomToken("")
 	s.db.ExecContext(ctx, `DELETE FROM web_logins WHERE expires_at<?`, now())
-	_, err := s.db.ExecContext(ctx, `INSERT INTO web_logins(code_hash,ssh_key_id,expires_at) VALUES (?,?,?)`,
-		hash, keyID, time.Now().Add(WebLoginTTL).Unix())
-	return code, err
+	res, err := s.db.ExecContext(ctx, `INSERT INTO web_logins(code_hash,ssh_key_id,expires_at)
+		SELECT ?,k.id,? FROM ssh_keys k JOIN users u ON u.id=k.user_id
+		WHERE u.suspended=0 AND k.id=? AND `+webKeyOK, hash, time.Now().Add(WebLoginTTL).Unix(), keyID)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return "", ErrNotFound
+	}
+	return code, nil
 }
 
 // WebLoginUser says who a code signs in, without using it up.
@@ -157,21 +163,17 @@ func (s *Store) DeleteOtherWebSessions(ctx context.Context, userID, keep int64) 
 
 // UserByWebSession returns who a session belongs to, and its id.
 func (s *Store) UserByWebSession(ctx context.Context, token string) (*User, int64, error) {
-	var id, uid, seen int64
+	var id, seen int64
 	t := time.Now()
-	err := s.read.QueryRowContext(ctx, `SELECT s.id, s.user_id, s.last_seen FROM web_sessions s LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id
+	u, err := scanUser(s.read.QueryRowContext(ctx, `SELECT `+authUserCols+`,s.id,s.last_seen FROM web_sessions s
+		JOIN users u ON u.id=s.user_id
+		LEFT JOIN ssh_keys k ON k.id=s.ssh_key_id AND k.user_id=u.id
 		WHERE s.token_hash=? AND s.last_seen>=? AND s.created_at>=? AND (s.ssh_key_id IS NULL OR `+webKeyOK+`)`,
-		HashToken(token), t.Add(-WebSessionIdle).Unix(), t.Add(-WebSessionMax).Unix()).Scan(&id, &uid, &seen)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, 0, ErrNotFound
-	} else if err != nil {
-		return nil, 0, err
-	}
-	u, err := s.UserByID(ctx, uid)
+		HashToken(token), t.Add(-WebSessionIdle).Unix(), t.Add(-WebSessionMax).Unix()), &id, &seen)
 	if err != nil {
 		return nil, 0, err
 	}
-	if u.Suspended {
+	if u.Suspended || u.IsOrg {
 		return nil, 0, ErrNotFound
 	}
 	if t.Unix()-seen > 600 { // not on every request

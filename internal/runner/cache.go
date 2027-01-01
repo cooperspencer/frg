@@ -613,12 +613,11 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 		}
 		dec = zr
 		closeDec = func() error {
-			n, err := io.Copy(io.Discard, io.LimitReader(zr, 1<<20))
+			err := drainArchive(zr)
 			zr.Close()
 			if err != nil {
 				return fmt.Errorf("zstd trailer: %w", err)
 			}
-			_ = n
 			return nil
 		}
 	default:
@@ -628,7 +627,7 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 		}
 		dec = gz
 		closeDec = func() error {
-			_, err := io.Copy(io.Discard, io.LimitReader(gz, 1<<20))
+			err := drainArchive(gz)
 			if cerr := gz.Close(); err == nil {
 				err = cerr
 			}
@@ -638,10 +637,12 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 			return nil
 		}
 	}
+	var stream *io.LimitedReader
 	if maxUnpacked > 0 {
 		// Allow tar framing overhead (512B/entry + 64 MiB cap) on top of maxUnpacked.
 		streamCap := maxUnpacked + int64(maxEntries)*1024 + (64 << 20)
-		dec = io.LimitReader(dec, streamCap+1)
+		stream = &io.LimitedReader{R: dec, N: streamCap + 1}
+		dec = stream
 	}
 	tr := tar.NewReader(dec)
 
@@ -707,6 +708,10 @@ func loadEntryReaderVerified(ctx context.Context, r io.Reader, compression, ws s
 			_ = closeDec()
 			return fmt.Errorf("unsupported tar entry type %q for %q", hdr.Typeflag, hdr.Name)
 		}
+	}
+	if stream != nil && stream.N == 0 {
+		_ = closeDec()
+		return errors.New("cache decompression limit exceeded")
 	}
 	if err := closeDec(); err != nil {
 		return err

@@ -12,6 +12,7 @@ import (
 	"github.com/cooperspencer/frg/internal/ci"
 	"github.com/cooperspencer/frg/internal/config"
 	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/store"
 )
 
 func TestSecurityIsFRGTokenPrefix(t *testing.T) {
@@ -163,5 +164,129 @@ func TestSecurityLFSBaseOnlyTrustsForwardedProtoFromTrustedProxies(t *testing.T)
 	r2.Header.Set("X-Forwarded-Proto", "https")
 	if got := srv.lfsBase(r2); !strings.HasPrefix(got, "https://") {
 		t.Fatalf("trusted proxy X-Forwarded-Proto was ignored: %q", got)
+	}
+}
+
+func TestSecurityHTTPBoundaries(t *testing.T) {
+	t.Parallel()
+	s, f := metricsServer(t, true)
+	h := s.Handler()
+	request := func(method, path, auth, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	if got := request("POST", "/api/v1/user/repos", "Basic dTpw", "https://elsewhere.test"); got.Code != 403 || got.Header().Get("Cache-Control") != "no-store" {
+		t.Errorf("cross-site basic request: %d", got.Code)
+	}
+	for _, path := range []string{"/a/b.git/info/refs?service=git-upload-pack&service=git-receive-pack", "/a/b.git/git-receive-pack", "/a/b.git/info/refs?service=unknown"} {
+		if got := request("GET", path, "", ""); got.Code != 400 {
+			t.Errorf("%s: %d", path, got.Code)
+		}
+	}
+	for _, path := range []string{"/a/b.git/info/refs/extra", "/a/b.git/objects/f", "/a/b.git/git-upload-pack/other", "/a/b.git/HEAD"} {
+		if _, _, ok := s.isGitRequest(httptest.NewRequest("GET", path, nil)); ok {
+			t.Errorf("accepted %q", path)
+		}
+	}
+	req := httptest.NewRequest("POST", "/a/b.git/git-upload-pack", nil)
+	req.SetBasicAuth("a", "credential")
+	req.Header.Set("Cookie", "session=private")
+	req.Header.Set("Git-Protocol", "version=2")
+	if headers := gitBackendRequest(req).Header; len(headers) != 1 || headers.Get("Git-Protocol") != "version=2" {
+		t.Error("unexpected header forwarded to Git")
+	}
+	token, err := f.Store.CreateRunner(t.Context(), "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := request("POST", "/api/v1/runner/claim", token, ""); r.Code != 401 {
+		t.Errorf("raw runner token accepted: %d", r.Code)
+	}
+	for range 32 {
+		f.AllowAuthRequest("token-fail", "192.0.2.1")
+	}
+	for _, path := range []string{"/api/v1/user", "/a/b.git/info/refs?service=git-upload-pack"} {
+		if got := request("GET", path, "Bearer invalid", ""); got.Code != 429 || got.Header().Get("Retry-After") == "" {
+			t.Errorf("rate limit %s: %d", path, got.Code)
+		}
+	}
+}
+
+func TestShutdownProbesAndMetrics(t *testing.T) {
+	t.Parallel()
+	s, _ := metricsServer(t, true)
+	h := s.Handler()
+	if err := s.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/healthz": 200, "/readyz": 503, "/api/v1/user": 503} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("%s: %d", path, rec.Code)
+		}
+		if path != "/api/v1/user" && rec.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("cacheable probe: %s", path)
+		}
+	}
+	resp, body := scrape(t, h, testMetricsToken)
+	if resp.StatusCode != 200 || !strings.Contains(body, "frg_draining 1\n") || !strings.Contains(body, "frg_audit_write_failures_total 0\n") {
+		t.Error("missing shutdown metrics")
+	}
+}
+
+func TestSecurityPersistedForkPolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s, f := metricsServer(t, false)
+	owner, err := f.Store.CreateUser(ctx, "owner", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo, err := f.CreateRepo(ctx, owner, owner.Name, "app", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetRepoSecret(ctx, owner, repo, "KEY", "sensitive", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate older job data with a missing spec flag. The persisted
+	// run is still a fork, including for registry credentials.
+	run, err := f.Store.CreateRun(ctx, &store.Run{RepoID: repo.ID, Pipeline: "ci", Ref: "refs/pull/1/head", SHA: strings.Repeat("a", 40), Trigger: "pull_request", IsFork: true, PRNumber: 1}, owner.ID, []store.NewJob{{Name: "build", Key: "build", Spec: "{\"secrets\":[\"KEY\"]}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, err := f.Store.CreateRunner(ctx, "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := f.Store.RunnerByToken(ctx, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.RunnerSeenMeta(ctx, rn.ID, store.RunnerMeta{Executor: "docker"}); err != nil {
+		t.Fatal(err)
+	}
+	job, err := f.ClaimJob(ctx, rn.ID, nil)
+	if err != nil || job.RunID != run.ID {
+		t.Fatalf("claim: %v", err)
+	}
+	payload, err := s.payload(ctx, job, ci.RunnerFeatures)
+	if err != nil || !payload.Spec.Fork || len(payload.Secrets) != 0 || len(payload.Spec.Secrets) != 0 {
+		t.Fatalf("fork policy lost during assignment: %v", err)
+	}
+	req := httptest.NewRequest("GET", "/v2/", nil)
+	req.SetBasicAuth("frg-job", payload.CloneToken)
+	actor, err := s.pkgActor(req)
+	if err != nil || !actor.JobFork || f.PackageAccess(ctx, actor, owner, "container", repo.Name) >= store.AccessWrite {
+		t.Fatalf("fork registry write permitted: %v", err)
 	}
 }

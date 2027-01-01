@@ -48,7 +48,7 @@ func (u *unpacker) dir(rel string) error {
 		return fmt.Errorf("%w: too many files", errDownloadLimit)
 	}
 	u.files--
-	return u.root.MkdirAll(rel, 0o755)
+	return createSafeDirs(u.root, rel)
 }
 
 // file writes r to a new file rel; executable bits of mode are kept.
@@ -58,7 +58,7 @@ func (u *unpacker) file(rel string, mode fs.FileMode, r io.Reader) error {
 	}
 	u.files--
 	if d := stdpath.Dir(rel); d != "." {
-		if err := u.root.MkdirAll(d, 0o755); err != nil {
+		if err := createSafeDirs(u.root, d); err != nil {
 			return err
 		}
 	}
@@ -87,10 +87,20 @@ func localPath(dir, name string) (string, error) {
 		return "", fmt.Errorf("refusing to unpack %q: not a relative path inside the workspace", name)
 	}
 	joined := stdpath.Join(dir, stdpath.Clean(name))
-	if joined == ".git" || strings.HasPrefix(joined, ".git/") || strings.Contains(joined, "/.git/") || strings.HasSuffix(joined, "/.git") {
+	if !ci.ValidWorkspacePath(joined) {
 		return "", fmt.Errorf("refusing to unpack %q: .git metadata cannot be modified by artifacts", name)
 	}
 	return joined, nil
+}
+
+// Require EOF so a long trailer cannot silently skip checksum verification.
+func drainArchive(r io.Reader) error {
+	const maxTrailing = 1 << 20
+	n, err := io.Copy(io.Discard, io.LimitReader(r, maxTrailing+1))
+	if n > maxTrailing {
+		return errors.New("excessive data after tar archive")
+	}
+	return err
 }
 
 func maxArtifactStreamBytes(payloadBudget int64) int64 {
@@ -119,7 +129,7 @@ func (u *unpacker) unpackCompressed(dir, compression string, r io.Reader) error 
 		dec = zr
 		closeDec = func() error {
 			// Drain remaining stream so zstd verifies frame checksum.
-			_, derr := io.Copy(io.Discard, io.LimitReader(zr, 1<<20))
+			derr := drainArchive(zr)
 			zr.Close()
 			return derr
 		}
@@ -131,7 +141,7 @@ func (u *unpacker) unpackCompressed(dir, compression string, r io.Reader) error 
 		dec = gz
 		closeDec = func() error {
 			// Drain gzip trailer so CRC32 and ISIZE are verified.
-			_, derr := io.Copy(io.Discard, io.LimitReader(gz, 1<<20))
+			derr := drainArchive(gz)
 			return errors.Join(derr, gz.Close())
 		}
 	}

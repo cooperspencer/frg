@@ -9,6 +9,11 @@ Instead, report it privately using one of the following channels:
 1. **GitHub Security Advisories (preferred):** Use the repository's **Security -> Advisories -> Report a vulnerability** workflow to open a private security report directly with the maintainers.
 2. **Direct maintainer contact:** If private advisories are unavailable, contact the project maintainers privately with the subject prefix `[FRG SECURITY]` and encrypt sensitive details when a maintainer PGP key is published.
 
+Use a disposable local installation and synthetic accounts to reproduce the issue.
+Do not test other tenants or share real credentials, private code, raw backups or CI logs.
+If a credential may already be exposed, revoke it and preserve a redacted timeline with
+the relevant audit event IDs, UTC times, job attempts and affected repositories.
+
 ### What to Include
 
 Please include as much of the following as possible to help reproduce and triage the issue quickly:
@@ -31,7 +36,7 @@ Security fixes are released on the latest minor release line and `main`. Operato
 
 ## Out-of-Scope / Deployment Responsibility
 
-The following are documented architectural boundaries rather than vulnerabilities in FRG itself:
+Operators control the following deployment choices. Please report any failure of FRG to enforce its documented restrictions, including a fork PR reaching a shell runner or a protected job reaching an ordinary runner.
 
 - Running the `shell` CI executor with untrusted repositories or pull requests (the `shell` executor provides no OS/container isolation and is restricted to explicitly allowlisted trusted repositories).
 - Mounting `/var/run/docker.sock` into untrusted job containers (Docker socket access is equivalent to host root).

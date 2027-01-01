@@ -138,6 +138,11 @@ func (u *UI) login(w http.ResponseWriter, r *http.Request) error {
 	}
 	d := u.loginPage(r, next)
 	if code != "" {
+		if !u.F.AllowAuthRequest("login-code", u.F.RequestIP(r)) {
+			w.Header().Set("Retry-After", "2")
+			http.Error(w, "Too many sign-in attempts.", http.StatusTooManyRequests)
+			return nil
+		}
 		as, err := u.F.Store.WebLoginUser(r.Context(), code)
 		if errors.Is(err, store.ErrAccountSuspended) {
 			d.Err = "This account is suspended. Contact an administrator."
@@ -336,6 +341,11 @@ func (u *UI) oidcLink(w http.ResponseWriter, r *http.Request) error {
 func (u *UI) oidcCallback(w http.ResponseWriter, r *http.Request) error {
 	noStore(w)
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	if !u.F.AllowAuthRequest("oidc-callback", u.F.RequestIP(r)) {
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "Too many sign-in attempts.", http.StatusTooManyRequests)
+		return nil
+	}
 	provider := r.PathValue("provider")
 	if _, ok := u.F.OIDCProviderByName(provider); !ok {
 		return store.ErrNotFound

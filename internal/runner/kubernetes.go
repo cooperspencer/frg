@@ -918,6 +918,8 @@ func (k *kubernetesExecutor) Exec(ctx context.Context, script string, out io.Wri
 	return k.client.execContainer(ctx, k.podName, k8sJobContainerName, []string{"sh", "-e", "-c", script}, nil, out, out)
 }
 
+const maxSyncBytes = 512 << 20
+
 // Fix syncs files created inside the Pod's /workspace back to the runner's
 // local workspace directory so artifact, report, and cache collection work
 // transparently without requiring any pipeline changes.
@@ -925,7 +927,7 @@ func (k *kubernetesExecutor) Fix(ctx context.Context) {
 	if !k.created || k.ws == "" {
 		return
 	}
-	const maxSyncBytes = 512 << 20
+
 	syncCtx, syncCancel := context.WithCancel(ctx)
 	defer syncCancel()
 	// In a file: several jobs at a time could fill the memory otherwise.
@@ -947,9 +949,13 @@ func (k *kubernetesExecutor) Fix(ctx context.Context) {
 		return
 	}
 	defer root.Close()
+	restoreWorkspace(root, files)
+}
+
+func restoreWorkspace(root *os.Root, files io.Reader) {
 	tr := tar.NewReader(files)
 	var total int64
-	for {
+	for range defaultMaxDownloadFiles {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			return
@@ -958,20 +964,28 @@ func (k *kubernetesExecutor) Fix(ctx context.Context) {
 			return
 		}
 		rel := strings.TrimPrefix(stdpath.Clean(hdr.Name), "./")
-		if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, "\\\x00") || rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, "..") || strings.ContainsAny(rel, "\\\x00") || !ci.ValidWorkspacePath(rel) {
 			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			_ = root.MkdirAll(rel, 0o755)
+			_ = createSafeDirs(root, rel)
 		case tar.TypeReg:
 			if hdr.Size < 0 || hdr.Size > maxSyncBytes-total {
 				return
 			}
-			if d := stdpath.Dir(rel); d != "." {
-				_ = root.MkdirAll(d, 0o755)
+			if err := createSafeDirs(root, stdpath.Dir(rel)); err != nil {
+				continue
 			}
-			f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644|(fs.FileMode(hdr.Mode)&0o111))
+			// The pod has no access to the local workspace. Replace a
+			// tracked regular file without following links or truncating
+			// another name for the same inode.
+			if fi, err := root.Lstat(rel); err == nil {
+				if !fi.Mode().IsRegular() || root.Remove(rel) != nil {
+					continue
+				}
+			}
+			f, err := root.OpenFile(rel, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644|(fs.FileMode(hdr.Mode)&0o111))
 			if err != nil {
 				continue
 			}

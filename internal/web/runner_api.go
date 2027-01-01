@@ -37,7 +37,10 @@ type runnerFunc func(w http.ResponseWriter, r *http.Request, rn *store.Runner) e
 
 func (s *Server) runnerAuth(fn runnerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			tok = ""
+		}
 		rn, err := s.F.Store.RunnerByToken(r.Context(), tok)
 		if err != nil {
 			ip := s.F.RequestIP(r)
@@ -69,10 +72,9 @@ type trackedSeq struct {
 }
 
 type trackedMasks struct {
-	masks  []string
-	maxLen int
-	tail   string // trailing overlap from previous /log chunk to catch split secrets
-	seen   time.Time
+	masks []string
+	tail  string // trailing overlap from previous /log chunk to catch split secrets
+	seen  time.Time
 }
 
 const maxTrackedRunnerJobs = 4096
@@ -142,15 +144,6 @@ func (rs *runnerProtocolState) setMasks(jobID int64, attempt int, secrets map[st
 	if len(masks) == 0 {
 		return
 	}
-	maxLen := 0
-	for _, m := range masks {
-		if len(m) > maxLen {
-			maxLen = len(m)
-		}
-	}
-	if maxLen > 4096 {
-		maxLen = 4096
-	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.jobMasks == nil {
@@ -158,9 +151,8 @@ func (rs *runnerProtocolState) setMasks(jobID int64, attempt int, secrets map[st
 	}
 	rs.evictOldestMasksLocked()
 	rs.jobMasks[runnerJobKey(jobID, attempt)] = trackedMasks{
-		masks:  masks,
-		maxLen: maxLen,
-		seen:   time.Now(),
+		masks: masks,
+		seen:  time.Now(),
 	}
 }
 
@@ -176,39 +168,8 @@ func (rs *runnerProtocolState) redact(jobID int64, attempt int, b []byte) []byte
 		return b
 	}
 	tm.seen = time.Now()
-	// Buffer up to (maxLen-1) trailing bytes across chunks before writing to
-	// Logs.Append so a secret split across arbitrary chunk boundaries is NEVER
-	// flushed in plaintext (either half).
-	combined := tm.tail + string(b)
-	redacted := ci.RedactString(combined, tm.masks)
-	hold := 0
-	if tm.maxLen > 1 {
-		hold = tm.maxLen - 1
-		if hold > len(redacted) {
-			hold = len(redacted)
-		}
-		// Only hold back bytes if some suffix could be a prefix of a secret,
-		// or simply hold up to maxLen-1 bytes (bounded to <= 4 KiB) until the
-		// next chunk or job finish flushes it.
-		if hold > 4096 {
-			hold = 4096
-		}
-		// Trim hold down to the longest trailing substring that matches a
-		// secret prefix so normal non-matching log lines flush immediately!
-		best := 0
-		for _, m := range tm.masks {
-			maxCheck := min(len(m)-1, len(redacted))
-			for l := maxCheck; l > best; l-- {
-				if strings.HasSuffix(redacted, m[:l]) {
-					best = l
-					break
-				}
-			}
-		}
-		hold = best
-	}
-	emit := redacted[:len(redacted)-hold]
-	tm.tail = redacted[len(redacted)-hold:]
+	emit, tail := ci.RedactChunk(tm.tail+string(b), tm.masks, false)
+	tm.tail = tail
 	rs.jobMasks[key] = tm
 	rs.mu.Unlock()
 	return []byte(emit)
@@ -346,6 +307,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	ip := s.F.RequestIP(r)
 	if !s.F.AllowAuthRequest("runner-register", ip) {
 		s.F.AuditEvent(r.Context(), nil, "runner.register", "", "denied", ip, "rate limited")
@@ -363,7 +325,9 @@ func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
 	}
 	regTok := strings.TrimSpace(req.RegistrationToken)
 	if regTok == "" {
-		regTok = strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if value, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+			regTok = strings.TrimSpace(value)
+		}
 	}
 	if regTok == "" {
 		writeErr(w, fmt.Errorf("%w: registration token required", errUnauthorized))
@@ -411,7 +375,7 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 	// An idle runner polls every 25s: write last_seen at most every
 	// store.RunnerSeenEvery unless its reported metadata/labels changed.
 	if req.OS != "" || req.Arch != "" || req.Executor != "" || len(req.Features) > 0 || req.Concurrency > 0 {
-		s.F.Store.RunnerSeenMeta(r.Context(), rn.ID, store.RunnerMeta{
+		if err := s.F.Store.RunnerSeenMeta(r.Context(), rn.ID, store.RunnerMeta{
 			Version:     req.Version,
 			Labels:      req.Labels,
 			Features:    req.Features,
@@ -421,12 +385,23 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			Concurrency: req.Concurrency,
 			MaxMemory:   req.MaxMemory,
 			MaxCPUs:     req.MaxCPUs,
-		})
+		}); err != nil {
+			return err
+		}
 	} else if time.Since(rn.LastSeen) >= store.RunnerSeenEvery || rn.Version != req.Version || (req.Labels != nil && !slices.Equal(rn.Reported, req.Labels)) {
 		s.F.Store.RunnerSeen(r.Context(), rn.ID, req.Version, req.Labels)
 	}
 	// A disabled runner waits like an idle one: the store gives it no jobs, and
 	// answering at once would make it ask again without a pause.
+	// Authentication predates the long poll. Rotation wakes the old poller
+	// too, so validate again on wake and before releasing any credentials.
+	current := func() (*store.Runner, error) {
+		fresh, err := s.F.Store.RunnerByToken(r.Context(), strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+		if err != nil || fresh.ID != rn.ID {
+			return nil, errUnauthorized
+		}
+		return fresh, nil
+	}
 	var deadline <-chan time.Time
 	if req.Wait {
 		t := time.NewTimer(25 * time.Second)
@@ -471,12 +446,18 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			if s.metrics != nil {
 				s.metrics.claims.job.Add(1)
 			}
+			fresh, authErr := current()
+			if authErr != nil || !s.F.CanDeliverJob(r.Context(), fresh, j, p.Spec.Fork) {
+				_ = s.F.CI.JobFinishedWithReason(r.Context(), j, store.StatusError, -1, "runner_revoked")
+				return errUnauthorized
+			}
 			// Register server-side secret redaction masks (defense-in-depth).
 			masks := map[string]string{"FRG_TOKEN": p.CloneToken}
 			for k, v := range p.Secrets {
 				masks[k] = v
 			}
 			s.runnerState.setMasks(j.ID, j.Attempt, masks)
+			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, 200, p)
 			return nil
 		}
@@ -501,6 +482,9 @@ func (s *Server) claim(w http.ResponseWriter, r *http.Request, rn *store.Runner)
 			return nil
 		case <-wake: // a job it may take was queued, or its settings changed
 			stop()
+			if _, err := current(); err != nil {
+				return err
+			}
 		}
 	}
 }
@@ -517,6 +501,9 @@ func (s *Server) payload(ctx context.Context, j *store.Job, features []string) (
 	var spec ci.JobSpec
 	if err := json.Unmarshal([]byte(j.Spec), &spec); err != nil {
 		return nil, err
+	}
+	if run.IsFork || spec.Fork {
+		spec.Secrets, spec.Fork = nil, true
 	}
 	if err := s.F.CI.FilterSteps(ctx, run, &spec); err != nil {
 		return nil, err

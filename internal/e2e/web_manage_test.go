@@ -231,8 +231,10 @@ func TestWebAccount(t *testing.T) {
 	if len(ts) != 1 || ts[0].ExpiresAt.IsZero() {
 		t.Fatalf("tokens: %+v", ts)
 	}
-	b.ok("until a date", 200, "")(b.post(tokens, "do", "create", "name", "dated", "code", "read", "expires", "never", "until", "2099-03-31"))
-	if ts, _ := f.Store.AccessTokens(ctx, bob.ID); len(ts) != 2 || ts[0].ExpiresAt.Year() != 2099 && ts[1].ExpiresAt.Year() != 2099 {
+	b.ok("excessive lifetime", 422, "")(b.post(tokens, "do", "create", "name", "dated", "code", "read", "expires", "never", "until", "2099-03-31"))
+	until := time.Now().UTC().AddDate(0, 1, 0).Format("2006-01-02")
+	b.ok("until a date", 200, "")(b.post(tokens, "do", "create", "name", "dated", "code", "read", "until", until))
+	if ts, _ := f.Store.AccessTokens(ctx, bob.ID); len(ts) != 2 || ts[1].ExpiresAt.UTC().Format("2006-01-02") != until {
 		t.Errorf("tokens: %+v", ts)
 	}
 	b.ok("revoke", 200, "")(b.post(tokens, "do", "revoke", "id", fmt.Sprint(ts[0].ID)))

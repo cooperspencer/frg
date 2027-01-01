@@ -354,7 +354,7 @@ func (u *UI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		u.asset(w, r, name)
 		return
 	}
-	h.Set("Cache-Control", "private, no-cache")
+	h.Set("Cache-Control", "private, no-store")
 	r, err := u.withSession(r)
 	if err != nil {
 		u.fail(w, r, err)

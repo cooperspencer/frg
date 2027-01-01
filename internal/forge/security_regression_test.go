@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -724,8 +725,11 @@ func TestSecurityOIDCClaimsValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.HasEmailVerified || c.EmailVerified {
+	if !c.HasEmailVerified || c.EmailVerified || c.Email != "" {
 		t.Fatalf("email_verified parse = (%v, %v), want (true, false)", c.HasEmailVerified, c.EmailVerified)
+	}
+	if missing, err := parseOIDCClaims([]byte("{\"email\":\"a@example.com\"}"), "groups"); err != nil || missing.Email != "" {
+		t.Error("OIDC email imported without verification")
 	}
 	if len(c.Audience) != 2 || c.AuthorizedParty != "" {
 		t.Fatalf("unexpected aud/azp: %+v", c)
@@ -1618,6 +1622,7 @@ func TestSecurityExpensiveReadsAreBounded(t *testing.T) {
 
 	e := newLoopEnv(t)
 	f := e.f
+	f.Cfg.AnonymousRead = true // exercise limits for public artifact reads
 	bg := WithRemote(context.Background(), func() string { return "192.0.2.1" })
 	_, job := e.start("build")
 	var tgz bytes.Buffer
@@ -1683,6 +1688,170 @@ func TestSecurityExpensiveReadsAreBounded(t *testing.T) {
 			if err := read(bg); err != nil && !errors.Is(err, ErrNotFound) {
 				t.Fatalf("%s: %v", name, err)
 			}
+		}
+	}
+}
+
+func TestSecurityAuthStateUnavailable(t *testing.T) {
+	t.Parallel()
+	f, _, bob := newSecTestForge(t)
+	ticket, err := f.Ticket("passkey", "assertion", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value string
+	use, err := f.OpenTicket("passkey", ticket, &value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if use() {
+		t.Fatal("accepted a ticket without recording its consumption")
+	}
+	if _, err := f.OpenTicket("passkey", ticket, &value); !errors.Is(err, ErrTicket) {
+		t.Fatal("accepted ticket with unavailable replay state")
+	}
+	if err := f.takeMFATry(t.Context(), bob.ID); err == nil {
+		t.Fatal("permitted MFA attempt without persistent lockout state")
+	}
+	f.AuditEvent(t.Context(), nil, "auth.test", "", "failed", "", "")
+	if f.SecurityMetrics().AuditFailures != 1 {
+		t.Error("failed audit write missing from metrics")
+	}
+}
+
+func TestSecurityPATDefaultsAndRoleChange(t *testing.T) {
+	t.Parallel()
+	f, admin, bob := newSecTestForge(t)
+	ctx := t.Context()
+	tok, err := f.CreateToken(ctx, bob, TokenSpec{Name: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts, err := f.Store.AccessTokens(ctx, bob.ID)
+	if err != nil || len(ts) != 1 || ts[0].Grant.String() != "code:read" || time.Until(ts[0].ExpiresAt) < 89*24*time.Hour || time.Until(ts[0].ExpiresAt) > 91*24*time.Hour {
+		t.Fatalf("defaults: %+v %v", ts, err)
+	}
+	if _, err := f.CreateToken(ctx, bob, TokenSpec{Name: "long", Expires: time.Now().AddDate(2, 0, 0)}); err == nil {
+		t.Fatal("issued overlong token")
+	}
+	if err := f.SetAdmin(ctx, admin, bob, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Store.UserByToken(ctx, tok); err == nil {
+		t.Fatal("old credential survived promotion")
+	}
+	old := *bob
+	if err := f.SuspendUser(ctx, admin, bob, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.CreateToken(ctx, &old, TokenSpec{Name: "stale"}); err == nil {
+		t.Fatal("stale principal minted token after suspension")
+	}
+}
+
+func TestSecurityLivePushCredential(t *testing.T) {
+	f, admin, r := pushForge(t)
+	ctx := t.Context()
+	pk, keyLine := genTestSSHKey(t)
+	if err := f.AddKey(ctx, admin, keyLine); err != nil {
+		t.Fatal(err)
+	}
+	u, key, err := f.AuthKey(ctx, pk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := f.Store.CreateAccessToken(ctx, admin.ID, "push")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pat, err := f.Store.UserByToken(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_DIR", f.RepoPath(r))
+	check := func(actor *store.User, revoke func() error) {
+		t.Helper()
+		_, env, err := f.PushHook(ctx, actor, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range env {
+			k, v, _ := strings.Cut(kv, "=")
+			t.Setenv(k, v)
+		}
+		push := func() int {
+			var msg bytes.Buffer
+			rc := protect.RunHook(strings.NewReader(gitx.ZeroSHA+" "+strings.Repeat("a", 40)+" refs/heads/dev\n"), &msg)
+			if rc != 0 {
+				t.Log(msg.String())
+			}
+			return rc
+		}
+		if push() != 0 {
+			t.Fatal("valid push denied")
+		}
+		if err := revoke(); err != nil {
+			t.Fatal(err)
+		}
+		if push() == 0 {
+			t.Fatal("push accepted after revocation")
+		}
+	}
+	check(u, func() error { return f.Store.SetSSHKeyAccess(ctx, admin.ID, key.ID, store.KeyAccessGitRead) })
+	check(pat, func() error { return f.RevokeUserTokens(ctx, admin, admin) })
+}
+
+func TestSecurityOIDCIssuerExact(t *testing.T) {
+	f, _, _ := pushForge(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "{\"issuer\":\"http://%s/\"}", r.Host)
+	}))
+	defer srv.Close()
+	_, err := f.oidcDiscover(t.Context(), config.OIDCProvider{Name: "test", Issuer: srv.URL})
+	if err == nil || !strings.Contains(err.Error(), "issuer mismatch") {
+		t.Fatalf("discovery error = %v", err)
+	}
+}
+
+func TestSecurityAuditFieldBounds(t *testing.T) {
+	t.Parallel()
+	cfg := config.Default()
+	cfg.DataDir = filepath.Join(t.TempDir(), "private")
+	var output bytes.Buffer
+	f, err := New(cfg, zerolog.New(&output))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if info, err := os.Stat(cfg.DataDir); err != nil || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		t.Fatal("data directory not private")
+	}
+	long := strings.Repeat("x", 8192)
+	if f.AllowAuthRequest("ldap-user", long) {
+		t.Error("oversized limiter key accepted")
+	}
+	token := "fgp_" + strings.Repeat("z", 32)
+	f.AuditEvent(t.Context(), nil, "auth.test", long, "failed", "", token+"\nBearer hidden "+f.JobToken(14, 3))
+	rows, err := f.Store.ListAuditLogs(t.Context(), 1)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("audit row: %v", err)
+	}
+	if rows[0].Target != "[oversized]" || rows[0].Detail != "[redacted] [redacted] [redacted]" {
+		t.Error("persistent audit event contains unsafe fields")
+	}
+	for range 10 {
+		f.AuditEvent(t.Context(), nil, "auth.ssh", "", "denied", "192.0.2.1", "rate limited")
+	}
+	rows, err = f.Store.ListAuditLogs(t.Context(), 20)
+	if err != nil || len(rows) != 2 || f.SecurityMetrics().AuthEvents["ssh|denied"] != 10 {
+		t.Error("rate-limit denial flood lost counts or amplified database writes")
+	}
+	for _, forbidden := range []string{long, token, "hidden", f.JobToken(14, 3)} {
+		if strings.Contains(output.String(), forbidden) {
+			t.Error("sensitive content reached structured log")
 		}
 	}
 }

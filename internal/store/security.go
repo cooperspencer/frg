@@ -72,8 +72,21 @@ func (s *Store) SetUserSuspended(ctx context.Context, userID int64, suspended bo
 
 // DeleteAllWebSessions terminates every active web session for userID.
 func (s *Store) DeleteAllWebSessions(ctx context.Context, userID int64) error {
-	_, err := s.db.ExecContext(ctx, `DELETE FROM web_sessions WHERE user_id=?`, userID)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, "DELETE FROM web_sessions WHERE user_id=?", userID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM web_logins WHERE ssh_key_id IN (SELECT id FROM ssh_keys WHERE user_id=?)", userID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "DELETE FROM oidc_states WHERE link_user_id=?", userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteAllAccessTokens revokes every personal access token belonging to userID.
@@ -87,7 +100,7 @@ func (s *Store) DeleteAllAccessTokens(ctx context.Context, userID int64) error {
 // revoked immediately and the new plaintext token is returned.
 func (s *Store) RotateAccessToken(ctx context.Context, userID, id int64) (string, error) {
 	tok, hash := RandomToken("fgp_")
-	res, err := s.db.ExecContext(ctx, `UPDATE access_tokens SET token_hash=?, last_used=0 WHERE id=? AND user_id=?`, hash, id, userID)
+	res, err := s.db.ExecContext(ctx, `UPDATE access_tokens SET token_hash=?, last_used=0 WHERE id=? AND user_id=? AND expires_at>unixepoch() AND user_id IN (SELECT id FROM users WHERE suspended=0 AND is_org=0)`, hash, id, userID)
 	if err != nil {
 		return "", err
 	}

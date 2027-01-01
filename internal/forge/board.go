@@ -127,7 +127,7 @@ func layoutBoard(cols []store.BoardColumn, open, closed []*store.Issue) *Board {
 
 // canTriage: issue authors may move their own issues, others need write.
 func (f *Forge) canTriage(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) bool {
-	return actor != nil && actor.Grant.Covers(r.Owner, r.Name) && (actor.ID == i.AuthorID || f.AccessLevel(ctx, actor, r) >= store.AccessWrite)
+	return actor.CanWriteScope(store.ScopeIssues) && i.RepoID == r.ID && actor.Grant.Covers(r.Owner, r.Name) && (actor.ID == i.AuthorID || f.AccessLevel(ctx, actor, r) >= store.AccessWrite)
 }
 
 // MoveCard moves issue i to column colID at index (clamped; 0 = top).
@@ -176,7 +176,7 @@ func (f *Forge) MoveCard(ctx context.Context, actor *store.User, r *store.Repo, 
 }
 
 func (f *Forge) canEditBoard(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if actor == nil || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if !actor.CanWriteScope(store.ScopeIssues) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
 		return ErrForbidden
 	}
 	return nil

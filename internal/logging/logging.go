@@ -128,3 +128,21 @@ func RedactPath(raw string) string {
 	}
 	return u.Scheme + "://" + u.Host
 }
+
+var credential = regexp.MustCompile(`(?i)fg(?:p|w|r|rreg|t)?_[a-z0-9_-]{12,}|(?:lfs\.\d+\.\d+\.)?\d+\.\d+\.[a-f0-9]{64}|(?:basic|bearer)[ \t]+\S+`)
+
+// SafeField bounds untrusted log fields before formatting, removes control
+// characters from console output and masks common FRG credentials. Never
+// deliberately log credentials or request bodies.
+func SafeField(value string) string {
+	if len(value) > 2048 {
+		return "[oversized]"
+	}
+	value = credential.ReplaceAllString(value, "[redacted]")
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || (r >= 0x7f && r <= 0x9f) {
+			return ' '
+		}
+		return r
+	}, value)
+}

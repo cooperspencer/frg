@@ -16,7 +16,7 @@ func BuildSecretMasks(secrets map[string]string) []string {
 	seen := map[string]bool{}
 	var masks []string
 	add := func(s string) {
-		if len(s) >= 3 && !seen[s] {
+		if s != "" && !seen[s] {
 			seen[s] = true
 			masks = append(masks, s)
 		}
@@ -35,12 +35,13 @@ func BuildSecretMasks(secrets map[string]string) []string {
 		hx := hex.EncodeToString([]byte(v))
 		add(hx)
 		add(strings.ToUpper(hx))
+		add(url.PathEscape(v))
 		if esc := url.QueryEscape(v); esc != v {
 			add(esc)
 		}
 	}
 	for _, v := range secrets {
-		if len(v) < 3 {
+		if len(v) == 0 {
 			continue
 		}
 		add(v)
@@ -51,7 +52,7 @@ func BuildSecretMasks(secrets map[string]string) []string {
 			addEncodings(norm)
 			for _, line := range strings.Split(norm, "\n") {
 				line = strings.TrimRight(line, "\r")
-				if len(strings.TrimSpace(line)) >= 3 {
+				if strings.TrimSpace(line) != "" {
 					add(line)
 					addEncodings(line)
 				}
@@ -69,13 +70,49 @@ func BuildSecretMasks(secrets map[string]string) []string {
 
 // RedactString replaces all occurrences of masks in s with "***".
 func RedactString(s string, masks []string) string {
-	if len(masks) == 0 || s == "" {
-		return s
+	out, _ := RedactChunk(s, masks, true)
+	return out
+}
+
+// RedactChunk consumes masks from BuildSecretMasks in longest-first order.
+// Hold a possible longer match even if a shorter secret already matches at
+// that position. Match original bytes only, never the replacement markers.
+func RedactChunk(data string, masks []string, final bool) (emit, keep string) {
+	if data == "" || len(masks) == 0 {
+		return data, ""
 	}
+	var byFirst [256][]string
 	for _, m := range masks {
-		s = strings.ReplaceAll(s, m, "***")
+		if m != "" {
+			byFirst[m[0]] = append(byFirst[m[0]], m)
+		}
 	}
-	return s
+	var out strings.Builder
+	start := 0
+next:
+	for i := 0; i < len(data); {
+		for _, m := range byFirst[data[i]] {
+			if !final && len(data)-i < len(m) && strings.HasPrefix(m, data[i:]) {
+				// Don't retain an entire log upload for a short suffix.
+				keep = strings.Clone(data[i:])
+				data = data[:i]
+				break next
+			}
+			if strings.HasPrefix(data[i:], m) {
+				out.WriteString(data[start:i])
+				out.WriteString("***")
+				i += len(m)
+				start = i
+				continue next
+			}
+		}
+		i++
+	}
+	if start == 0 {
+		return data, keep
+	}
+	out.WriteString(data[start:])
+	return out.String(), keep
 }
 
 // RedactBytes replaces all occurrences of masks in b with "***".

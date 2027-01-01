@@ -23,6 +23,7 @@ import (
 func webEnv(t *testing.T, mutate func(*config.Config)) *env {
 	t.Helper()
 	cfg := config.Default()
+	cfg.AnonymousRead = true // exercise public and private visibility in this fixture
 	cfg.DataDir = t.TempDir()
 	cfg.Web.Enabled = true
 	if mutate != nil {
