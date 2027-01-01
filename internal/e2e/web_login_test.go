@@ -343,7 +343,7 @@ func TestWebActions(t *testing.T) {
 	if n := e.f.UnreadCount(ctx, bob); n != 0 {
 		t.Errorf("%d unread", n)
 	}
-	if _, body, _ := admin.post("/-/preview", "body", "**b** #1 <script>x</script>", "repo", "admin/app"); strings.TrimSpace(body) != `<p><strong>b</strong> <a href="/admin/app/issues/1">#1</a> </p>` {
+	if _, body, _ := admin.post("/-/preview", "body", "**b** #1 <script>x</script>", "repo", "admin/app"); strings.TrimSpace(body) != `<p><strong>b</strong> <a href="/admin/app/issues/1" title="It broke">#1</a> </p>` {
 		t.Errorf("preview: %q", body)
 	}
 

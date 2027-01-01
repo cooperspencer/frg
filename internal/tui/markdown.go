@@ -6,6 +6,9 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/cooperspencer/frg/internal/forge"
+	"github.com/cooperspencer/frg/internal/refs"
+	"github.com/cooperspencer/frg/internal/store"
 )
 
 // A small Markdown renderer for the terminal: headings, paragraphs, lists
@@ -333,9 +336,55 @@ func (s *Styles) mdInline(text string, base lipgloss.Style) string {
 		if sp.strike {
 			st = st.Strikethrough(true)
 		}
-		b.WriteString(st.Render(sp.text))
+		if len(s.refs) == 0 || sp.code || sp.wiki || sp.link || sp.faint {
+			b.WriteString(st.Render(sp.text))
+			continue
+		}
+		b.WriteString(s.markRefs(sp.text, st))
 	}
 	return b.String()
+}
+
+// refs looks up the references in texts of r, such as #12.
+func (c *Ctx) refs(r *store.Repo, texts ...string) map[refs.Ref]forge.RefTarget {
+	var found []refs.Ref
+	for _, t := range texts {
+		for _, m := range refs.Find(t) {
+			found = append(found, m.Ref)
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	targets, _ := c.F.ResolveRefs(c.Ctx, c.User, r, found)
+	return targets
+}
+
+// withRefs returns styles that highlight these references.
+func (s *Styles) withRefs(targets map[refs.Ref]forge.RefTarget) *Styles {
+	if len(targets) == 0 {
+		return s
+	}
+	st := *s
+	st.refs = targets
+	return &st
+}
+
+// markRefs renders text in st, and the references in it like links.
+func (s *Styles) markRefs(text string, st lipgloss.Style) string {
+	plain := func(t string) string {
+		if t == "" {
+			return ""
+		}
+		return st.Render(t)
+	}
+	return refs.Replace(text, func(m refs.Match) string {
+		t := text[m.Start:m.End]
+		if _, ok := s.refs[m.Ref]; !ok {
+			return plain(t)
+		}
+		return st.Foreground(s.col(s.th.Blue)).Render(t)
+	}, plain)
 }
 
 var (

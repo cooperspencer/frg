@@ -140,9 +140,15 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 
 		Runs []forge.PRRun
 		Live bool // some of them aren't finished
-	}{page: p, Issue: i, View: view, Body: comments(i.Body, p.Repo.FullName())}
+	}{page: p, Issue: i, View: view}
+	texts := []string{i.Body}
 	for _, c := range cs {
-		data.Comments = append(data.Comments, comment{c, comments(c.Body, p.Repo.FullName())})
+		texts = append(texts, c.Body)
+	}
+	rendered := comments(u.resolver(r, p.Repo.Repo), texts...)
+	data.Body = rendered[0]
+	for n, c := range cs {
+		data.Comments = append(data.Comments, comment{c, rendered[n+1]})
 	}
 	if p.Me != nil {
 		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()
@@ -502,8 +508,13 @@ func (u *UI) releases(w http.ResponseWriter, r *http.Request) error {
 		HTML template.HTML
 	}
 	var list []release
+	var notes []string
 	for _, x := range rs {
-		list = append(list, release{x, comments(x.Notes, p.Repo.FullName())})
+		notes = append(notes, x.Notes)
+	}
+	rendered := comments(u.resolver(r, p.Repo.Repo), notes...)
+	for n, x := range rs {
+		list = append(list, release{x, rendered[n]})
 	}
 	return u.render(w, 200, "releases", struct {
 		page

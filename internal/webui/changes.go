@@ -415,7 +415,7 @@ func (u *UI) wiki(w http.ResponseWriter, r *http.Request) error {
 	}
 	data.HTML = markdown(mdDocs, wikiLinks(src), func(q string, _ bool) string {
 		return p.Repo.Path() + "/wiki/" + strings.TrimPrefix(strings.TrimSuffix(q, ".md"), "/")
-	}, p.Repo.FullName())
+	}, u.resolver(r, rp))
 	return u.render(w, 200, "wiki", data)
 }
 

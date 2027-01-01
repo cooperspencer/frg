@@ -207,6 +207,8 @@ func TestNoTableScans(t *testing.T) {
 		"issues a PR closes":          func() { s.ClosedByPR(ctx, 1) },
 		"PRs that close an issue":     func() { s.PRsClosing(ctx, 1, 1) },
 		"closing by PR":               func() { s.CloseByPR(ctx, 1, IssueLink{ID: 1, Number: 1}) },
+		"titles of issues":            func() { s.IssueTitles(ctx, 1, []int64{1, 2}) },
+		"runs by number":              func() { s.RunsExist(ctx, 1, []int64{1, 2}) },
 		"had a pull request":          func() { s.HadPR(ctx, 1, "x", "y") },
 		"consume oidc state":          func() { s.ConsumeOIDCState(ctx, "state-1") },
 		"create oidc state": func() {

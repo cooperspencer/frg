@@ -394,7 +394,7 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 	if name := pickReadme(data.Entries); name != "" {
 		if b, _, err := g.Blob(ctx, c.Ref.Rev, path.Join(c.Ref.Path, name), maxFile); err == nil && !gitx.IsBinary(b) {
 			data.ReadmeName = name
-			data.Readme = u.document(c, c.Ref.Path, name, b)
+			data.Readme = u.document(r, c, c.Ref.Path, name, b)
 		}
 	}
 	if c.Ref.Path == "" {
@@ -425,9 +425,9 @@ func pickReadme(es []gitx.TreeEntry) string {
 }
 
 // document renders a text file for reading: Markdown, or preformatted.
-func (u *UI) document(c codePage, dir, name string, b []byte) template.HTML {
+func (u *UI) document(r *http.Request, c codePage, dir, name string, b []byte) template.HTML {
 	if isMarkdown(name) {
-		return markdown(mdDocs, string(b), repoLinks(c.Repo.FullName(), c.Ref.Name, dir), c.Repo.FullName())
+		return markdown(mdDocs, string(b), repoLinks(c.Repo.FullName(), c.Ref.Name, dir), u.resolver(r, c.Repo.Repo))
 	}
 	return template.HTML("<pre>" + template.HTMLEscapeString(string(b)) + "</pre>")
 }
@@ -476,7 +476,7 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 		data.Kind = "large"
 	case data.Markdown && !data.Plain:
 		data.Kind = "doc"
-		data.Doc = u.document(c, path.Dir("/" + c.Ref.Path)[1:], c.Ref.Path, b)
+		data.Doc = u.document(r, c, path.Dir("/" + c.Ref.Path)[1:], c.Ref.Path, b)
 	default:
 		data.Kind = "text"
 		hk := hlKey{repoID: c.Repo.ID, sha: c.Ref.SHA, path: c.Ref.Path}
@@ -938,11 +938,12 @@ func (u *UI) commit(w http.ResponseWriter, r *http.Request) error {
 	p.Title = c.Subject + " · " + p.Title
 	return u.render(w, 200, "commit", struct {
 		page
-		Commit *gitx.Commit
-		Runs   []*store.Run
-		Diff   []diffFile
-		Apply  *applyForm
-	}{p, c, runs, renderDiff(files), apply})
+		Commit  *gitx.Commit
+		Message template.HTML // without the subject
+		Runs    []*store.Run
+		Diff    []diffFile
+		Apply   *applyForm
+	}{p, c, plainText(c.Body, u.resolver(r, p.Repo.Repo)), runs, renderDiff(files), apply})
 }
 
 type refRow struct {
