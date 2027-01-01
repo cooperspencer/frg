@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/cooperspencer/frg/internal/sigverify"
 	"github.com/cooperspencer/frg/internal/storage"
 	"github.com/cooperspencer/frg/internal/store"
+	"github.com/cooperspencer/frg/internal/webui"
 )
 
 // ---------------------------------------------------------------- DTOs
@@ -428,7 +430,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("PATCH "+R+"/issues/{n}", "issues:write", s.patchIssue)
 	h("GET "+R+"/issues/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/issues/{n}/comments", "issues:write", s.createComment)
+	h("PATCH "+R+"/issues/{n}/comments/{id}", "issues:write", s.patchComment)
 	h("POST "+R+"/issues/{n}/move", "issues:write", s.moveIssue)
+	h("POST "+R+"/attachments", "issues:write", s.createAttachment)
+	h("GET "+R+"/attachments/{uid}", "issues:read", s.getAttachment)
 
 	h("GET "+R+"/wiki", "code:read", s.listWiki)
 	h("GET "+R+"/wiki/{page...}", "code:read", s.getWikiPage)
@@ -448,6 +453,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("PATCH "+R+"/pulls/{n}", "issues:write", s.patchIssue)
 	h("GET "+R+"/pulls/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
+	h("PATCH "+R+"/pulls/{n}/comments/{id}", "issues:write", s.patchComment)
 	h("POST "+R+"/pulls/{n}/reviews", "issues:write", s.createReview)
 	h("POST "+R+"/pulls/{n}/merge", "issues:write code:write", s.mergePR)
 	h("GET "+R+"/pulls/{n}/revisions", "issues:read code:read", s.listRevisions)
@@ -1390,6 +1396,17 @@ type commentDTO struct {
 	Path    string    `json:"path,omitempty"`
 	Line    int       `json:"line,omitempty"`
 	Created time.Time `json:"created_at"`
+
+	Edited   *time.Time `json:"edited_at,omitempty"`
+	EditedBy string     `json:"edited_by,omitempty"`
+}
+
+func toComment(c *store.Comment) commentDTO {
+	d := commentDTO{ID: c.ID, Author: c.Author, Body: c.Body, Review: c.Review, Path: c.Path, Line: c.Line, Created: c.CreatedAt, EditedBy: c.EditedBy}
+	if !c.EditedAt.IsZero() {
+		d.Edited = &c.EditedAt
+	}
+	return d
 }
 
 func (s *Server) listComments(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -1403,9 +1420,71 @@ func (s *Server) listComments(w http.ResponseWriter, r *http.Request, u *store.U
 	}
 	out := []commentDTO{}
 	for _, c := range cs {
-		out = append(out, commentDTO{c.ID, c.Author, c.Body, c.Review, c.Path, c.Line, c.CreatedAt})
+		out = append(out, toComment(&c))
 	}
 	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) patchComment(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	var req struct {
+		Body *string `json:"body"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if req.Body == nil {
+		return errors.New("body is required")
+	}
+	if err := s.F.EditComment(r.Context(), u, rp, i, id, *req.Body); err != nil {
+		return err
+	}
+	c, err := s.F.Store.Comment(r.Context(), i.ID, id)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, toComment(c))
+	return nil
+}
+
+// createAttachment stores the body of the request as a file.
+func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	name := r.URL.Query().Get("name")
+	if name == "" {
+		return errors.New("name is required: .../attachments?name=screenshot.png")
+	}
+	a, err := s.F.AddAttachment(r.Context(), u, rp, name, r.Body)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 201, map[string]any{"uid": a.UID, "name": a.Name, "type": a.Type, "size": a.Size, "sha256": a.SHA256,
+		"path": store.AttachmentPath + a.UID, "markdown": forge.AttachmentMarkdown(a)})
+	return nil
+}
+
+func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	a, rc, err := s.F.OpenAttachment(r.Context(), u, rp, r.PathValue("uid"))
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	webui.ServeAttachment(w, r, a, rc)
 	return nil
 }
 

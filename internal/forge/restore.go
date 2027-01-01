@@ -157,7 +157,7 @@ func allowedRestoreEntry(name string, allowKeys bool) bool {
 	if strings.HasPrefix(name, "repos/") {
 		return restorableRepoFile.MatchString(name)
 	}
-	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/", "logs/", "avatars/"} {
+	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/", "attachments/", "logs/", "avatars/"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}
@@ -197,7 +197,7 @@ func validateRestoredGitConfig(ctx context.Context, b []byte) error {
 }
 
 func isObjectStoreEntry(name string) bool {
-	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/"} {
+	for _, prefix := range []string{"packages/", "lfs/", "artifacts/", "caches/", "attachments/"} {
 		if strings.HasPrefix(name, prefix) {
 			return true
 		}

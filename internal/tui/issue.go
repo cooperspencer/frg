@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/colorprofile"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/gitx"
 	"github.com/cooperspencer/frg/internal/protect"
@@ -153,7 +154,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
 	conv.onFocus = s.renderConversationCached
 	s.conv = conv
-	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"x", "close/reopen"}, {"L", "labels"}}
+	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}}
 	if i.IsPR {
 		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
@@ -307,7 +308,7 @@ func (s *issueState) renderConversationCached(w int) string {
 	}
 	var b strings.Builder
 	md := st.withRefs(s.refs)
-	body := md.Markdown(i.Body, cw-4)
+	body := md.Markdown(s.ctx.F.LinkAttachments(i.Body), cw-4)
 	if strings.TrimSpace(i.Body) == "" {
 		body = st.Faint.Render("No description provided.")
 	}
@@ -328,7 +329,14 @@ func (s *issueState) renderConversationCached(w int) string {
 		case "comment":
 			badge = st.Accent.Render("review comment")
 		}
-		text := md.Markdown(c.Body, cw-4)
+		if c.EditedBy != "" {
+			edited := "edited"
+			if c.EditedBy != c.Author {
+				edited += " by " + c.EditedBy
+			}
+			badge = strings.TrimSpace(badge + " " + st.Faint.Render(edited))
+		}
+		text := md.Markdown(s.ctx.F.LinkAttachments(c.Body), cw-4)
 		if c.Path != "" {
 			loc := c.Path
 			if c.Line > 0 {
@@ -511,9 +519,45 @@ func (s *issueState) renderFiles(w int) string {
 	return s.diffCache
 }
 
+// editComment edits one of the comments that the user may edit, at first the
+// last one.
+func (s *issueState) editComment() tea.Cmd {
+	s.ensureLoaded()
+	f, r, i := s.ctx.F, s.repo, s.issue
+	acc := f.AccessLevel(s.ctx.Ctx, s.ctx.User, r)
+	ids, texts := map[string]int64{}, map[string]string{}
+	var names []string
+	for n := len(s.comments) - 1; n >= 0; n-- {
+		c := s.comments[n]
+		if !f.MayEdit(s.ctx.User, acc, &c) {
+			continue
+		}
+		start, _, _ := strings.Cut(strings.TrimSpace(c.Body), "\n")
+		name := fmt.Sprintf("%d: %s, %s: %s", n+1, c.Author, c.CreatedAt.Format("2006-01-02 15:04"), ansi.Truncate(SanitizeLine(start), 40, "…"))
+		names = append(names, name)
+		ids[name], texts[name] = c.ID, c.Body
+	}
+	if len(names) == 0 {
+		return toastErr(fmt.Errorf("there is no comment that you can edit"))
+	}
+	shown := names[0]
+	choice := &Field{Label: "Which", Options: names, One: true, OnChange: func(p *FormPage, name string) {
+		texts[shown] = p.values()["Comment"] // keep what was typed
+		p.Set("Comment", texts[name])
+		shown = name
+	}}
+	fields := []*Field{choice, {Label: "Comment", Value: texts[shown], Multiline: true}}
+	return push(NewForm(s.ctx, fmt.Sprintf("Edit a comment on #%d", i.Number), fields, func(v map[string]string) (tea.Cmd, error) {
+		if err := f.EditComment(s.ctx.Ctx, s.ctx.User, r, i, ids[v["Which"]], v["Comment"]); err != nil {
+			return nil, err
+		}
+		return tea.Sequence(pop, toast("saved")), nil
+	}))
+}
+
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("cexLACmvRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLACmvRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -577,6 +621,8 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 				}
 				return tea.Sequence(pop, toast("saved")), nil
 			})), true
+	case "E":
+		return s.editComment(), true
 	case "L":
 		return push(NewForm(s.ctx, "Labels", []*Field{{Label: "Labels", Value: strings.Join(i.Labels, ", "), Hint: "comma separated"}},
 			func(v map[string]string) (tea.Cmd, error) {

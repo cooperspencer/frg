@@ -36,6 +36,7 @@ type backupEnv struct {
 	oid           string            // an LFS object
 	job           *store.Job
 	artifact      int64
+	attachment    string
 }
 
 func newBackupEnv(t *testing.T) *backupEnv {
@@ -95,6 +96,11 @@ func newBackupEnv(t *testing.T) *backupEnv {
 	as, err := f.Store.RunArtifacts(ctx, run.ID)
 	must(err)
 	e.artifact = as[0].ID
+	at, err := f.AddAttachment(ctx, e.admin, e.app, "shot.txt", strings.NewReader("the attachment"))
+	must(err)
+	e.attachment = at.UID
+	_, err = f.CreateIssue(ctx, e.admin, e.app, "x", forge.AttachmentMarkdown(at))
+	must(err)
 	return e
 }
 
@@ -191,6 +197,7 @@ func (e *backupEnv) check(cfg *config.Config) {
 		"/api/packages/admin/generic/tool/1.0/tool.bin":                 "the package",
 		fmt.Sprintf("/api/v1/repos/admin/app/jobs/%d/log", e.job.ID):    "the log\n",
 		fmt.Sprintf("/api/v1/repos/admin/app/artifacts/%d", e.artifact): "the artifact",
+		"/api/v1/repos/admin/app/attachments/" + e.attachment:           "the attachment",
 	} {
 		if code, b := h.do("GET", path, nil); code != 200 || string(b) != want {
 			t.Errorf("%s: %d %q", path, code, b)

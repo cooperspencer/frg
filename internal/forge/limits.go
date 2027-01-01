@@ -2,6 +2,7 @@ package forge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"unicode/utf8"
@@ -22,6 +23,8 @@ const (
 	maxThreadComments = 2000
 	maxThreadBytes    = 4 << 20
 )
+
+var errThreadFull = errors.New("this discussion is full: only people with write access can still comment, please open a new issue")
 
 func checkSize(what, s string, limit int) error {
 	if len(s) > limit {
@@ -78,7 +81,7 @@ func (f *Forge) checkThread(ctx context.Context, acc store.Access, i *store.Issu
 		return err
 	}
 	if n >= maxThreadComments || size >= maxThreadBytes {
-		return fmt.Errorf("this discussion is full: only people with write access can still comment, please open a new issue")
+		return errThreadFull
 	}
 	return nil
 }

@@ -467,8 +467,14 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 	var paths []string
 	var jobs []int64
 	var repoIDs []int64
+	var files []*store.Attachment
 	for _, r := range repos {
 		if r.OwnerID == target.ID {
+			as, err := f.Store.RepoAttachments(ctx, r.ID)
+			if err != nil {
+				return err
+			}
+			files = append(files, as...)
 			repoIDs = append(repoIDs, r.ID)
 			paths = append(paths, f.RepoPath(r), f.WikiPath(r))
 			ids, err := f.Store.RepoJobIDs(ctx, r.ID)
@@ -489,6 +495,7 @@ func (f *Forge) DeleteUser(ctx context.Context, actor, target *store.User) error
 		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
+	f.deleteAttachmentFiles(ctx, files)
 	var cleanup error
 	for _, p := range paths {
 		cleanup = errors.Join(cleanup, os.RemoveAll(p))
@@ -1036,6 +1043,10 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if err != nil {
 		return err
 	}
+	files, err := f.Store.RepoAttachments(ctx, r.ID)
+	if err != nil {
+		return err
+	}
 	if err := f.Store.DeleteRepo(ctx, r.ID); err != nil {
 		return err
 	}
@@ -1045,6 +1056,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 		f.CI.RemoveJobFiles(id)
 	}
 	f.gcLFS(ctx)
+	f.deleteAttachmentFiles(ctx, files)
 	return errors.Join(os.RemoveAll(wiki), os.RemoveAll(path))
 }
 
@@ -1371,7 +1383,11 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 	if err := checkIssueEdit(cur, i); err != nil {
 		return err
 	}
-	return f.Store.UpdateIssue(ctx, i)
+	if err := f.Store.UpdateIssue(ctx, i, actor.ID); err != nil {
+		return err
+	}
+	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
+	return nil
 }
 
 // PRStatus summarises mergeability for display.

@@ -27,8 +27,8 @@ type backupCmd struct {
 
 func (backupCmd) Help() string {
 	return `Writes one tar file with the database, repositories, wikis, packages, LFS
-objects, logs and artifacts. The server can go on working. The configuration
-isn't included.
+objects, files in issues, logs and artifacts. The server can go on working. The
+configuration isn't included.
 
 Without --with-keys, keep a copy of <data_dir>/secret.key somewhere else.`
 }
@@ -52,9 +52,9 @@ type verifyCmd struct {
 }
 
 func (verifyCmd) Help() string {
-	return `Checks the database, that no repository, package, LFS object or artifact is
-missing or damaged, and that the secret key fits. With a file: that the backup
-is complete and undamaged.`
+	return `Checks the database, that no repository, package, LFS object, file in an
+issue or artifact is missing or damaged, and that the secret key fits. With a
+file: that the backup is complete and undamaged.`
 }
 
 type dataCmd struct {

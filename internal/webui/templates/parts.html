@@ -106,8 +106,12 @@
 <article class="card cm{{with .Review}} cm-{{.}}{{end}}" id="c{{.ID}}">
   <header>{{template "avatar" .Author}}<b>{{.Author}}</b>
     <span class="meta">{{if eq .Review "approve"}}approved{{else if eq .Review "changes"}}requested changes{{else if .Review}}reviewed{{else}}commented{{end}}
-    {{template "time" .CreatedAt}}{{if .Path}} on <code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{end}}</span></header>
-  {{if .Body}}<div class="md">{{.HTML}}</div>{{end}}
+    {{template "time" .CreatedAt}}{{if .Path}} on <code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{end}}{{if .EditedBy}} · <span title="by {{.EditedBy}}, {{date .EditedAt}}">edited</span>{{end}}</span>
+    {{if and .Edit (not .Form)}}<a class="cmedit" href="{{.Edit}}" aria-label="Edit the comment of {{.Author}}">Edit</a>{{end}}</header>
+  {{with .Form}}<form method="post" action="{{.To}}/edit-comment" class="form pad" enctype="multipart/form-data"><input type="hidden" name="id" value="{{$.ID}}">
+    {{template "editor" dict "Repo" .Repo "Text" $.Body "Label" "Comment" "Files" true}}
+    <div class="acts"><a class="btn" href="{{.To}}#c{{$.ID}}">Cancel</a><button class="btn primary">Save</button></div></form>
+  {{else}}{{if .Body}}<div class="md">{{.HTML}}</div>{{end}}{{end}}
 </article>
 {{end}}
 
@@ -145,6 +149,7 @@
   <div class="edtabs" hidden><button type="button" data-write aria-pressed="true">Write</button><button type="button" data-preview aria-pressed="false">Preview</button></div>
   <textarea name="body" rows="{{or .Rows 7}}" aria-label="{{.Label}}" placeholder="{{.Label}}. Markdown works here."{{if .Required}} required{{end}}>{{.Text}}</textarea>
   <div class="md edpre" hidden></div>
+  {{if .Files}}{{with uploads}}{{if .On}}<div class="edfiles"><label>Add pictures or files <input type="file" name="files" multiple data-max="{{.Max}}"></label><span class="meta" role="status">{{.Limit}}</span></div>{{end}}{{end}}{{end}}
 </div>
 {{end}}
 

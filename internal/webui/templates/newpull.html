@@ -8,10 +8,10 @@
 </form>
 {{with .Note}}<p class="empty">{{.}}</p>{{end}}
 {{if .Ready}}
-<form method="post" class="form card pad">
+<form method="post" class="form card pad" enctype="multipart/form-data">
   <input type="hidden" name="base" value="{{.Base}}"><input type="hidden" name="head" value="{{.Head}}">
   <label>Title<input name="title" value="{{.Subject}}" required autocomplete="off"></label>
-  {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the change"}}
+  {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the change" "Files" true}}
   <p class="meta">“Closes #12” closes that issue when this is merged into <code>{{.Repo.DefaultBranch}}</code>.</p>
   <div class="acts"><button class="btn primary">Create pull request</button></div>
 </form>

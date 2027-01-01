@@ -136,6 +136,7 @@ When `storage.backend: s3` is configured, FRG uses its built-in pure-Go AWS SigV
 - CI artifacts
 - Shared CI dependency caches
 - Git LFS objects
+- Files in issues, pull requests and comments
 - Package & container registry blobs
 
 Bare Git repositories and the SQLite database remain on local disk for low-latency POSIX/ACID access.

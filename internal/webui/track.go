@@ -80,7 +80,12 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 type comment struct {
 	store.Comment
 	HTML template.HTML
+	Edit string // where to edit it, "" if the viewer may not
+	Form *commentForm
 }
+
+// commentForm replaces a comment while it is edited.
+type commentForm struct{ To, Repo string }
 
 func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
@@ -148,8 +153,17 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	}
 	rendered := comments(u.resolver(r, p.Repo.Repo), texts...)
 	data.Body = rendered[0]
+	at := escapePath(fmt.Sprintf("%s/%s/%d", p.Repo.Path(), tab, i.Number))
+	editing, _ := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64)
 	for n, c := range cs {
-		data.Comments = append(data.Comments, comment{c, rendered[n+1]})
+		cm := comment{Comment: c, HTML: rendered[n+1]}
+		if u.F.MayEdit(p.Me, p.Repo.Access, &c) {
+			cm.Edit = fmt.Sprintf("%s?edit=%d#c%d", at, c.ID, c.ID)
+			if c.ID == editing && view == "" {
+				cm.Form = &commentForm{at, p.Repo.FullName()}
+			}
+		}
+		data.Comments = append(data.Comments, cm)
 	}
 	if p.Me != nil {
 		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()

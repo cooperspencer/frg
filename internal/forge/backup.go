@@ -398,7 +398,7 @@ func (b *backup) rel(path string, more ...string) string {
 	return filepath.ToSlash(p)
 }
 
-// writeFiles writes packages, LFS objects, artifacts, caches and logs.
+// writeFiles writes packages, LFS objects, attachments, artifacts, caches and logs.
 func (b *backup) writeFiles() error {
 	files, err := b.storedFiles(b.ctx, b.snap)
 	if err != nil {
@@ -468,7 +468,8 @@ func (f *Forge) storedFiles(ctx context.Context, st *store.Store) ([]storedFile,
 	objects, err2 := st.AllLFSObjects(ctx)
 	artifacts, err3 := st.AllArtifacts(ctx)
 	caches, err4 := st.AllCaches(ctx)
-	if err := errors.Join(err1, err2, err3, err4); err != nil {
+	attachments, err5 := st.AllAttachments(ctx)
+	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
 		return nil, err
 	}
 	var out []storedFile
@@ -487,6 +488,13 @@ func (f *Forge) storedFiles(ctx context.Context, st *store.Store) ([]storedFile,
 		out = append(out, storedFile{fmt.Sprintf("artifact %s of job %d", a.Name, a.JobID), f.ArtifactPath(&a), f.ArtifactKey(&a), a.Size, a.SHA256,
 			func(ctx context.Context, st *store.Store) bool {
 				_, err := st.ArtifactByID(ctx, a.ID)
+				return errors.Is(err, store.ErrNotFound)
+			}})
+	}
+	for _, a := range attachments {
+		out = append(out, storedFile{fmt.Sprintf("attachment %s (%s)", a.UID, a.Name), f.attachmentPath(a.UID), attachmentKey(a.UID), a.Size, a.SHA256,
+			func(ctx context.Context, st *store.Store) bool {
+				_, err := st.Attachment(ctx, a.UID)
 				return errors.Is(err, store.ErrNotFound)
 			}})
 	}

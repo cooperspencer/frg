@@ -128,7 +128,10 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 			return errors.New("invalid column")
 		}
 	}
-	i, err := u.F.CreateIssue(r.Context(), viewer(r), p.Repo.Repo, d.Subject, d.Body)
+	var i *store.Issue
+	if d.Body, err = u.addFiles(r, p.Repo.Repo, d.Body); err == nil {
+		i, err = u.F.CreateIssue(r.Context(), viewer(r), p.Repo.Repo, d.Subject, d.Body)
+	}
 	if err != nil {
 		d.Err = err.Error()
 		return u.render(w, http.StatusUnprocessableEntity, "newissue", d)
@@ -177,8 +180,14 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 	if state != "" && state != "open" && state != "closed" {
 		return errors.New("the state must be open or closed")
 	}
+	action := r.PathValue("action")
+	if action == "comment" || action == "edit" || action == "edit-comment" || action == "review" {
+		if body, err = u.addFiles(r, rp, body); err != nil {
+			return err
+		}
+	}
 
-	switch action := r.PathValue("action"); {
+	switch {
 	case action == "comment": // and optionally close or reopen
 		c := &store.Comment{Body: body}
 		if file := r.PostFormValue("path"); file != "" && i.IsPR {
@@ -212,6 +221,15 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.EditIssue(ctx, me, rp, i); err != nil {
 			return err
 		}
+	case action == "edit-comment":
+		id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+		if err != nil {
+			return errors.New("invalid comment")
+		}
+		if err := u.F.EditComment(ctx, me, rp, i, id, body); err != nil {
+			return err
+		}
+		at += fmt.Sprintf("#c%d", id)
 	case action == "move" && !i.IsPR:
 		if err := u.moveCard(r, rp, i); err != nil {
 			return err
@@ -363,7 +381,10 @@ func (u *UI) newPull(w http.ResponseWriter, r *http.Request) error {
 		branch = b
 	}
 	if r.Method == http.MethodPost {
-		i, err := u.F.OpenPR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body)
+		var i *store.Issue
+		if d.Body, err = u.addFiles(r, rp, d.Body); err == nil {
+			i, err = u.F.OpenPR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body)
+		}
 		if err == nil {
 			return see(w, r, fmt.Sprintf("%s/pulls/%d", p.Repo.Path(), i.Number))
 		}
@@ -752,7 +773,11 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 		d.Code, d.Msg = http.StatusRequestEntityTooLarge, "That is too much text."
 		if strings.HasPrefix(r.URL.Path, picturePath) {
 			d.Msg = fmt.Sprintf("The picture is larger than %d MB.", forge.MaxAvatarUpload>>20)
+		} else if takesFiles(r) {
+			d.Msg = fmt.Sprintf("The files are larger than %d MB.", u.F.Cfg.Attachments.MaxFileMB)
 		}
+	case errors.Is(err, forge.ErrAttachmentTooLarge):
+		d.Code = http.StatusRequestEntityTooLarge
 	case errors.As(err, &pathErr), errors.As(err, &urlErr), errors.As(err, &netErr),
 		strings.Contains(lower, "s3 "), strings.Contains(lower, "sqlite"), strings.Contains(lower, "sql:"):
 		u.F.Log.Error().Err(err).Str("path", r.URL.Path).Msg("web ui post error")

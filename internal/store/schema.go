@@ -1372,4 +1372,33 @@ CREATE TABLE release_packages (
 ) WITHOUT ROWID;
 CREATE INDEX release_packages_package ON release_packages(package_id);
 `,
+	// 59: files in issues, pull requests and comments, and which text refers to
+	// which (comment_id 0 = the description). unused_since is 0 while one does.
+	// Comments can be edited.
+	`
+CREATE TABLE attachments (
+	id           INTEGER PRIMARY KEY,
+	uid          TEXT NOT NULL UNIQUE,
+	repo_id      INTEGER NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+	author_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	name         TEXT NOT NULL,
+	type         TEXT NOT NULL,
+	size         INTEGER NOT NULL,
+	sha256       TEXT NOT NULL,
+	created_at   INTEGER NOT NULL,
+	unused_since INTEGER NOT NULL
+);
+CREATE INDEX attachments_repo ON attachments(repo_id);
+CREATE INDEX attachments_author ON attachments(author_id);
+CREATE INDEX attachments_unused ON attachments(unused_since) WHERE unused_since > 0;
+CREATE TABLE attachment_uses (
+	issue_id      INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+	comment_id    INTEGER NOT NULL,
+	attachment_id INTEGER NOT NULL REFERENCES attachments(id) ON DELETE CASCADE,
+	PRIMARY KEY (issue_id, comment_id, attachment_id)
+) WITHOUT ROWID;
+CREATE INDEX attachment_uses_attachment ON attachment_uses(attachment_id);
+ALTER TABLE comments ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE comments ADD COLUMN edited_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+`,
 }

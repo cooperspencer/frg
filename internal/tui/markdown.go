@@ -461,6 +461,9 @@ func parseInline(text string, cur mdSpan) []mdSpan {
 			if m[1] == "!" {
 				sp := cur
 				sp.faint, sp.text = true, "🖼 "+m[2]
+				if isExternal(m[3]) && strings.Contains(m[3], store.AttachmentPath) { // to open it in a browser
+					sp.text += " (" + m[3] + ")"
+				}
 				out = append(out, sp)
 			} else {
 				inner := cur

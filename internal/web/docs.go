@@ -196,10 +196,20 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     PATCH  .../issues/{n}                       {title?, body?, state?, labels?}
     GET    .../issues/{n}/comments
     POST   .../issues/{n}/comments              {body}
+    PATCH  .../issues/{n}/comments/{id}         {body}  your own, or any with write access
     POST   .../issues/{n}/move                  {column: "name" | "2", index?}  move on the board
 
     Titles have at most 1 KiB, descriptions and comments 64 KiB, release notes 1 MiB.
     A discussion ends at 2000 comments or 4 MiB for people without write access.
+
+    Files in issues, pull requests and comments:
+    POST   .../attachments?name=screenshot.png  the body is the file; returns uid, name, type, size,
+                                                sha256, path and markdown
+    GET    .../attachments/{uid}                the file
+
+    Put the returned markdown into a description or comment to show the file there. Until
+    then only you can get it, and after a day it is deleted. The same happens to a file
+    that was removed from the last text that had it. 413 = too large, or no space left.
 
 ## Wiki
     GET    .../wiki                             pages (name, path, last author, updated_at)
@@ -232,6 +242,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
     POST   .../pulls/{n}/comments               {body, path?, line?}
+    PATCH  .../pulls/{n}/comments/{id}          {body}
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body, head_sha?}
     POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?}
                                                 head_sha = the head you looked at: 409 if there is a

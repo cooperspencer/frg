@@ -178,9 +178,20 @@ type Config struct {
 		MaxObjectMB int `yaml:"max_object_mb"`
 	} `yaml:"lfs"`
 
+	Attachments struct {
+		// Enabled lets people upload pictures and other files to issues, pull
+		// requests and comments (default true). Files that are there already
+		// stay readable without it.
+		Enabled bool `yaml:"enabled"`
+		// MaxFileMB caps a single file (0 = no limit).
+		MaxFileMB int `yaml:"max_file_mb"`
+		// MaxRepoMB caps all attachments of a repository (0 = no limit).
+		MaxRepoMB int `yaml:"max_repo_mb"`
+	} `yaml:"attachments"`
+
 	Storage struct {
 		// Backend selects object storage for CI artifacts, shared dependency
-		// caches, Git LFS objects, and package/container registry blobs:
+		// caches, Git LFS objects, attachments, and package/container registry blobs:
 		// "local" (default, under data_dir) or "s3" (MinIO, AWS S3, OCI, etc.).
 		Backend string `yaml:"backend"`
 		S3      struct {
@@ -412,6 +423,9 @@ func Default() *Config {
 	c.CI.DebugMaxMinutes = 30
 	c.CI.DebugMaxSessions = 4
 	c.LFS.MaxObjectMB = 5120
+	c.Attachments.Enabled = true
+	c.Attachments.MaxFileMB = 25
+	c.Attachments.MaxRepoMB = 2048
 	c.Storage.Backend = "local"
 	c.Storage.S3.Region = "us-east-1"
 	c.Storage.S3.PartSizeMB = 16
@@ -581,6 +595,9 @@ func Load(path string) (*Config, error) {
 	envInt("FRG_CI_DEBUG_MAX_MINUTES", &c.CI.DebugMaxMinutes)
 	envInt("FRG_CI_DEBUG_MAX_SESSIONS", &c.CI.DebugMaxSessions)
 	envInt("FRG_LFS_MAX_OBJECT_MB", &c.LFS.MaxObjectMB)
+	envBool("FRG_ATTACHMENTS_ENABLED", &c.Attachments.Enabled)
+	envInt("FRG_ATTACHMENTS_MAX_FILE_MB", &c.Attachments.MaxFileMB)
+	envInt("FRG_ATTACHMENTS_MAX_REPO_MB", &c.Attachments.MaxRepoMB)
 	if v := os.Getenv("FRG_STORAGE_S3_PATH_STYLE"); v != "" {
 		b, err := strconv.ParseBool(v)
 		if err != nil {
@@ -637,6 +654,9 @@ func Load(path string) (*Config, error) {
 	}
 	if c.CI.StaleSeconds < 0 || c.CI.MaxArtifactMB < 0 || c.CI.MaxLogMB < 0 || c.LFS.MaxObjectMB < 0 {
 		return nil, errors.New("config: ci.stale_seconds, ci.max_artifact_mb, ci.max_log_mb, and lfs.max_object_mb can't be negative")
+	}
+	if c.Attachments.MaxFileMB < 0 || c.Attachments.MaxRepoMB < 0 {
+		return nil, errors.New("config: attachments.max_file_mb and attachments.max_repo_mb can't be negative")
 	}
 	if c.HTTP.PublicURL != "" || c.Web.Enabled {
 		pu, err := url.Parse(c.HTTP.PublicURL)
@@ -1140,6 +1160,10 @@ mirror:
   allow_private: false   # let mirrors and webhooks connect to private networks (RFC 1918, ULA, CGNAT)
 lfs:
   max_object_mb: 5120    # largest Git LFS object accepted (0 = no limit)
+attachments:
+  enabled: true          # let people upload files to issues, pull requests and comments
+  max_file_mb: 25        # largest file accepted (0 = no limit)
+  max_repo_mb: 2048      # all attachments of a repository together (0 = no limit)
 storage:
   backend: local         # local (default, under data_dir) or s3 (MinIO, AWS S3, OCI)
   # s3:

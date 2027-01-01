@@ -42,6 +42,11 @@ services:
       FRG_CI_KEEP_ARTIFACT_DAYS: ${FRG_CI_KEEP_ARTIFACT_DAYS:-}
       FRG_CI_MAX_JOB_ARTIFACTS_MB: ${FRG_CI_MAX_JOB_ARTIFACTS_MB:-}
       FRG_CI_MAX_REPO_ARTIFACTS_MB: ${FRG_CI_MAX_REPO_ARTIFACTS_MB:-}
+      # Files in issues and comments: allowed at all, largest file, and all of a
+      # repository (0 = no limit).
+      FRG_ATTACHMENTS_ENABLED: ${FRG_ATTACHMENTS_ENABLED:-true}
+      FRG_ATTACHMENTS_MAX_FILE_MB: ${FRG_ATTACHMENTS_MAX_FILE_MB:-25}
+      FRG_ATTACHMENTS_MAX_REPO_MB: ${FRG_ATTACHMENTS_MAX_REPO_MB:-2048}
       # Report to Healthchecks.io that the server is up (empty: off).
       FRG_HEALTHCHECKS_PING_URL: ${FRG_HEALTHCHECKS_PING_URL:-}
       FRG_HEALTHCHECKS_INTERVAL_SECONDS: ${FRG_HEALTHCHECKS_INTERVAL_SECONDS:-300}

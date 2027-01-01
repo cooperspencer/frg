@@ -20,6 +20,7 @@ type Field struct {
 	Tall        bool // multiline field that takes all the room left (editors)
 	Secret      bool
 	Options     []string // if set, the field is a choice cycled with ←/→
+	One         bool     // show only the chosen option, as there can be many
 	// Checkbox makes the field an on/off toggle (space). Value "true" starts
 	// it checked, Placeholder is the text beside the box, and the submitted
 	// value is "true" or "false".
@@ -357,7 +358,13 @@ func (f *FormPage) View() string {
 			b.WriteString(st.Zone(fmt.Sprintf("field:%d", i), box.Render(fl.ta.View())))
 		case fl.Options != nil:
 			var opts []string
+			if fl.One {
+				opts = append(opts, st.Selected.Render(" "+fl.Options[fl.opt]+" "), st.Faint.Render(fmt.Sprintf("←/→ %d of %d", fl.opt+1, len(fl.Options))))
+			}
 			for j, o := range fl.Options {
+				if fl.One {
+					break
+				}
 				id := fmt.Sprintf("opt:%d:%d", i, j)
 				if j == fl.opt {
 					opts = append(opts, st.Zone(id, st.Selected.Render(" "+o+" ")))
