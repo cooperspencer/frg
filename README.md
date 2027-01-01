@@ -148,7 +148,9 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 
 - Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
   requests (conversation, commits, files with review comments, checks, all pipelines with their jobs), the board,
-  pipelines with live logs and artifacts, releases, the wiki and code search (`/` jumps to the search box).
+  pipelines with live logs and artifacts, releases, the wiki and code search.
+- `ctrl+k` (`⌘K` on a Mac) opens a command palette with the page's actions and tabs, their shortcuts and every
+  repository you can see. `/` finds just repositories, `ctrl+/` (`⌘/`) jumps to the code search box.
 - The *Pipelines* tab of a repository counts the pipelines that are running or waiting for a runner, and keeps that
   up to date. Runs that only wait for a person, such as for a manual job, don't count. Above the files, the latest
   commit has the status of its pipelines; a failed one is shown first.

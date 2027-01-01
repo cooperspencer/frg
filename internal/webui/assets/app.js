@@ -44,12 +44,147 @@
     if (history.length > 1) { e.preventDefault(); history.back(); }
   });
 
-  // "/" focuses the search box
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.("input,select,textarea")) return;
-    e.preventDefault();
-    $("[data-hotkey]")?.focus();
-  });
+  // The command palette: ctrl+k finds the page's actions and tabs and any
+  // repository, "/" only repositories; ctrl+/ goes to the code search box.
+  // On a Mac it is ⌘ instead of ctrl, which moves the cursor there.
+  const pal = $("[data-palette]"), code = $("[data-code-search]");
+  if (pal?.showModal && code) {
+    const mac = /^(Mac|iP)/.test(navigator.platform);
+    const mod = (key) => (mac ? "⌘" : "Ctrl ") + key;
+    for (const k of document.querySelectorAll("[data-mod]")) k.textContent = mod(k.dataset.mod);
+    const input = $("input", pal), list = $("[role=listbox]", pal), note = $("[role=status]", pal);
+    let commands = [], repos = [], items = [];
+    let only = false;                 // repositories only
+    let at = 0, moved = false;        // the selected item, and whether somebody chose it
+    let busy = false, go = false;     // repositories are on their way, and enter was pressed meanwhile
+    let problem = "", timer, request;
+
+    // what the page links to anyway, so pages need nothing to take part
+    const collect = () => {
+      const links = (sel, kind) => [...document.querySelectorAll(sel)].map((a) => ({
+        kind, href: a.href, label: (a.firstElementChild?.matches("b,span") ? a.firstChild : a).textContent.trim(),
+      }));
+      const all = [
+        ...links("main a.btn:not([rel])", "Action").filter((c, _, l) => c.label.length > 1 && l.filter((o) => o.label === c.label).length === 1),
+        ...links(".rhead .ract a", "Action"),
+        ...links(".rhead .tabs a:not([aria-current])", "Go to"),
+        { kind: "General", label: "Find a repository", hint: "/", run: () => show(true) },
+        { kind: "General", label: code.placeholder, hint: mod("/"), run: searchCode },
+        { kind: "General", label: "Home", href: "/" },
+        ...links(".me>a, .me .menu a", "General"),
+      ];
+      return all.filter((c, i) => c.label && all.findIndex((o) => o.label === c.label && o.href === c.href) === i);
+    };
+    const choose = () => list.children[at]?.click();
+    const select = (i) => {
+      at = items.length ? (i + items.length) % items.length : 0;
+      [...list.children].forEach((el, n) => el.setAttribute("aria-selected", n === at));
+      if (items.length) input.setAttribute("aria-activedescendant", "pal-" + at);
+      else input.removeAttribute("aria-activedescendant");
+      list.children[at]?.scrollIntoView({ block: "nearest" });
+    };
+    const draw = () => {
+      const q = input.value.trim(), words = q.toLowerCase().split(/\s+/);
+      const hit = (c) => { const text = `${c.label} ${c.desc ?? ""}`.toLowerCase(); return words.every((w) => text.includes(w)); };
+      const was = moved && items[at], found = repos.filter(hit);
+      items = [...(only ? [] : commands.filter(hit)), ...found];
+      if (q) {
+        const to = new URLSearchParams(new FormData(code.form));
+        to.set("q", q);
+        items.push({ kind: "Code", label: `${code.placeholder} for “${q}”`, href: "/-/search?" + to });
+      }
+      list.replaceChildren(...items.map((c, i) => {
+        const el = document.createElement(c.href ? "a" : "button");
+        if (c.href) el.href = c.href; else el.type = "button";
+        el.id = "pal-" + i; el.tabIndex = -1;
+        el.setAttribute("role", "option");
+        for (const [tag, text] of [["b", c.label], ["span", c.desc ?? ""], ["small", c.kind], ["kbd", c.hint]]) {
+          if (text === undefined) continue;
+          const part = document.createElement(tag);
+          part.textContent = text;
+          el.append(part);
+        }
+        el.addEventListener("click", (e) => {
+          if (e.ctrlKey || e.metaKey || e.shiftKey) return; // a new tab: stay open
+          pal.close();
+          c.run?.();
+        });
+        return el;
+      }));
+      select(was ? Math.max(items.findIndex((c) => c.label === was.label && c.href === was.href), 0) : 0);
+      note.textContent = problem || (busy || found.length || !only ? "" : "No repository matches.");
+    };
+    const load = async () => {
+      const mine = request = new AbortController();
+      let got = [], why = "";
+      try {
+        const res = await fetch("/-/repos?" + new URLSearchParams({ q: input.value.trim() }), { signal: mine.signal });
+        if (res.redirected) why = "Sign in to find repositories.";
+        else if (!res.ok) throw 0;
+        else got = (await res.json()).map((r) => ({ kind: "Repository", label: r.name, desc: r.description, href: r.path }));
+      } catch { why = "The repositories didn't load."; }
+      if (mine !== request) return; // more was typed, or the palette closed
+      repos = got; problem = why; busy = false;
+      draw();
+      if (go && !problem) choose();
+      go = false;
+    };
+    const look = (wait) => {
+      clearTimeout(timer);
+      request?.abort(); request = null;
+      busy = true; go = moved = false; problem = "";
+      timer = setTimeout(load, wait);
+      draw();
+    };
+    const show = (justRepos) => {
+      only = justRepos;
+      commands = collect(); repos = [];
+      input.value = "";
+      input.placeholder = only ? "Find a repository…" : "Type a command or repository…";
+      input.setAttribute("aria-label", only ? "Find a repository" : "Find a command or repository");
+      if (!pal.open) pal.showModal();
+      input.focus();
+      look(0);
+    };
+    const searchCode = () => { pal.close(); code.focus(); code.select(); };
+
+    input.addEventListener("input", () => look(120));
+    input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        moved = true; go = false;
+        select(at + (e.key === "ArrowDown" ? 1 : -1));
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        // typed faster than the server answers: don't open what an older search found
+        if (busy && !moved && !commands.includes(items[at])) go = true;
+        else choose();
+      }
+    });
+    pal.addEventListener("click", (e) => { if (e.target === pal) pal.close(); }); // beside it
+    pal.addEventListener("close", () => {
+      if (pal.open) return; // this event comes late: it is open again
+      clearTimeout(timer); request?.abort(); request = null;
+    });
+    const opener = $("[data-palette-open]");
+    opener.hidden = false;
+    opener.addEventListener("click", () => show(false));
+    document.addEventListener("keydown", (e) => {
+      if (e.altKey || e.isComposing) return;
+      const held = mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (held && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        if (pal.open) pal.close(); else show(false);
+      } else if (held && e.key === "/") { // with shift on some keyboards
+        e.preventDefault();
+        searchCode();
+      } else if (e.key === "/" && !e.ctrlKey && !e.metaKey && !pal.open && !e.target.closest?.("input,select,textarea")) {
+        e.preventDefault();
+        show(true);
+      }
+    });
+  }
 
   // heatmap: also reflect the hovered or tapped day in the header (handy on touch/narrow screens)
   for (const g of document.querySelectorAll(".graph")) {

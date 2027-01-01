@@ -14,9 +14,9 @@
   <div class="wrap top-in">
     <a class="brand" href="/">{{template "logo.svg"}}{{.Site}}</a>
     <form class="search" action="/-/search" role="search">
-      <input type="search" name="q" value="{{.Query}}" placeholder="{{if .Repo}}Search code in {{.Repo.Name}}{{else}}Search code{{end}}" aria-label="Search code" data-hotkey="/">
+      <input type="search" name="q" value="{{.Query}}" placeholder="{{if .Repo}}Search code in {{.Repo.Name}}{{else}}Search code{{end}}" aria-label="Search code" data-code-search>
       {{if .Repo}}<input type="hidden" name="in" value="{{.Repo.FullName}}">{{end}}
-      <kbd aria-hidden="true">/</kbd>
+      <kbd aria-hidden="true" data-mod="/">Ctrl /</kbd>
     </form>
     <nav class="me" aria-label="Account">
     {{if .Me}}
@@ -36,7 +36,13 @@
 </main>
 <footer class="wrap foot">
   {{with .Version}}<span>frg {{.}}</span>{{end}}
+  <button type="button" data-palette-open hidden>Commands and shortcuts <kbd data-mod="K">Ctrl K</kbd></button>
   <a href="/api/v1/docs">API</a>
 </footer>
+{{/* filled by app.js; without it, it stays closed */}}<dialog class="pal" aria-label="Command palette" data-palette>
+  <input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <div id="pal-list" role="listbox" aria-label="Results"></div>
+  <p role="status"></p>
+</dialog>
 </body>
 </html>
