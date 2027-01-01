@@ -30,12 +30,15 @@ import (
 const (
 	defaultMaxCacheBytes    int64 = 1 << 30   // 1 GiB total cache directory limit
 	defaultMaxCacheEntry    int64 = 256 << 20 // 256 MiB max compressed archive
-	defaultMaxCacheUnpacked int64 = 1 << 30   // 1 GiB max unpacked archive
+	defaultMaxCacheUnpacked int64 = 1 << 30   // 1 GiB max unpacked archive, more with a higher entry limit
 	defaultMaxCacheEntries        = 65536     // max tar entries per archive
 	defaultMaxCacheCount          = 256       // max archives in cache directory
 	maxCacheHashFiles             = 64        // max files hashed by cache.files
 	maxCacheHashBytes       int64 = 16 << 20  // 16 MiB total bytes hashed by cache.files
 	maxCacheMetaBytes       int64 = 4096      // max metadata sidecar size
+
+	// Time to send or fetch a shared archive of up to defaultMaxCacheEntry.
+	cacheTransferTimeout = 2 * time.Minute
 )
 
 var (
@@ -70,8 +73,28 @@ func (r *Runner) cacheMaxCount() int {
 	return defaultMaxCacheCount
 }
 
+// cacheMaxEntry is the most bytes one compressed archive may have. An archive
+// must also fit into the local cache directory, if this runner has one.
 func (r *Runner) cacheMaxEntry() int64 {
-	return min(defaultMaxCacheEntry, r.cacheMaxBytes())
+	limit := defaultMaxCacheEntry
+	if r.cfg.CacheMaxEntryBytes > 0 {
+		limit = r.cfg.CacheMaxEntryBytes
+	}
+	if r.cacheEnabled() {
+		limit = min(limit, r.cacheMaxBytes())
+	}
+	return limit
+}
+
+// cacheMaxUnpacked grows with the limit for compressed archives, so that
+// raising that one is enough.
+func (r *Runner) cacheMaxUnpacked() int64 {
+	return max(defaultMaxCacheUnpacked, 4*r.cacheMaxEntry())
+}
+
+// cacheTimeout gives larger archives proportionally more time.
+func (r *Runner) cacheTimeout() time.Duration {
+	return max(cacheTransferTimeout, time.Duration(float64(cacheTransferTimeout)*float64(r.cacheMaxEntry())/float64(defaultMaxCacheEntry)))
 }
 
 // runnerOSArch identifies this runner's platform for architecture-specific
@@ -364,7 +387,7 @@ func (r *Runner) restoreOneCache(ctx context.Context, p *ci.JobPayload, c *ci.Ca
 			}
 			ns := cacheNamespace(r.cfg.Server, scope, p.Spec.Fork, paths)
 			tgzPath := filepath.Join(dir, cacheEntryBase(ns, effectiveKey))
-			err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+			err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), r.cacheMaxUnpacked(), defaultMaxCacheEntries)
 			if err == nil {
 				now := time.Now()
 				_ = os.Chtimes(tgzPath, now, now)
@@ -411,7 +434,7 @@ func (r *Runner) restoreOneCache(ctx context.Context, p *ci.JobPayload, c *ci.Ca
 				}
 				tried[base] = true
 				tgzPath := filepath.Join(dir, base)
-				err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+				err := loadEntry(ctx, tgzPath, ws, paths, r.cacheMaxEntry(), r.cacheMaxUnpacked(), defaultMaxCacheEntries)
 				if err == nil {
 					now := time.Now()
 					_ = os.Chtimes(tgzPath, now, now)
@@ -467,7 +490,7 @@ func (r *Runner) pullSharedCache(ctx context.Context, p *ci.JobPayload, paths []
 	for _, rk := range restoreKeys {
 		q.Add("restore_key", rk)
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	reqCtx, cancel := context.WithTimeout(ctx, r.cacheTimeout())
 	defer cancel()
 	endpoint := fmt.Sprintf("%s/api/v1/runner/jobs/%d/cache?%s", r.cfg.Server, p.JobID, q.Encode())
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint, nil)
@@ -496,10 +519,6 @@ func (r *Runner) pullSharedCache(ctx context.Context, p *ci.JobPayload, paths []
 	if comp == "" {
 		comp = "zstd"
 	}
-	maxCompressed := r.cacheMaxEntry()
-	if maxCompressed <= 0 {
-		maxCompressed = defaultMaxCacheEntry
-	}
 	h := sha256.New()
 	tr := io.TeeReader(resp.Body, h)
 	verify := func() error {
@@ -512,7 +531,7 @@ func (r *Runner) pullSharedCache(ctx context.Context, p *ci.JobPayload, paths []
 		}
 		return nil
 	}
-	if err := loadEntryReaderVerified(reqCtx, tr, comp, ws, paths, maxCompressed, defaultMaxCacheUnpacked, defaultMaxCacheEntries, verify); err != nil {
+	if err := loadEntryReaderVerified(reqCtx, tr, comp, ws, paths, r.cacheMaxEntry(), r.cacheMaxUnpacked(), defaultMaxCacheEntries, verify); err != nil {
 		return false, "", err
 	}
 	return true, matchedKey, nil
@@ -530,19 +549,15 @@ func (r *Runner) pushSharedCache(ctx context.Context, p *ci.JobPayload, c *ci.Ca
 	if c.ExpireIn != "" {
 		q.Set("expire_in", c.ExpireIn)
 	}
-	maxEntry := r.cacheMaxEntry()
-	if maxEntry <= 0 {
-		maxEntry = defaultMaxCacheEntry
-	}
 	pr, pw := io.Pipe()
 	var packErr error
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		packErr = packCacheWithCompression(ctx, pw, ws, paths, comp, maxEntry, defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+		packErr = packCacheWithCompression(ctx, pw, ws, paths, comp, r.cacheMaxEntry(), r.cacheMaxUnpacked(), defaultMaxCacheEntries)
 		pw.CloseWithError(packErr)
 	}()
-	reqCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	reqCtx, cancel := context.WithTimeout(ctx, r.cacheTimeout())
 	defer cancel()
 	endpoint := fmt.Sprintf("%s/api/v1/runner/jobs/%d/cache?%s", r.cfg.Server, p.JobID, q.Encode())
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPut, endpoint, pr)
@@ -921,7 +936,7 @@ func (r *Runner) saveLocalCache(ctx context.Context, p *ci.JobPayload, paths []s
 	}
 	defer os.Remove(tmpTgz)
 
-	packErr := packCache(ctx, f, ws, paths, r.cacheMaxEntry(), defaultMaxCacheUnpacked, defaultMaxCacheEntries)
+	packErr := packCache(ctx, f, ws, paths, r.cacheMaxEntry(), r.cacheMaxUnpacked(), defaultMaxCacheEntries)
 	closeErr := f.Close()
 	if err := errors.Join(packErr, closeErr); err != nil {
 		return err

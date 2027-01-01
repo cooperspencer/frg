@@ -31,6 +31,7 @@ type FileConfig struct {
 	WorkDir          string    `yaml:"workdir"`
 	CacheDir         string    `yaml:"cache_dir"`
 	CacheMaxMB       *int      `yaml:"cache_max_mb"`
+	CacheMaxEntryMB  *int      `yaml:"cache_max_entry_mb"`
 	Executor         string    `yaml:"executor"` // docker | podman | shell | kubernetes
 	Docker           string    `yaml:"docker"`
 	Registry         string    `yaml:"registry"`

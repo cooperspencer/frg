@@ -202,6 +202,7 @@ concurrency: 2
 workdir: /var/lib/frg-runner/work
 cache_dir: /var/lib/frg-runner/cache
 cache_max_mb: 2048
+cache_max_entry_mb: 256   # one compressed archive
 memory: 2g
 cpus: "2"
 pids_limit: 512

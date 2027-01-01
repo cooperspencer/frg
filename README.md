@@ -291,6 +291,7 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 - **Dependency cache**: runner-local dependency caches live under `--cache-dir` (`FRG_RUNNER_CACHE_DIR`,
   default `<workdir>/cache`) and stay within `--cache-max-mb` (`FRG_RUNNER_CACHE_MAX_MB`, default `1024`
   MiB; `0` disables caching on that runner), evicting least-recently-used archives when over limit.
+  One compressed archive may have `--cache-max-entry-mb` (`FRG_RUNNER_CACHE_MAX_ENTRY_MB`, default `256` MiB).
   Several runner processes can safely share the same cache directory.
 - Run as many runners as you like; each job goes to exactly one. `ssh host runner list` shows which
   are online, `runner disable NAME` stops new jobs going to one.
@@ -473,6 +474,8 @@ fails a build.
   from the checkout; existing checkout files are never overwritten. `${{ matrix.* }}` works in `key`,
   `files`, `restore_keys` and `paths`. Each archive holds up to 256 MiB compressed, 1 GiB unpacked and
   65,536 entries, within the runner's `--cache-max-mb` limit (default 1 GiB, up to 256 archives).
+  `--cache-max-entry-mb` changes the compressed limit; above 256 MiB, four times as much may be unpacked.
+  For [shared caches](docs/artifacts-and-caches.md), raise `ci.max_cache_entry_mb` on the server as well.
 - **Security scoping**: caches are isolated by server URL, a non-reusable per-repository scope token
   (surviving renames, reset if a repository is deleted and recreated), path list and protection scope.
   Protected branches and tags (by the rules of [protected secrets](#secrets)) share their own isolated

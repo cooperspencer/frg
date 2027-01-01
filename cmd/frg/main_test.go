@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/alecthomas/kong"
+
+	"github.com/cooperspencer/frg/internal/runner"
 )
 
 // parse runs the real command line through kong without executing it.
@@ -57,6 +59,12 @@ func TestCommandLine(t *testing.T) {
 	if err != nil || c.Runner.CacheDir != "/var/cache/frg" || c.Runner.CacheMaxMB != 0 {
 		t.Errorf("runner cache flags: %v %+v", err, c.Runner)
 	}
+	if c.Runner.CacheMaxEntryMB != 256 {
+		t.Errorf("default cache-max-entry-mb: %d", c.Runner.CacheMaxEntryMB)
+	}
+	if _, _, err := parse(t, "runner", "--cache-max-entry-mb", "0"); err == nil {
+		t.Error("cache-max-entry-mb 0 accepted")
+	}
 	// admin passes everything after its own flags to the SSH CLI untouched
 	c, cmd, err = parse(t, "admin", "-c", "f.yaml", "user", "create", "-admin", "alice", "ssh-ed25519 AAAA")
 	if err != nil || cmd != "admin <args>" || c.Admin.Config != "f.yaml" || !reflect.DeepEqual(c.Admin.Args, []string{"user", "create", "-admin", "alice", "ssh-ed25519 AAAA"}) {
@@ -92,10 +100,11 @@ func TestRunnerEnv(t *testing.T) {
 	t.Setenv("FRG_RUNNER_CAP_ADD", "CHOWN,SETUID")
 	t.Setenv("FRG_RUNNER_CACHE_DIR", "/tmp/custom-cache")
 	t.Setenv("FRG_RUNNER_CACHE_MAX_MB", "512")
+	t.Setenv("FRG_RUNNER_CACHE_MAX_ENTRY_MB", "384")
 	t.Setenv("FRG_LOG_FORMAT", "json")
 	c, _, err := parse(t, "runner", "--token", "fgr_x")
 	if err != nil || c.Runner.Server != "https://forge.example" || c.Runner.Concurrency != 3 || c.Runner.Executor != "shell" || c.Runner.LogFormat != "json" ||
-		c.Runner.CacheDir != "/tmp/custom-cache" || c.Runner.CacheMaxMB != 512 ||
+		c.Runner.CacheDir != "/tmp/custom-cache" || c.Runner.CacheMaxMB != 512 || c.Runner.CacheMaxEntryMB != 384 ||
 		!reflect.DeepEqual(c.Runner.CapDrop, []string{"ALL"}) || !reflect.DeepEqual(c.Runner.CapAdd, []string{"CHOWN", "SETUID"}) {
 		t.Errorf("runner from env: %v %+v", err, c.Runner)
 	}
@@ -115,6 +124,28 @@ func TestRunnerEnv(t *testing.T) {
 	t.Setenv("FRG_RUNNER_CONCURRENCY", "lots")
 	if _, _, err := parse(t, "runner"); err == nil {
 		t.Error("FRG_RUNNER_CONCURRENCY=lots accepted")
+	}
+}
+
+func TestRunnerFileCacheEntryLimit(t *testing.T) {
+	mb := func(n int) *int { return &n }
+	for _, tt := range []struct {
+		flag int64
+		file *int
+		want int64
+	}{
+		{256, nil, 256},
+		{256, mb(600), 600},
+		{256, mb(64), 64},
+		{512, mb(600), 512}, // the flag wins
+	} {
+		cfg := runner.Config{CacheMaxEntryBytes: tt.flag << 20}
+		if err := mergeRunnerFileConfig(&cfg, &runner.FileConfig{CacheMaxEntryMB: tt.file}); err != nil || cfg.CacheMaxEntryBytes != tt.want<<20 {
+			t.Errorf("flag %d: got %d MiB, want %d (%v)", tt.flag, cfg.CacheMaxEntryBytes>>20, tt.want, err)
+		}
+	}
+	if err := mergeRunnerFileConfig(&runner.Config{}, &runner.FileConfig{CacheMaxEntryMB: mb(0)}); err == nil {
+		t.Error("cache_max_entry_mb: 0 accepted")
 	}
 }
 

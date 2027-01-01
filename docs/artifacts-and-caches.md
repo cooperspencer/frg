@@ -196,7 +196,7 @@ ci:
   max_total_artifacts_mb: 0       # 0 = unlimited instance total
   keep_artifact_days: 180
   cache_enabled: true             # server-backed shared dependency caches
-  max_cache_entry_mb: 256
+  max_cache_entry_mb: 256         # runners have their own limit: --cache-max-entry-mb
   max_repo_cache_mb: 2048
   max_total_cache_mb: 0           # 0 = unlimited instance total
   cache_ttl_days: 14

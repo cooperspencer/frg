@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -596,5 +597,53 @@ func TestCacheDisabledOnRunner(t *testing.T) {
 	r.restoreCache(t.Context(), p, "k", t.TempDir(), &log)
 	if !strings.Contains(log.String(), "disabled on this runner") {
 		t.Errorf("unexpected log: %s", log.String())
+	}
+}
+
+func TestCacheEntryLimit(t *testing.T) {
+	t.Parallel()
+
+	const mib = int64(1) << 20
+	for _, tt := range []struct {
+		total, entry            int64 // configured
+		wantEntry, wantUnpacked int64
+		wantTimeout             time.Duration
+	}{
+		{0, 0, 256 * mib, 1024 * mib, 2 * time.Minute},
+		{1024 * mib, 512 * mib, 512 * mib, 2048 * mib, 4 * time.Minute},
+		{1024 * mib, 2048 * mib, 1024 * mib, 4096 * mib, 8 * time.Minute}, // must fit into the cache
+		{64 * mib, 0, 64 * mib, 1024 * mib, 2 * time.Minute},
+		{-1, 2048 * mib, 2048 * mib, 8192 * mib, 16 * time.Minute}, // shared cache only
+	} {
+		r := cacheTestRunner(t, t.TempDir(), tt.total, 0)
+		r.cfg.CacheMaxEntryBytes = tt.entry
+		if e, u, d := r.cacheMaxEntry(), r.cacheMaxUnpacked(), r.cacheTimeout(); e != tt.wantEntry || u != tt.wantUnpacked || d != tt.wantTimeout {
+			t.Errorf("total %d, entry %d: got %d, %d, %s", tt.total, tt.entry, e, u, d)
+		}
+	}
+
+	// Random data doesn't compress: the limit applies to what is stored.
+	body := make([]byte, 256<<10)
+	_, _ = rand.Read(body)
+	ws := t.TempDir()
+	writeWorkspaceFiles(t, ws, map[string]string{"deps/a": string(body)})
+	p := &ci.JobPayload{
+		Cache: &ci.CacheScope{Write: "r:protected", Read: []string{"r:protected"}},
+		Spec:  ci.JobSpec{Cache: &ci.Cache{Key: "k", Paths: ci.StringList{"deps"}}},
+	}
+	r := cacheTestRunner(t, t.TempDir(), 0, 0)
+	r.cfg.CacheMaxEntryBytes = 128 << 10
+	if err := r.saveCache(t.Context(), p, "k", ws); err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Errorf("archive over the limit: %v", err)
+	}
+	r.cfg.CacheMaxEntryBytes = 512 << 10
+	if err := r.saveCache(t.Context(), p, "k", ws); err != nil {
+		t.Fatalf("archive within the raised limit: %v", err)
+	}
+	dst := t.TempDir()
+	var log strings.Builder
+	r.restoreCache(t.Context(), p, "k", dst, &log)
+	if got, err := os.ReadFile(filepath.Join(dst, "deps/a")); err != nil || !bytes.Equal(got, body) {
+		t.Errorf("not restored: %v, %s", err, log.String())
 	}
 }
