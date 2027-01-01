@@ -42,6 +42,9 @@ services:
       FRG_CI_KEEP_ARTIFACT_DAYS: ${FRG_CI_KEEP_ARTIFACT_DAYS:-}
       FRG_CI_MAX_JOB_ARTIFACTS_MB: ${FRG_CI_MAX_JOB_ARTIFACTS_MB:-}
       FRG_CI_MAX_REPO_ARTIFACTS_MB: ${FRG_CI_MAX_REPO_ARTIFACTS_MB:-}
+      # Report to Healthchecks.io that the server is up (empty: off).
+      FRG_HEALTHCHECKS_PING_URL: ${FRG_HEALTHCHECKS_PING_URL:-}
+      FRG_HEALTHCHECKS_INTERVAL_SECONDS: ${FRG_HEALTHCHECKS_INTERVAL_SECONDS:-300}
       FRG_LOG_FORMAT: ${FRG_LOG_FORMAT:-json}
       FRG_LOG_LEVEL: ${FRG_LOG_LEVEL:-info}
       # Keep the secrets key out of the data volume (and its backups):

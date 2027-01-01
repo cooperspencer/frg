@@ -381,6 +381,9 @@ func (cmd *serveCmd) Run() error {
 	errc := make(chan error, 2)
 	go func() { errc <- sshSrv.ListenAndServe() }()
 	go func() { errc <- httpSrv.ListenAndServe() }()
+	if f.Cfg.Healthchecks.PingURL != "" {
+		startBG(func() { f.HealthchecksLoop(ctx) })
+	}
 	log.Info().Str("version", version).Str("data", f.Cfg.DataDir).Str("ssh", f.Cfg.SSH.Listen).
 		Str("http", f.Cfg.HTTP.Listen).Str("connect", f.Cfg.SSHCommand()).Msg("frg started")
 	if n, _ := f.Store.CountUsers(ctx); n == 0 && f.Cfg.TUI.Enabled && f.Cfg.AllowFirstAdmin {

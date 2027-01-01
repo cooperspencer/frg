@@ -207,6 +207,19 @@ type Config struct {
 		Token     string `yaml:"-"`
 	} `yaml:"metrics"`
 
+	Healthchecks struct {
+		// PingURL is the ping URL of a check at Healthchecks.io or a server with
+		// the same ping API. The server reports there that it is up, or not
+		// ready. Empty (the default): nothing is sent.
+		PingURL string `yaml:"ping_url"`
+		// PingURLFile holds the URL instead: whoever knows it can send pings.
+		// FRG_HEALTHCHECKS_PING_URL takes precedence over the file.
+		PingURLFile string `yaml:"ping_url_file"`
+		// IntervalSeconds is the time between pings (default 300, at least
+		// MinHealthchecksInterval).
+		IntervalSeconds int `yaml:"interval_seconds"`
+	} `yaml:"healthchecks"`
+
 	Pprof struct {
 		// Enabled serves Go pprof endpoints at /debug/pprof/* (default false).
 		// Readers strictly need a site admin's access token with the site-admin
@@ -357,6 +370,10 @@ const (
 	MaxDebugSessions = 64
 )
 
+// MinHealthchecksInterval is the shortest healthchecks.interval_seconds:
+// Healthchecks.io ignores pings above five per minute.
+const MinHealthchecksInterval = 30
+
 // ByInstallation is the value of settings that aren't given and whose default
 // depends on when the server was installed. forge.New replaces it.
 const ByInstallation = math.MinInt
@@ -398,6 +415,7 @@ func Default() *Config {
 	c.Storage.Backend = "local"
 	c.Storage.S3.Region = "us-east-1"
 	c.Storage.S3.PartSizeMB = 16
+	c.Healthchecks.IntervalSeconds = 300
 	c.SMTP.Port = 587
 	c.SMTP.TLS = "starttls"
 	for _, v := range c.ByInstallation() {
@@ -441,6 +459,8 @@ func Load(path string) (*Config, error) {
 	env("FRG_INITIAL_ADMIN_NAME", &c.InitialAdminName)
 	env("FRG_METRICS_TOKEN_FILE", &c.Metrics.TokenFile)
 	env("FRG_METRICS_TOKEN", &c.Metrics.Token)
+	env("FRG_HEALTHCHECKS_PING_URL", &c.Healthchecks.PingURL)
+	env("FRG_HEALTHCHECKS_PING_URL_FILE", &c.Healthchecks.PingURLFile)
 	env("FRG_SMTP_HOST", &c.SMTP.Host)
 	env("FRG_SMTP_USERNAME", &c.SMTP.Username)
 	env("FRG_SMTP_PASSWORD", &c.SMTP.Password)
@@ -574,6 +594,7 @@ func Load(path string) (*Config, error) {
 	envBool("FRG_MIRROR_ALLOW_LOOPBACK", &c.Mirror.AllowLoopback)
 	envBool("FRG_MIRROR_ALLOW_PRIVATE", &c.Mirror.AllowPrivate)
 	envBool("FRG_METRICS_ENABLED", &c.Metrics.Enabled)
+	envInt("FRG_HEALTHCHECKS_INTERVAL_SECONDS", &c.Healthchecks.IntervalSeconds)
 	envBool("FRG_PPROF_ENABLED", &c.Pprof.Enabled)
 	envInt("FRG_PPROF_BLOCK_RATE", &c.Pprof.BlockRate)
 	envInt("FRG_PPROF_MUTEX_FRACTION", &c.Pprof.MutexFraction)
@@ -647,6 +668,9 @@ func Load(path string) (*Config, error) {
 	if err := c.loadMetricsToken(); err != nil {
 		return nil, err
 	}
+	if err := c.loadHealthchecks(); err != nil {
+		return nil, err
+	}
 	if err := c.validateSMTP(); err != nil {
 		return nil, err
 	}
@@ -674,6 +698,7 @@ func (c *Config) SecurityWarnings() []string {
 	}
 	checkFilePerm("secret_key_file", c.SecretKeyFile)
 	checkFilePerm("metrics.token_file", c.Metrics.TokenFile)
+	checkFilePerm("healthchecks.ping_url_file", c.Healthchecks.PingURLFile)
 	checkFilePerm("storage.s3.secret_key_file", c.Storage.S3.SecretKeyFile)
 	checkFilePerm("auth.ldap.bind_password_file", c.Auth.LDAP.BindPasswordFile)
 	checkFilePerm("smtp.password_file", c.SMTP.PasswordFile)
@@ -713,6 +738,9 @@ func (c *Config) SecurityWarnings() []string {
 		if c.Storage.S3.InsecureSkipVerify {
 			warns = append(warns, "storage.s3.insecure_skip_verify is true; S3 TLS certificate verification is disabled")
 		}
+	}
+	if strings.HasPrefix(strings.ToLower(c.Healthchecks.PingURL), "http://") {
+		warns = append(warns, "healthchecks.ping_url uses plaintext http://; whoever sees it can send pings in this server's name")
 	}
 	if c.SMTP.Enabled && strings.EqualFold(c.SMTP.TLS, "none") {
 		warns = append(warns, "smtp.tls is set to none; outbound mail and SMTP credentials travel unencrypted")
@@ -921,6 +949,33 @@ func (c *Config) loadMetricsToken() error {
 	return nil
 }
 
+// loadHealthchecks reads healthchecks.ping_url_file unless the URL is given.
+// Errors don't contain the URL: whoever knows it can send pings.
+func (c *Config) loadHealthchecks() error {
+	h := &c.Healthchecks
+	h.PingURL = strings.TrimSpace(h.PingURL)
+	if h.PingURL == "" && h.PingURLFile != "" {
+		b, err := os.ReadFile(h.PingURLFile)
+		if err != nil {
+			return fmt.Errorf("config: healthchecks.ping_url_file: %w", err)
+		}
+		if h.PingURL = strings.TrimSpace(string(b)); h.PingURL == "" {
+			return fmt.Errorf("config: healthchecks.ping_url_file: %s is empty", h.PingURLFile)
+		}
+	}
+	if h.IntervalSeconds < MinHealthchecksInterval {
+		return fmt.Errorf("config: healthchecks.interval_seconds must be at least %d", MinHealthchecksInterval)
+	}
+	if h.PingURL == "" {
+		return nil
+	}
+	u, err := url.Parse(h.PingURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.Trim(u.Path, "/") == "" || u.User != nil || u.Fragment != "" {
+		return errors.New("config: healthchecks.ping_url must be the HTTP(S) ping URL of a check, such as https://hc-ping.com/<uuid>")
+	}
+	return nil
+}
+
 func (c *Config) validateSMTP() error {
 	for _, raw := range c.HTTP.TrustedProxies {
 		raw = strings.TrimSpace(raw)
@@ -1104,6 +1159,13 @@ metrics:
   # Create with: openssl rand -hex 32 > /etc/frg/metrics.token && chmod 600 /etc/frg/metrics.token
   # FRG_METRICS_TOKEN overrides with the token itself.
   # token_file: /etc/frg/metrics.token
+healthchecks:
+  # Report to Healthchecks.io (or your own instance of it) that this server is
+  # up, or why it isn't ready. Nothing is sent without a URL.
+  # ping_url: "https://hc-ping.com/<uuid>"
+  # or a file with the URL (mode 0600): whoever knows it can send pings
+  # ping_url_file: /etc/frg/healthchecks.url
+  interval_seconds: 300  # time between pings (at least 30)
 pprof:
   # Optional Go pprof endpoints at /debug/pprof/* (default false).
   # Authenticated strictly with a site-admin access token (metrics.token is refused).

@@ -1416,6 +1416,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
+| `FRG_HEALTHCHECKS_PING_URL`, `FRG_HEALTHCHECKS_PING_URL_FILE`, `FRG_HEALTHCHECKS_INTERVAL_SECONDS` | `healthchecks.ping_url` (default empty: off), `healthchecks.ping_url_file`, `healthchecks.interval_seconds` (default `300`) — see [Healthchecks.io](#healthchecksio) |
 | `FRG_SMTP_ENABLED`, `FRG_SMTP_HOST`, `FRG_SMTP_PORT`, `FRG_SMTP_USERNAME`, `FRG_SMTP_PASSWORD`, `FRG_SMTP_FROM`, `FRG_SMTP_TLS` | `smtp.*` (default `enabled: false`, `port: 587`, `tls: starttls`) — see [Email notifications](#email-notifications) |
 | `FRG_AUTH_OIDC_<NAME>_CLIENT_SECRET` | `auth.oidc[].client_secret` override for a named OIDC provider (`-` replaced with `_`) |
 | `FRG_AUTH_LDAP_ENABLED`, `FRG_AUTH_LDAP_URL`, `FRG_AUTH_LDAP_STARTTLS`, `FRG_AUTH_LDAP_INSECURE_SKIP_VERIFY` | `auth.ldap.enabled` (default `false`), `url`, `starttls`, `insecure_skip_verify` |
@@ -1492,7 +1493,8 @@ Other deployment examples: [`deploy/`](deploy) (systemd units, Dockerfile).
 
 Use `GET /healthz` for process liveness and `GET /readyz` to route traffic. Readiness checks
 database reads and writes, local storage, hooks and configured S3 access. It returns 503 during
-shutdown. Enable authenticated `GET /metrics` for Prometheus.
+shutdown. Enable authenticated `GET /metrics` for Prometheus. To be told when the server is down, let it
+report to [Healthchecks.io](#healthchecksio).
 
 ### External authentication (OIDC and LDAP)
 
@@ -1598,6 +1600,36 @@ counts are read on demand in a single read-only snapshot transaction using index
 Monitor `frg_draining` during shutdown and alert on increases in `frg_audit_write_failures_total`.
 `frg_auth_events_total` groups events by kind and outcome, and `frg_rate_limit_hits_total`
 groups rejections by scope. These counters and the built-in rate limits are process-local.
+
+### Healthchecks.io
+
+frg can report to [Healthchecks.io](https://healthchecks.io), or to your own instance of it, that it is
+up. Healthchecks.io alerts you when the reports stop, so you also hear about a crash, a power cut or a
+lost connection, and the server doesn't have to be reachable from the internet. It is off by default:
+without a URL nothing is sent.
+
+Create a check there and give frg its ping URL:
+
+```yaml
+healthchecks:
+  ping_url: https://hc-ping.com/<uuid>   # or https://hc-ping.com/<ping-key>/<slug>
+  # ping_url_file: /etc/frg/healthchecks.url   # instead, to keep the URL out of this file (mode 0600)
+  interval_seconds: 300                  # the default; at least 30
+```
+
+Set the check's period to the same interval, and its grace time to longer than a restart or an update
+takes, for example five minutes.
+
+- Before each ping the server does the checks of `/readyz`. If one fails, it sends a failure
+  (`…/fail`) with the reason, such as "the database can't be written to", and you are alerted without
+  waiting for the grace time.
+- The first ping is sent 10 seconds after the start. A ping that fails is logged once and repeated every
+  minute (or at the interval, if that is shorter) until it works.
+- A shutdown sends nothing: you are alerted only if the server stays away longer than the grace time.
+- Pings contain nothing but that reason. Whoever knows the URL can send pings, so frg doesn't log it.
+- Pings use the proxy in `HTTPS_PROXY` / `HTTP_PROXY`, if set. Redirects aren't followed.
+
+To monitor a pipeline instead, such as a nightly one, ping a check of its own with `curl` in its last step.
 
 ### Profiling (`pprof`)
 
