@@ -1,6 +1,6 @@
 {{define "content"}}
 {{$to := printf "%s/settings" (path .Repo.Path)}}{{if .Section}}{{$to = printf "%s/%s" $to .Section}}{{end}}{{$base := printf "%s/settings" (path .Repo.Path)}}
-<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protection</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/environments"{{if eq .Section "environments"}} aria-current="page"{{end}}>Environments</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a><a href="{{$base}}/hooks"{{if eq .Section "hooks"}} aria-current="page"{{end}}>Webhooks</a></nav>
+<nav class="tabs sub" aria-label="Settings"><a href="{{$base}}"{{if eq .Section ""}} aria-current="page"{{end}}>General</a><a href="{{$base}}/access"{{if eq .Section "access"}} aria-current="page"{{end}}>People</a><a href="{{$base}}/branches"{{if eq .Section "branches"}} aria-current="page"{{end}}>Protection</a><a href="{{$base}}/secrets"{{if eq .Section "secrets"}} aria-current="page"{{end}}>Secrets</a><a href="{{$base}}/variables"{{if eq .Section "variables"}} aria-current="page"{{end}}>Variables</a><a href="{{$base}}/environments"{{if eq .Section "environments"}} aria-current="page"{{end}}>Environments</a><a href="{{$base}}/mirrors"{{if eq .Section "mirrors"}} aria-current="page"{{end}}>Mirrors</a><a href="{{$base}}/hooks"{{if eq .Section "hooks"}} aria-current="page"{{end}}>Webhooks</a></nav>
 <div class="sheet">
 {{if eq .Section ""}}
 <form method="post" class="form card pad"><input type="hidden" name="do" value="save">
@@ -72,6 +72,10 @@
 <h2>Add a webhook</h2>
 <form method="post" class="form card pad"><input type="hidden" name="do" value="add">{{template "hookfields" .NewHook}}<div class="acts"><button class="btn primary">Add webhook</button></div></form>
 {{end}}
+
+{{else if eq .Section "variables"}}
+{{template "variables" dict "List" .Variables "To" $to "Hint" "For the pipelines of this repository. People with write access can read them too."}}
+{{if .TheirVars}}<h2>From {{.Repo.Owner}}</h2><ul class="list">{{range .TheirVars}}<li class="row"><span class="grow"><code class="rn">{{.Name}}</code> = <code>{{clip .Value 200}}</code><span class="meta">{{if .Overridden}}replaced by this repository's own{{else}}available here{{end}}</span></span></li>{{end}}</ul>{{end}}
 
 {{else if eq .Section "environments"}}
 <p class="meta">Deployment environments serialize active deployments one at a time, restrict which branches or tags may deploy, enforce required approvers, and scope secrets so they are only sent after approval.</p>

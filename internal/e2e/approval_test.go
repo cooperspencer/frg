@@ -85,7 +85,12 @@ func TestForkApproval(t *testing.T) {
 	if c := e.api("POST", "/api/v1/repos/admin/proj/runs/3/approve", nil, nil); c != 202 {
 		t.Fatalf("approve: %d", c)
 	}
-	e.finishFork(base, 3)
+	if err := f.SetRepoVariable(ctx, e.admin, base, "INTERNAL_HOST", "db.internal"); err != nil {
+		t.Fatal(err)
+	}
+	if p := e.finishFork(base, 3); p.Spec.Env["INTERNAL_HOST"] != "" || p.Env["INTERNAL_HOST"] != "" {
+		t.Error("a fork's job got a variable of the repository")
+	}
 	done := e.waitRun("admin/proj", 3, store.StatusSuccess)
 	j, _ := f.Store.JobByID(ctx, done.Jobs[0].ID)
 	if !strings.Contains(j.Spec, `"fork":true`) {

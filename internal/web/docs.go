@@ -82,6 +82,12 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | DeleteEnvironment | DELETE .../environments/{env} | admin | yes | yes | yes |
 | SetEnvironmentSecret | PUT .../environments/{env}/secrets/{name} | admin | yes | yes | yes |
 | DeleteEnvironmentSecret | DELETE .../environments/{env}/secrets/{name} | admin | yes | yes | yes |
+| RepoVariables | GET .../variables | ci:read | yes | yes | yes |
+| SetRepoVariable | PUT .../variables/{name} | admin | yes | yes | yes |
+| DeleteRepoVariable | DELETE .../variables/{name} | admin | yes | yes | yes |
+| OwnerVariables | GET /api/v1/users/{name}/variables | admin | yes | yes | yes |
+| SetOwnerVariable | PUT /api/v1/users/{name}/variables/{variable} | admin | yes | yes | yes |
+| DeleteOwnerVariable | DELETE /api/v1/users/{name}/variables/{variable} | admin | yes | yes | yes |
 | ApproveDeployment | POST .../runs/{n}/jobs/{id}/approve | ci:write | yes | yes | yes |
 | RejectDeployment | POST .../runs/{n}/jobs/{id}/reject | ci:write | yes | yes | yes |
 | Deployments | GET .../environments/{env}/deployments | ci:read | yes | yes | yes |
@@ -324,6 +330,18 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     A protected secret goes only to runs on branches and tags that nobody with
     just write access can change alone; never to pull requests. Without
     protected, an existing secret keeps it; without value, only it changes.
+
+    GET    .../variables                        CI variables with their values, incl. inherited (writers)
+    PUT    .../variables/{name}                 {value} (repo admin)
+    DELETE .../variables/{name}                 (repo admin)
+    GET    /api/v1/users/{owner}/variables      user/org variables inherited by all its repos
+    PUT    /api/v1/users/{owner}/variables/{name} {value} (that user, org owners, site admin)
+    DELETE /api/v1/users/{owner}/variables/{name}
+
+    Every job gets the variables in its environment, except those of pull requests from
+    forks. They aren't secret or masked. A repository's wins over its owner's, and env: in
+    the pipeline over both. Names follow the rules for secrets; at most 64 each, of 8 KiB.
+
     GET    /api/v1/runners                      (site admin)
     POST   /api/v1/runners                      {name, labels, repos?, protected?} -> {token} (site admin)
     POST   /api/v1/runners/registration-token   {labels?, protected?, ttl?} -> {token, scope, expires_at} (site admin)

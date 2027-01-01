@@ -33,6 +33,9 @@ type DeploymentPlan struct {
 type Orchestrator struct {
 	Template          TemplateResolver
 	PrepareDeployment func(ctx context.Context, run *store.Run, job *store.Job, spec JobSpec) (*DeploymentPlan, error)
+	// Variables are those of the run's repository and owner, which conditions
+	// see where the job doesn't set them (optional).
+	Variables func(ctx context.Context, run *store.Run) (map[string]string, error)
 	// ExecuteTrigger launches child or cross-project pipeline run(s) for a
 	// trigger job. Called without holding any run lock.
 	ExecuteTrigger func(ctx context.Context, parent *store.Run, job *store.Job, spec JobSpec) ([]*store.Run, error)
@@ -565,6 +568,7 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) (
 	if err != nil {
 		return fu, err
 	}
+	vars := o.runVariables(run)
 	for pass := 0; ; pass++ { // unblocking/skipping can cascade through arbitrary DAG depths
 		jobs, err := o.Store.Jobs(ctx, runID)
 		if err != nil {
@@ -661,7 +665,9 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) (
 			if !ready {
 				continue
 			}
-			res.env = spec.Env
+			if res.env, err = vars.under(ctx, spec.Env, spec.Condition); err != nil {
+				return fu, err
+			}
 			next := store.StatusQueued
 			if spec.When == "never" || spec.SkipByPaths {
 				next = store.StatusSkipped

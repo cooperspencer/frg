@@ -802,6 +802,33 @@ Top-level keys starting with `x-` are ignored, so you can keep YAML anchors ther
   Included in backups, verification, restores, and `frg admin rekey`.
   See [Security notes](#security-notes) for where the key lives.
 
+### Variables
+
+Settings for pipelines that aren't secret, such as a host name or a region, don't have to be in the
+pipeline file.
+
+```sh
+ssh -p 23231 host variable set acme/api DEPLOY_HOST app.example.com
+ssh -p 23231 host variable set acme REGION eu-west-1     # for every repository of acme
+ssh -p 23231 host variable list acme/api                 # also get, rm; "var" for short
+```
+
+- **Scopes**: a repository's variables (repo admins), and those of a user or organization, which
+  every repository of that owner inherits (the user, or the org's owners). Also in the web UI
+  (Settings › Variables, the organization's page), the TUI (repo Settings, Account, Orgs › Variables)
+  and the API. Deployment environments have [their own](#deployment-environments).
+- **Every job gets them** as environment variables, without listing them, and conditions can compare
+  them: `if: var.REGION == 'eu-west-1'` (or `env.REGION`).
+- **The closest one wins**: owner, then repository, then what the pipeline sets under `env:` (or
+  `variables:`), then the values of a manual run, then those of the job's deployment environment. A
+  secret that a job lists always wins over a variable of the same name, which the job then doesn't
+  get even if the secret is missing.
+- **Not secret**: people with write access can read them, and logs don't mask them. Keep passwords and
+  tokens in secrets.
+- **Fork PRs** run without them, and conditions see them as empty.
+- Names follow the same rules as secrets. A value has at most 8 KiB and may be empty or have several
+  lines; a repository and an owner have at most 64 variables each. A rerun uses the current values.
+
 ### Deployment environments
 
 Configure named deployment environments (such as `staging` or `production`) per repository to

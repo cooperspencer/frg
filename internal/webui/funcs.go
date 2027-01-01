@@ -37,6 +37,7 @@ var funcs = template.FuncMap{
 	"path":     escapePath,
 	"hue":      hue,
 	"initial":  initial,
+	"clip":     clip,
 	"took":     took,
 	"secs": func(s any) string {
 		if n, ok := s.(int64); ok {
@@ -181,4 +182,12 @@ func initial(s string) string {
 		return "?"
 	}
 	return strings.ToUpper(string(r))
+}
+
+// clip shortens s to at most n characters.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }

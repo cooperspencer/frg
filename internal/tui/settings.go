@@ -118,6 +118,18 @@ func (s *repoState) settingsTab() *Tab {
 			}
 			rows = append(rows, Row{Cols: []string{st.Faint.Render("secret"), st.Faint.Render(sc.Name), st.Faint.Render(note)}, Data: settingItem{"inherited", sc.Owner, 0}})
 		}
+		vs, _ := f.RepoVariables(c, s.ctx.User, s.repo)
+		for _, v := range vs {
+			if v.Owner == "" {
+				rows = append(rows, Row{Cols: []string{st.Label.Render("variable"), v.Name, SanitizeLine(v.Value)}, Data: settingItem{kind: "variable", name: v.Name}})
+				continue
+			}
+			note := " (inherited from " + v.Owner
+			if v.Overridden {
+				note += " · overridden"
+			}
+			rows = append(rows, Row{Cols: []string{st.Faint.Render("variable"), st.Faint.Render(v.Name), st.Faint.Render(SanitizeLine(v.Value) + note + ")")}, Data: settingItem{kind: "inherited variable", name: v.Owner}})
+		}
 		cachesList, _ := f.ListCaches(c, s.ctx.User, s.repo)
 		for _, ce := range cachesList {
 			rows = append(rows, Row{
@@ -125,10 +137,10 @@ func (s *repoState) settingsTab() *Tab {
 				Data: settingItem{kind: "cache", name: ce.CacheKey, id: ce.ID},
 			})
 		}
-		t.List.Empty = "No protected branches or tags, collaborators or secrets. Press p, t, c or s to add."
+		t.List.Empty = "No protected branches or tags, collaborators, secrets or variables. Press p, t, c, s or V to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"C", "purge caches"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"V", "variable"}, {"C", "purge caches"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -180,6 +192,10 @@ func (s *repoState) settingsTab() *Tab {
 			}
 			return push(secretForm(s.ctx, "Set CI secret", where, func(name, value string, protected *bool) error {
 				return f.SetRepoSecret(c, s.ctx.User, r, name, value, protected)
+			})), true
+		case "V":
+			return push(variableForm(s.ctx, r.FullName(), nil, func(name, value string) error {
+				return f.SetRepoVariable(c, s.ctx.User, r, name, value)
 			})), true
 		case "P":
 			if row == nil || row.Data.(settingItem).kind != "secret" {
@@ -242,6 +258,15 @@ func (s *repoState) settingsTab() *Tab {
 			if row == nil {
 				return nil, false
 			}
+			if it := row.Data.(settingItem); it.kind == "variable" {
+				vs, err := f.RepoVariables(c, s.ctx.User, r)
+				if err != nil {
+					return toastErr(err), true
+				}
+				return editVariable(s.ctx, r.FullName(), vs, it.name, func(name, value string) error {
+					return f.SetRepoVariable(c, s.ctx.User, r, name, value)
+				}), true
+			}
 			if it := row.Data.(settingItem); it.kind == "environment" {
 				return push(environmentPage(s.ctx, r, it.name)), true
 			}
@@ -277,10 +302,13 @@ func (s *repoState) settingsTab() *Tab {
 				return nil, true
 			}
 			it := row.Data.(settingItem)
-			if it.kind == "inherited" {
+			if it.kind == "inherited" || it.kind == "inherited variable" {
 				where := "Home › Account"
 				if o, err := f.Store.UserByName(c, it.name); err == nil && o.IsOrg {
 					where = "Home › Orgs › " + o.Name + " › Secrets"
+					if it.kind != "inherited" {
+						where = "Home › Orgs › " + o.Name + " › Variables"
+					}
 				}
 				return toastErr(fmt.Errorf("inherited from %s; manage it in %s", it.name, where)), true
 			}
@@ -300,6 +328,8 @@ func (s *repoState) settingsTab() *Tab {
 						return f.DeleteEnvironment(c, s.ctx.User, r, it.name)
 					case "secret":
 						return f.DeleteRepoSecret(c, s.ctx.User, r, it.name)
+					case "variable":
+						return f.DeleteRepoVariable(c, s.ctx.User, r, it.name)
 					case "protection":
 						return f.RemoveProtection(c, s.ctx.User, r, it.name)
 					case "mirror":
