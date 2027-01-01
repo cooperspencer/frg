@@ -2,7 +2,7 @@
 <div class="bar">{{if .Branches}}<form method="post" class="bar runform"><label>Run on <select name="ref">{{range .Branches}}<option{{if eq . $.Repo.DefaultBranch}} selected{{end}}>{{.}}</option>{{end}}</select></label>
 <input name="pipeline" placeholder="Pipeline (all manual ones)" aria-label="Pipeline name">
 <details class="edit"><summary class="btn">Inputs / Vars</summary><div class="form card pad"><label>Inputs (one <code>name=value</code> per line)<textarea name="inputs" rows="3" placeholder="target=staging"></textarea></label><label>Variables (one <code>NAME=value</code> per line)<textarea name="env" rows="3" placeholder="LOG_LEVEL=debug"></textarea></label></div></details>
-<button class="btn">Run pipeline</button></form>{{end}}<span class="grow"></span><a class="btn" href="{{path .Repo.Path}}/runs/trends">Report trends</a><a class="btn" href="{{path .Repo.Path}}/deployments">Deployments</a><a class="btn" href="{{path .Repo.Path}}/runs/lint">Check &amp; plan pipelines</a></div>
+<button class="btn">Run pipeline</button></form>{{end}}<span class="grow"></span><a class="btn" href="{{path .Repo.Path}}/runs/analytics">Analytics</a><a class="btn" href="{{path .Repo.Path}}/runs/trends">Report trends</a><a class="btn" href="{{path .Repo.Path}}/deployments">Deployments</a><a class="btn" href="{{path .Repo.Path}}/runs/lint">Check &amp; plan pipelines</a></div>
 {{if .Schedules}}<section class="card pad"><b>Scheduled pipelines:</b> {{range $i, $s := .Schedules}}{{if $i}} · {{end}}<code>{{$s.File}}</code> (<code>{{$s.Cron}}</code>{{with $s.Timezone}} {{.}}{{end}}{{with $s.NextAt}}, next <time datetime="{{iso .}}">{{date .}}</time>{{end}}){{end}}</section>{{end}}
 <div data-live="{{if .Live}}1{{end}}">
 {{if .Runs}}<ul class="list">{{range .Runs}}

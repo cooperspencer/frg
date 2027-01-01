@@ -1358,4 +1358,8 @@ CREATE TABLE pr_closes (
 ) WITHOUT ROWID;
 CREATE INDEX pr_closes_number ON pr_closes(repo_id, number);
 `,
+	// 57: the runs of a repository since a moment, for pipeline analytics.
+	`
+CREATE INDEX pipeline_runs_created ON pipeline_runs(repo_id, created_at);
+`,
 }
