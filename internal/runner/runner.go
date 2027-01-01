@@ -45,6 +45,8 @@ type Config struct {
 	CacheDir string
 	// CacheMaxBytes caps total disk usage of CacheDir (0 = default 1 GiB, <0 = disabled).
 	CacheMaxBytes int64
+	// CacheMaxEntryBytes caps one compressed archive, local or shared (0 = default 256 MiB).
+	CacheMaxEntryBytes int64
 	// CacheMaxCount caps the number of cached archives in CacheDir (0 = default 256).
 	CacheMaxCount int
 	Executor      string // docker | podman | shell | kubernetes
@@ -166,6 +168,10 @@ func New(cfg Config, log zerolog.Logger) (*Runner, error) {
 	}
 	if cfg.CacheMaxBytes == 0 {
 		cfg.CacheMaxBytes = defaultMaxCacheBytes
+	}
+	if cfg.CacheMaxBytes > 0 && cfg.CacheMaxEntryBytes > max(cfg.CacheMaxBytes, defaultMaxCacheEntry) {
+		log.Warn().Int64("cache_max_mb", cfg.CacheMaxBytes>>20).Int64("cache_max_entry_mb", cfg.CacheMaxEntryBytes>>20).
+			Msg("one cache archive can't be larger than the whole cache: raise --cache-max-mb, too")
 	}
 	if cfg.CacheMaxCount <= 0 {
 		cfg.CacheMaxCount = defaultMaxCacheCount

@@ -112,6 +112,7 @@ type runnerCmd struct {
 	Workdir          string        `env:"FRG_RUNNER_WORKDIR" placeholder:"DIR" help:"Directory for job workspaces."`
 	CacheDir         string        `env:"FRG_RUNNER_CACHE_DIR" placeholder:"DIR" help:"Directory for runner-local dependency caches (default: <workdir>/cache)."`
 	CacheMaxMB       int           `env:"FRG_RUNNER_CACHE_MAX_MB" default:"1024" help:"Maximum total size of runner-local dependency caches in MiB (0 disables caching)."`
+	CacheMaxEntryMB  int           `env:"FRG_RUNNER_CACHE_MAX_ENTRY_MB" default:"256" help:"Maximum compressed size of one dependency cache archive in MiB. The server has its own limit for shared caches (ci.max_cache_entry_mb)."`
 	Executor         string        `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,podman,shell,kubernetes" help:"docker | podman | shell | kubernetes; shell runs steps on the host, no isolation."`
 	Docker           string        `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
 	SELinuxRelabel   bool          `env:"FRG_RUNNER_SELINUX_RELABEL" help:"Append :Z SELinux relabel flag to container workspace mounts (Podman/SELinux hosts)."`
@@ -145,6 +146,9 @@ func (r *runnerCmd) Validate() error {
 	}
 	if r.CacheMaxMB < 0 {
 		return fmt.Errorf("--cache-max-mb must be 0 or more")
+	}
+	if r.CacheMaxEntryMB < 1 {
+		return fmt.Errorf("--cache-max-entry-mb must be 1 or more")
 	}
 	return nil
 }
@@ -458,7 +462,7 @@ func (cmd *runnerCmd) Run() error {
 	}
 	rcfg := runner.Config{
 		Server: cmd.Server, Token: cmd.Token, TokenFile: cmd.TokenFile, Labels: ls, Concurrency: cmd.Concurrency, WorkDir: cmd.Workdir,
-		CacheDir: cmd.CacheDir, CacheMaxBytes: cacheMaxBytes,
+		CacheDir: cmd.CacheDir, CacheMaxBytes: cacheMaxBytes, CacheMaxEntryBytes: int64(cmd.CacheMaxEntryMB) << 20,
 		Executor: cmd.Executor, Docker: cmd.Docker, SELinuxRelabel: cmd.SELinuxRelabel, Registry: cmd.Registry, Network: cmd.Network, DockerSocket: cmd.DockerSocket,
 		Memory: cmd.Memory, CPUs: cmd.CPUs, PidsLimit: cmd.PidsLimit, StorageLimitMB: cmd.StorageLimitMB, CapDrop: cmd.CapDrop, CapAdd: cmd.CapAdd, Pull: cmd.Pull, Version: version,
 		MaxDownloadMB: cmd.MaxDownloadMB, MaxDownloadFiles: cmd.MaxDownloadFiles,
@@ -540,6 +544,14 @@ func mergeRunnerFileConfig(dst *runner.Config, fc *runner.FileConfig) error {
 			dst.CacheMaxBytes = -1
 		} else {
 			dst.CacheMaxBytes = int64(*fc.CacheMaxMB) << 20
+		}
+	}
+	if fc.CacheMaxEntryMB != nil {
+		if *fc.CacheMaxEntryMB < 1 {
+			return fmt.Errorf("runner config: cache_max_entry_mb must be 1 or more")
+		}
+		if dst.CacheMaxEntryBytes == 256<<20 {
+			dst.CacheMaxEntryBytes = int64(*fc.CacheMaxEntryMB) << 20
 		}
 	}
 	if fc.Executor != "" && dst.Executor == "docker" {
