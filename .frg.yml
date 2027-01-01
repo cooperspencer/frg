@@ -19,11 +19,21 @@ templates:
     env:
       GOMODCACHE: /workspace/.gomodcache
       GOFLAGS: -modcacherw
-    cache:
+    # Only the downloads: Go unpacks them again, and with the unpacked modules
+    # the archive would be over the runners' limit (--cache-max-entry-mb).
+    cache: &gomod
       key: gomod-go1.26
       files: [go.sum]
       restore_keys: [gomod-go1.26-]
-      paths: [.gomodcache]
+      paths: [.gomodcache/cache/download]
+  # The long test jobs, which images and releases wait for. amd64 only because
+  # those runners are faster. They leave saving the cache to the other jobs.
+  go-tests:
+    extends: go
+    runs-on: [amd64]
+    cache:
+      <<: *gomod
+      policy: pull
 
 jobs:
   lint:
@@ -39,7 +49,7 @@ jobs:
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
 
   test:
-    extends: go
+    extends: go-tests
     name: Unit & integration tests (-race)
     timeout: 25m
     steps:
@@ -49,7 +59,7 @@ jobs:
         run: go test $(go list ./... | grep -v '/internal/e2e$') -race -timeout 20m
 
   e2e:
-    extends: go
+    extends: go-tests
     name: End-to-end tests (-race)
     timeout: 30m
     steps:
