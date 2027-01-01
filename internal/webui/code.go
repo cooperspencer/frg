@@ -304,6 +304,50 @@ func langBarSegments(stats []forge.LanguageStat) []langBarSeg {
 	return out
 }
 
+// commitCI sums up the pipelines of a commit.
+type commitCI struct {
+	Status string
+	Title  string // each pipeline with its status
+}
+
+// summarizeRuns takes the runs of one commit, newest first. Of each pipeline
+// only the latest counts. A failure is shown first, then what isn't done yet.
+func summarizeRuns(runs []*store.Run) *commitCI {
+	rank := func(status string) int {
+		switch status {
+		case store.StatusFailure, store.StatusError:
+			return 0
+		case store.StatusRunning:
+			return 1
+		case store.StatusCancelled:
+			return 3
+		case store.StatusSuccess:
+			return 4
+		case store.StatusSkipped:
+			return 5
+		}
+		return 2 // waits for a runner or a person
+	}
+	var ci *commitCI
+	seen := map[string]bool{}
+	for _, run := range runs {
+		if seen[run.Pipeline] {
+			continue
+		}
+		seen[run.Pipeline] = true
+		text := run.Pipeline + ": " + run.Status
+		if ci == nil {
+			ci = &commitCI{Status: run.Status, Title: text}
+			continue
+		}
+		ci.Title += ", " + text
+		if rank(run.Status) < rank(ci.Status) {
+			ci.Status = run.Status
+		}
+	}
+	return ci
+}
+
 func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	if name, ok := strings.CutSuffix(r.PathValue("repo"), ".git"); ok { // a pasted clone URL
@@ -318,6 +362,7 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 		codePage
 		Entries    []gitx.TreeEntry
 		Last       *gitx.Commit
+		CI         *commitCI // of Last
 		ReadmeName string
 		Readme     template.HTML
 		Release    *store.Release
@@ -340,6 +385,11 @@ func (u *UI) code(w http.ResponseWriter, r *http.Request) error {
 	if cs, err := g.Log(ctx, c.Ref.Rev, 0, 1, c.Ref.Path); err == nil && len(cs) > 0 {
 		u.F.VerifyCommits(ctx, cs)
 		data.Last = &cs[0]
+		runs, err := u.F.Store.RunsForSHA(ctx, c.Repo.ID, cs[0].SHA)
+		if err != nil {
+			return err
+		}
+		data.CI = summarizeRuns(runs)
 	}
 	if name := pickReadme(data.Entries); name != "" {
 		if b, _, err := g.Blob(ctx, c.Ref.Rev, path.Join(c.Ref.Path, name), maxFile); err == nil && !gitx.IsBinary(b) {

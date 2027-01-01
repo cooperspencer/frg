@@ -210,3 +210,28 @@ func TestFilterRepos(t *testing.T) {
 		t.Fatalf("missing query returned %d repos, want 0", len(got))
 	}
 }
+
+func TestSummarizeRuns(t *testing.T) {
+	if ci := summarizeRuns(nil); ci != nil {
+		t.Errorf("no runs: %+v", ci)
+	}
+	for _, tt := range []struct{ runs, status, title string }{ // newest first
+		{"test success", "success", "test: success"},
+		{"test success,test failure", "success", "test: success"}, // run again
+		{"test success,docs running", "running", "test: success, docs: running"},
+		{"test running,docs failure", "failure", "test: running, docs: failure"},
+		{"test success,docs queued,lint running", "running", "test: success, docs: queued, lint: running"},
+		{"test skipped,docs success", "success", "test: skipped, docs: success"},
+		{"test success,docs cancelled", "cancelled", "test: success, docs: cancelled"},
+		{"test success,docs approval", "approval", "test: success, docs: approval"},
+	} {
+		var runs []*store.Run
+		for _, s := range strings.Split(tt.runs, ",") {
+			name, status, _ := strings.Cut(s, " ")
+			runs = append(runs, &store.Run{Pipeline: name, Status: status})
+		}
+		if ci := summarizeRuns(runs); ci == nil || ci.Status != tt.status || ci.Title != tt.title {
+			t.Errorf("%s: %+v", tt.runs, ci)
+		}
+	}
+}

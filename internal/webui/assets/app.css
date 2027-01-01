@@ -83,8 +83,9 @@ input::placeholder{color:var(--subtle);opacity:1}
 .st{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--s,var(--subtle))}
 .st i{width:9px;height:9px;border-radius:50%;background:currentColor}
 .st-success{--s:var(--green)}.st-failure,.st-error,.st-rejected{--s:var(--red)}.st-running,.st-approval,.st-review{--s:var(--yellow)}.st-queued,.st-pending,.st-manual,.st-delayed,.st-waiting{--s:var(--blue)}
-.active{display:flex;flex-wrap:wrap;gap:6px}.active:empty{display:none}
-.active .st{display:inline-flex;gap:6px;margin:0;font-size:12px;color:var(--s);border-color:var(--s)}
+.active{position:relative}
+.active i{display:inline-block;width:7px;height:7px;margin-right:5px;vertical-align:1px;border-radius:50%;background:var(--s)}
+#last-ci:empty{display:none}
 .prjobs{list-style:none;margin:0;padding:0 16px 11px;display:flex;flex-wrap:wrap;gap:4px 18px;font-size:13px;color:var(--subtle)}
 .list .prjobs li{border:0}
 .st-running i{animation:pulse 1.4s ease-in-out infinite}
@@ -409,7 +410,7 @@ main>.meta+.meta{margin-bottom:14px}
   .top-in{gap:12px}
   .me>.btn[href="/-/new"]{display:none}
   .search kbd,.last .sha,.last .ver{display:none}
-  .stc{width:auto}.stc .st{font-size:0;gap:0}
+  .stc{width:auto}.stc .st,.last .st{font-size:0;gap:0}
   .list>.row,.rowx{flex-wrap:wrap}
   .list>.row>.grow{flex:1 1 170px;overflow-wrap:anywhere}
   .rowx>.row{flex:1 1 100%;flex-wrap:wrap;gap:4px 12px}

@@ -138,8 +138,11 @@ func TestWebPullRequestPipelines(t *testing.T) {
 		}
 	}
 
-	// the indicator follows the jobs
-	has(t, "queued", b.ok("queued", 200, "")(b.get("/admin/app")), "waiting for a runner")
+	// the count in the tab follows the jobs, like the status of the latest commit
+	page = b.ok("queued", 200, "")(b.get("/admin/app"))
+	has(t, "queued", page, `>Pipelines<span class="active" data-active="`+active+`"><b class="st-queued"`, "waiting for a runner",
+		`id="last-ci" data-ci="`+git(t, dir, "rev-parse", "main")+`" title="ci: pending"><span class="st st-pending">`)
+	has(t, "status of a branch", b.ok("branch", 200, "")(b.get("/admin/app/tree/feature")), `id="last-ci" data-ci="`+second+`" title="ci: pending"`)
 	all, err := f.Store.Runs(ctx, r.ID, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +167,7 @@ func TestWebPullRequestPipelines(t *testing.T) {
 		set(x, status)
 	}
 	page = b.ok("running", 200, "")(b.get(active))
-	has(t, "running", page, "1 pipeline running", `href="/admin/app/runs"`)
+	has(t, "running", page, `title="1 pipeline running"`)
 	hasNot(t, "running", page, "waiting")
 	set(all[0], store.StatusManual)
 	if page := b.ok("manual", 200, "")(b.get(active)); strings.TrimSpace(page) != "" {
