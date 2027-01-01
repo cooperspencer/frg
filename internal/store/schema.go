@@ -1362,4 +1362,14 @@ CREATE INDEX pr_closes_number ON pr_closes(repo_id, number);
 	`
 CREATE INDEX pipeline_runs_created ON pipeline_runs(repo_id, created_at);
 `,
+	// 58: the package versions whose files a release lists.
+	`
+CREATE TABLE release_packages (
+	release_id INTEGER NOT NULL REFERENCES releases(id) ON DELETE CASCADE,
+	package_id INTEGER NOT NULL REFERENCES packages(id) ON DELETE CASCADE,
+	version    TEXT NOT NULL,
+	PRIMARY KEY (release_id, package_id, version)
+) WITHOUT ROWID;
+CREATE INDEX release_packages_package ON release_packages(package_id);
+`,
 }

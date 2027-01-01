@@ -356,7 +356,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	h("DELETE "+R+"/branches/{name...}", "code:write", s.deleteNamed(s.F.DeleteBranch))
 	h("DELETE "+R+"/tags/{name...}", "code:write", s.deleteNamed(s.F.DeleteTag))
-	h("DELETE "+R+"/releases/{name...}", "code:write", s.deleteNamed(s.F.DeleteRelease))
+	h("GET "+R+"/releases/{name...}", "code:read", s.getRelease)
+	h("PATCH "+R+"/releases/{name...}", "code:write", s.updateRelease)
+	h("DELETE "+R+"/releases/{name...}", "code:write", s.deleteRelease)
 	h("GET "+R+"/ci/lint", "code:read ci:read", s.lintPipelines)
 	h("POST "+R+"/ci/lint", "code:read ci:read", s.lintRawPipeline)
 	h("POST "+R+"/ci/plan", "code:read ci:read", s.planPipelines)
@@ -1725,12 +1727,80 @@ func (s *Server) listReleases(w http.ResponseWriter, r *http.Request, u *store.U
 	if err != nil {
 		return err
 	}
+	files, err := s.F.ReleaseFiles(r.Context(), u, rp, "")
+	if err != nil {
+		return err
+	}
 	out := []map[string]any{}
 	for _, rel := range rs {
-		out = append(out, map[string]any{"tag": rel.Tag, "title": rel.Title, "notes": rel.Notes, "author": rel.Author, "created_at": rel.CreatedAt})
+		out = append(out, s.releaseJSON(rel, files[rel.ID]))
 	}
 	writeJSON(w, 200, out)
 	return nil
+}
+
+func (s *Server) releaseJSON(rel *store.Release, files []*store.ReleaseFile) map[string]any {
+	fs := []map[string]any{}
+	for _, x := range files {
+		fs = append(fs, map[string]any{"name": x.Filename, "size": x.Size, "sha256": strings.TrimPrefix(x.Digest, "sha256:"),
+			"package": x.Package.FullName(), "version": x.Version, "created_at": x.CreatedAt, "url": s.F.GenericURL(x.Package, x.Version, x.Filename)})
+	}
+	return map[string]any{"tag": rel.Tag, "title": rel.Title, "notes": rel.Notes, "author": rel.Author, "created_at": rel.CreatedAt, "files": fs}
+}
+
+func (s *Server) getRelease(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	return s.writeRelease(w, r, u, rp)
+}
+
+// writeRelease answers with the release that the URL names.
+func (s *Server) writeRelease(w http.ResponseWriter, r *http.Request, u *store.User, rp *store.Repo) error {
+	rel, err := s.F.Store.Release(r.Context(), rp.ID, r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	files, err := s.F.ReleaseFiles(r.Context(), u, rp, rel.Tag)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, s.releaseJSON(rel, files[rel.ID]))
+	return nil
+}
+
+func (s *Server) updateRelease(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	var req struct{ Title, Notes *string }
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	rel, err := s.F.Store.Release(r.Context(), rp.ID, r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	if req.Title != nil {
+		rel.Title = *req.Title
+	}
+	if req.Notes != nil {
+		rel.Notes = *req.Notes
+	}
+	if err := s.F.UpdateRelease(r.Context(), u, rp, rel.Tag, rel.Title, rel.Notes); err != nil {
+		return err
+	}
+	return s.writeRelease(w, r, u, rp)
+}
+
+func (s *Server) deleteRelease(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.DeleteRelease(r.Context(), u, rp, r.PathValue("name"), queryBool(r, "files")))
 }
 
 func (s *Server) createRelease(w http.ResponseWriter, r *http.Request, u *store.User) error {

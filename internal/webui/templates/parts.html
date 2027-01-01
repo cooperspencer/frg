@@ -155,6 +155,7 @@
   <p>{{.Ask}}</p>
   <input type="hidden" name="do" value="{{.Do}}"><input type="hidden" name="id" value="{{.ID}}">{{with .File}}<input type="hidden" name="file" value="{{.}}">{{end}}
   {{with .Name}}<label><span>Type <code>{{.}}</code> to confirm</span><input name="confirm" required autocomplete="off" spellcheck="false"></label>{{end}}
+  {{with .Also}}<label class="check"><input type="checkbox" name="also" value="1"> {{.}}</label>{{end}}
   <div class="acts"><button type="button" class="btn" popovertarget="p-{{.Key}}" popovertargetaction="hide">Cancel</button><button class="btn danger">{{or .Yes .Label}}</button></div>
 </form>{{end}}
 

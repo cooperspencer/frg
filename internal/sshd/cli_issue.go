@@ -38,7 +38,10 @@ type prCmds struct {
 
 type releaseCmds struct {
 	List   releaseListCmd   `cmd:"" help:"List releases."`
+	View   releaseViewCmd   `cmd:"" help:"Show a release with its notes and files."`
 	Create releaseCreateCmd `cmd:"" help:"Publish a release."`
+	Edit   releaseEditCmd   `cmd:"" help:"Change the title or notes of a release."`
+	Delete releaseDeleteCmd `cmd:"" help:"Delete a release; its tag stays."`
 }
 
 // ---------------------------------------------------------------- issues
@@ -483,12 +486,105 @@ func (x *releaseListCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
+	files, err := c.F.ReleaseFiles(c.Ctx, c.User, r, "")
+	if err != nil {
+		return err
+	}
 	w := c.table()
-	fmt.Fprintln(w, "TAG\tTITLE\tAUTHOR\tPUBLISHED")
+	fmt.Fprintln(w, "TAG\tTITLE\tAUTHOR\tPUBLISHED\tFILES")
 	for _, rel := range rs {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", rel.Tag, rel.Title, rel.Author, ts(rel.CreatedAt))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%d\n", rel.Tag, rel.Title, rel.Author, ts(rel.CreatedAt), len(files[rel.ID]))
 	}
 	return w.Flush()
+}
+
+type releaseViewCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Tag  string `arg:""`
+}
+
+func (x *releaseViewCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	rel, err := c.F.Store.Release(c.Ctx, r.ID, x.Tag)
+	if err != nil {
+		return err
+	}
+	files, err := c.F.ReleaseFiles(c.Ctx, c.User, r, rel.Tag)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "%s (%s)\nby %s on %s\n", rel.Title, rel.Tag, rel.Author, ts(rel.CreatedAt))
+	if rel.Notes != "" {
+		fmt.Fprintf(c.Out, "\n%s\n", rel.Notes)
+	}
+	if len(files[rel.ID]) == 0 {
+		return nil
+	}
+	fmt.Fprintln(c.Out)
+	w := c.table()
+	fmt.Fprintln(w, "SIZE\tSHA256\tURL")
+	for _, f := range files[rel.ID] {
+		fmt.Fprintf(w, "%d\t%s\t%s\n", f.Size, strings.TrimPrefix(f.Digest, "sha256:"), c.F.GenericURL(f.Package, f.Version, f.Filename))
+	}
+	return w.Flush()
+}
+
+type releaseEditCmd struct {
+	Title *string `short:"t" help:"Title."`
+	Notes *string `short:"n" help:"Notes (- reads stdin)."`
+	Repo  string  `arg:"" help:"owner/name"`
+	Tag   string  `arg:""`
+}
+
+func (x *releaseEditCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	rel, err := c.F.Store.Release(c.Ctx, r.ID, x.Tag)
+	if err != nil {
+		return err
+	}
+	if x.Title == nil && x.Notes == nil {
+		return errors.New("nothing to change: give --title or --notes")
+	}
+	if x.Title != nil {
+		rel.Title = *x.Title
+	}
+	if x.Notes != nil {
+		if rel.Notes, err = c.bodyArg(*x.Notes); err != nil {
+			return err
+		}
+	}
+	if err := c.F.UpdateRelease(c.Ctx, c.User, r, rel.Tag, rel.Title, rel.Notes); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "saved %s\n", rel.Tag)
+	return nil
+}
+
+type releaseDeleteCmd struct {
+	Files bool   `help:"Delete its files, too. Without it they stay in their packages."`
+	Repo  string `arg:"" help:"owner/name"`
+	Tag   string `arg:""`
+}
+
+func (x *releaseDeleteCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessWrite)
+	if err != nil {
+		return err
+	}
+	if _, err := c.F.Store.Release(c.Ctx, r.ID, x.Tag); err != nil {
+		return err
+	}
+	if err := c.F.DeleteRelease(c.Ctx, c.User, r, x.Tag, x.Files); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "deleted release %s\n", x.Tag)
+	return nil
 }
 
 type releaseCreateCmd struct {

@@ -279,6 +279,9 @@ h2+.facts{margin-top:0}
 .files-t tr:hover{background:var(--raised)}
 .files-t a{color:var(--text)}
 .files-t .num{color:var(--subtle);font-size:13px;padding-right:16px}
+.assets a{color:var(--accent)}
+.assets th:first-child,.assets td:first-child{padding-left:14px}
+.pad+.assets{border-top:1px solid var(--border)}
 .ic{width:36px;padding-left:16px!important}
 .ic::before{content:"";display:block;width:12px;height:14px;border:1.5px solid var(--faint);border-radius:2px}
 .ic.dir::before{width:15px;height:11px;border:0;background:var(--accent);border-radius:1px 3px 2px 2px}

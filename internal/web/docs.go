@@ -45,7 +45,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | --- | --- | --- | --- | --- | --- |
 | DeleteBranch | DELETE .../branches/{name...} | code:write | — | yes | yes |
 | DeleteTag | DELETE .../tags/{name...} | code:write | — | yes | yes |
-| DeleteRelease | DELETE .../releases/{name...} | code:write | — | yes | yes |
+| UpdateRelease | PATCH .../releases/{name...} | code:write | yes | yes | yes |
+| DeleteRelease | DELETE .../releases/{name...} | code:write | yes | yes | yes |
 | LintPipelines | GET .../ci/lint | code:read ci:read | yes | — | yes |
 | LintRawPipeline | POST .../ci/lint | code:read ci:read | yes | — | — |
 | PlanPipelines | POST .../ci/plan | code:read ci:read | yes | — | yes |
@@ -255,6 +256,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## Releases
     GET    .../releases
     POST   .../releases                         {tag, target?, title?, notes?}
+    GET    .../releases/{tag}                   with "files": name, size, sha256, package, version and url of each
+    PATCH  .../releases/{tag}                   {title?, notes?}
+    DELETE .../releases/{tag}                   the tag stays; ?files=true deletes its files, too
 
 ## CI/CD
     GET    .../runs?limit=&pr=                  pr = only those of pull request number pr, also of its earlier versions; includes parent_run_id, parent_repo, parent_run_number when triggered by a readable parent run
@@ -416,6 +420,7 @@ each job request.
     POST /api/v1/runner/jobs/{id}/log?attempt=N[&seq=M] raw bytes (idempotent when seq is provided)
     POST /api/v1/runner/jobs/{id}/heartbeat?attempt=N   -> {cancel, draining}
     POST /api/v1/runner/jobs/{id}/finish?attempt=N      {status, exit_code, failure_reason?} (idempotent)
+    POST /api/v1/runner/jobs/{id}/release?attempt=N     {packages: [{name, version}]} (for release: true; idempotent)
     POST /api/v1/runner/jobs/{id}/artifacts?attempt=N&name=
     POST /api/v1/runner/jobs/{id}/report?attempt=N      bounded JSON test/coverage/security summary
 

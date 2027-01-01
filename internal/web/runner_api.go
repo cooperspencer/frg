@@ -304,6 +304,7 @@ func (s *Server) runnerRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/runner/jobs/{id}/cache", s.runnerAuth(s.downloadCache))
 	mux.HandleFunc("PUT /api/v1/runner/jobs/{id}/cache", s.runnerAuth(s.uploadCache))
 	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/report", s.runnerAuth(s.uploadReport))
+	mux.HandleFunc("POST /api/v1/runner/jobs/{id}/release", s.runnerAuth(s.publishRelease))
 }
 
 func (s *Server) registerRunner(w http.ResponseWriter, r *http.Request) {
@@ -875,6 +876,21 @@ func (s *Server) uploadCache(w http.ResponseWriter, r *http.Request, rn *store.R
 	}
 	writeJSON(w, 201, map[string]any{"id": entry.ID, "key": entry.CacheKey, "size": entry.Size, "sha256": entry.SHA256})
 	return nil
+}
+
+// publishRelease publishes the release of the tag that a job runs for.
+func (s *Server) publishRelease(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {
+	j, err := s.ownJob(r, rn)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Packages []ci.ReleasePackage `json:"packages"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	return noContent(w, s.F.PublishJobRelease(r.Context(), j, req.Packages))
 }
 
 func (s *Server) uploadReport(w http.ResponseWriter, r *http.Request, rn *store.Runner) error {

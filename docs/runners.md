@@ -282,6 +282,7 @@ Runners authenticate with `Authorization: Bearer fgr_...` (or exchange a registr
 | `/api/v1/runner/jobs/{id}/finish?attempt=N` | `POST` | Reports `{status, exit_code, failure_reason?}`. Idempotent: duplicate finish requests for an already-terminal attempt return `204 No Content`. |
 | `/api/v1/runner/jobs/{id}/artifacts?attempt=N&name=...` | `POST` | Streams job artifact archive upload. |
 | `/api/v1/runner/jobs/{id}/report?attempt=N` | `POST` | Uploads bounded test/coverage/security JSON summary. |
+| `/api/v1/runner/jobs/{id}/release?attempt=N` | `POST` | Publishes the release of the job's tag (`release: true`) with `{packages: [{name, version}]}`, the generic packages it published. Idempotent. |
 
 ### Lease Expiration & Failure Recovery
 

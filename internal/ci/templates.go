@@ -291,6 +291,9 @@ func mergeJob(base, over *Job) *Job {
 	if len(over.Packages) > 0 {
 		out.Packages = slices.Clone(over.Packages)
 	}
+	if over.Release {
+		out.Release = true
+	}
 	if len(over.Services) > 0 {
 		if out.Services == nil {
 			out.Services = map[string]*Service{}

@@ -356,21 +356,16 @@ func (s *Store) CreateRelease(ctx context.Context, repoID, authorID int64, tag, 
 		}
 		return nil, err
 	}
-	rs, err := s.Releases(ctx, repoID)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rs {
-		if r.Tag == tag {
-			return r, nil
-		}
-	}
-	return nil, ErrNotFound
+	return s.Release(ctx, repoID, tag)
 }
 
 func (s *Store) Releases(ctx context.Context, repoID int64) ([]*Release, error) {
+	return s.releases(ctx, `r.repo_id=?`, repoID)
+}
+
+func (s *Store) releases(ctx context.Context, where string, args ...any) ([]*Release, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT r.id, r.repo_id, r.tag, r.title, r.notes, COALESCE(u.name,'deleted'), r.created_at
-		FROM releases r LEFT JOIN users u ON u.id=r.author_id WHERE r.repo_id=? ORDER BY r.id DESC`, repoID)
+		FROM releases r LEFT JOIN users u ON u.id=r.author_id WHERE `+where+` ORDER BY r.id DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
