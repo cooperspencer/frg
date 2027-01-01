@@ -146,6 +146,8 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 
 		Runs []forge.PRRun
 		Live bool // some of them aren't finished
+
+		Resolve bool // the viewer may resolve its conflicts
 	}{page: p, Issue: i, View: view}
 	texts := []string{i.Body}
 	for _, c := range cs {
@@ -214,6 +216,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		}
 		if st, err := u.F.PRStatus(ctx, p.Repo.Repo, i); err == nil {
 			data.Status = st
+			data.Resolve = len(st.Conflicts) > 0 && u.F.MayResolve(ctx, p.Me, i)
 			if i.State == "open" && p.Repo.CanWrite() {
 				data.Blockers = u.F.MergeBlockers(ctx, p.Me, p.Repo.Repo, i, st)
 			}

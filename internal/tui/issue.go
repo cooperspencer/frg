@@ -156,7 +156,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	s.conv = conv
 	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}}
 	if i.IsPR {
-		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
@@ -491,7 +491,11 @@ func (s *issueState) mergeBox(w int) string {
 				b.WriteString("\n" + st.StatusOK.Render("  ✓ all merge requirements are met"))
 			}
 		}
-		b.WriteString("\n" + st.Faint.Render("press m to merge"))
+		hint := ""
+		if len(p.Conflicts) > 0 {
+			hint = ", M to resolve the conflicts"
+		}
+		b.WriteString("\n" + st.Faint.Render("press m to merge"+hint))
 	}
 	box := st.Box
 	if s.conv == nil || s.conv.focused {
@@ -557,7 +561,7 @@ func (s *issueState) editComment() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLACmvRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLACmMvRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -644,6 +648,18 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 			next = "open"
 		}
 		return do(func() error { return f.SetIssueState(c, u, r, i, next) }, "issue "+next, refreshCmd), true
+	case "M":
+		if !i.IsPR {
+			return nil, false
+		}
+		cs, err := f.PRConflicts(c, u, r, i, "")
+		if err != nil {
+			return toastErr(err), true
+		}
+		if len(cs.Files) == 0 {
+			return toast("no conflicts with " + cs.BaseBranch), true
+		}
+		return push(newConflictsPage(s.ctx, r, i, cs)), true
 	case "R":
 		if !i.IsPR {
 			return nil, false

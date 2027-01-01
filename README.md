@@ -136,7 +136,7 @@ Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
@@ -194,6 +194,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   API, branch protection included.
 - Pictures and other files in issues, pull requests and comments: choose them under the text, or paste or drop them
   into it. Comments can be edited, too. See [Files in issues and comments](#files-in-issues-and-comments).
+- Conflicts of a pull request can be resolved on its page, without JavaScript too. See
+  [Resolving merge conflicts](#resolving-merge-conflicts).
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
   session also ends when the SSH key or passkey it was opened with is removed, when that SSH key loses
   `full` access, after two weeks without use, and after 60 days at the latest.
@@ -236,6 +238,8 @@ ssh -p 23231 host pr create acme/api my-branch           # from a fork: targets 
 ssh -p 23231 host pr view acme/api 4
 ssh -p 23231 host pr revisions acme/api 4                       # every push, incl. force pushes / jj rewrites
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
+ssh -p 23231 host pr conflicts acme/api 4                       # what both branches changed
+ssh -p 23231 host pr resolve --keep-head a.go --keep-base go.sum acme/api 4   # merge the base branch, choosing versions
 ssh -p 23231 host pr merge --method squash acme/api 4
 ssh -p 23231 host pr merge --head <full SHA> acme/api 4         # only the commit you looked at (also: pr approve)
 ssh -p 23231 host ci runs acme/api                       # --pr 4: those of pull request #4
@@ -1321,6 +1325,22 @@ everything; the comment then says that it was edited, and by whom.
 - One file can have 25 MB and all of a repository 2 GB (`attachments.max_file_mb`, `attachments.max_repo_mb`; `0`: no
   limit). People without write access can upload 100 files or 100 MB to a repository. `attachments.enabled: false` stops
   uploads; files that are there stay.
+
+### Resolving merge conflicts
+
+If a pull request conflicts with its base branch, *Resolve conflicts* on its page shows the places that both changed.
+For each one, take what one of the branches has, take both, or write the text yourself. You can also edit a whole file,
+or take all of it from one branch. The result is a merge commit on the branch of the pull request, as after
+`git merge main` and a push; nothing else in the files changes.
+
+- You need write access to that branch, which for a pull request from a fork is in the fork. Its protection rules apply:
+  the server can't sign commits, so not if it requires signed ones.
+- For files that were deleted in one branch, and for binary, Git LFS and large files, choose one of the two versions.
+  Files that were renamed differently in both branches, or more than 50 files, have to be merged locally.
+- If somebody pushes to the pull request meanwhile, nothing is saved, and you see the new conflicts.
+- In the TUI, `M` on a pull request shows the conflicts and chooses between the branches; it can't edit the text.
+- Over SSH, `pr conflicts` prints them, and `pr resolve` takes a version of each file, or the text of one from stdin. The
+  API has `GET` and `POST /api/v1/repos/{owner}/{name}/pulls/{n}/conflicts`.
 
 ### Closing issues with a pull request
 

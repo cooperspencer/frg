@@ -1,0 +1,45 @@
+{{define "side"}}{{if .}}<pre>{{.}}</pre>{{else}}<p class="none">Nothing: the lines aren't there.</p>{{end}}{{end}}
+{{define "content"}}
+{{$i := .Issue}}{{$url := path (printf "%s/pulls/%d" .Repo.Path $i.Number)}}{{$head := .HeadName}}{{$base := .BaseName}}
+<div class="ih"><h1>Resolve conflicts <span class="no"><a href="{{$url}}">#{{$i.Number}}</a></span></h1>
+<p class="meta">{{$i.Title}}</p></div>
+{{with .Err}}<p class="alert" role="alert">{{.}}</p>{{end}}
+{{with .Blocked}}<p class="alert info">You can't resolve them here: {{.}}</p>{{end}}
+{{if not .Shown}}<p class="empty">There are no conflicts with <code>{{$base}}</code>. <a href="{{$url}}">Back to the pull request</a></p>
+{{else}}
+<p>Both <code>{{$head}}</code> (this pull request) and <code>{{$base}}</code> changed these places. Choose what each of them should be. The result is a commit on <code>{{$head}}</code> that merges <code>{{$base}}</code> into it.</p>
+<form method="post" action="{{$url}}/conflicts" class="cf" enctype="multipart/form-data">
+<input type="hidden" name="head" value="{{.HeadSHA}}"><input type="hidden" name="base" value="{{.BaseSHA}}">
+<fieldset class="cf-all"{{if .Blocked}} disabled{{end}}>
+{{range .Shown}}{{$f := .}}
+<section class="card" id="f{{.N}}">
+  <input type="hidden" name="path_{{.N}}" value="{{.Path}}">{{if .CRLF}}<input type="hidden" name="crlf_{{.N}}" value="1">{{end}}
+  <header class="cf-file"><code class="fn">{{.Path}}</code><span class="meta">{{if .Parts}}{{plural .Conflicts "conflict"}}{{else}}{{.Note}}{{end}}</span></header>
+  <fieldset class="cf-pick"><legend class="sr">What to do with {{.Path}}</legend>
+    {{if .Parts}}<label class="check"><input type="radio" name="use_{{.N}}" value=""{{if not .Use}} checked{{end}}> Decide for each conflict</label>{{end}}
+    <label class="check"><input type="radio" name="use_{{.N}}" value="head"{{if eq .Use "head"}} checked{{end}}> {{if .Head.Exists}}Keep the file of <code>{{$head}}</code>{{if not .Parts}} ({{bytes .Head.Size}}){{end}}{{else}}Delete it, as <code>{{$head}}</code> does{{end}}</label>
+    <label class="check"><input type="radio" name="use_{{.N}}" value="base"{{if eq .Use "base"}} checked{{end}}> {{if .Base.Exists}}Take the file of <code>{{$base}}</code>{{if not .Parts}} ({{bytes .Base.Size}}){{end}}{{else}}Delete it, as <code>{{$base}}</code> does{{end}}</label>
+    {{if .Parts}}<label class="check"><input type="radio" name="use_{{.N}}" value="text"{{if eq .Use "text"}} checked{{end}}> Edit the whole file</label>{{end}}
+  </fieldset>
+  {{if .Parts}}
+  <div class="cf-whole"><textarea class="codeed" name="text_{{.N}}" rows="24" spellcheck="false" data-code-editor aria-label="Text of {{.Path}}">
+{{.Text}}</textarea></div>
+  <div class="cf-hunks">{{range .Pieces}}{{if .Skip}}<p class="cf-skip">{{plural .Skip "line"}} without conflicts</p>{{else if not .Conflict}}<pre class="cf-common">{{.Text}}</pre>{{else}}
+    <fieldset class="cf-hunk"><legend>Conflict {{add .N 1}} of {{$f.Conflicts}} <span class="meta">line {{.Line}}</span></legend>
+      <div class="cf-sides">
+        <label><span class="check"><input type="radio" name="use_{{$f.N}}_{{.N}}" value="head"{{if eq .Use "head"}} checked{{end}}> <code>{{$head}}</code></span>{{template "side" .Head}}</label>
+        <label><span class="check"><input type="radio" name="use_{{$f.N}}_{{.N}}" value="base"{{if eq .Use "base"}} checked{{end}}> <code>{{$base}}</code></span>{{template "side" .Base}}</label>
+      </div>
+      <div class="cf-more">
+        <label class="check"><input type="radio" name="use_{{$f.N}}_{{.N}}" value="head+base"{{if eq .Use "head+base"}} checked{{end}}> Both, <code>{{$head}}</code> first</label>
+        <label class="check"><input type="radio" name="use_{{$f.N}}_{{.N}}" value="base+head"{{if eq .Use "base+head"}} checked{{end}}> Both, <code>{{$base}}</code> first</label>
+        <label class="check"><input type="radio" name="use_{{$f.N}}_{{.N}}" value="text"{{if eq .Use "text"}} checked{{end}}> Write it myself</label>
+      </div>
+      <textarea class="codeed cf-own" name="text_{{$f.N}}_{{.N}}" rows="{{.Rows}}" spellcheck="false" data-code-editor aria-label="Text for conflict {{add .N 1}} of {{$f.Path}}">
+{{.Current}}</textarea>
+    </fieldset>{{end}}{{end}}</div>
+  {{end}}
+</section>{{end}}
+<div class="acts"><a class="btn" href="{{$url}}">Cancel</a><button class="btn primary">Commit to {{$head}}</button></div>
+</fieldset></form>{{end}}
+{{end}}

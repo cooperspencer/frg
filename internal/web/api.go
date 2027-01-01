@@ -459,6 +459,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("PATCH "+R+"/pulls/{n}/comments/{id}", "issues:write", s.patchComment)
 	h("POST "+R+"/pulls/{n}/reviews", "issues:write", s.createReview)
 	h("POST "+R+"/pulls/{n}/merge", "issues:write code:write", s.mergePR)
+	h("GET "+R+"/pulls/{n}/conflicts", "issues:read code:read", s.getConflicts)
+	h("POST "+R+"/pulls/{n}/conflicts", "code:write", s.resolveConflicts)
 	h("GET "+R+"/pulls/{n}/revisions", "issues:read code:read", s.listRevisions)
 	h("GET "+R+"/pulls/{n}/interdiff", "issues:read code:read", s.getInterdiff)
 	h("POST "+R+"/pulls/{n}/revert", "issues:read code:write", s.applyChange(true, false))
@@ -1736,6 +1738,66 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request, u *store.User) 
 		return err
 	}
 	sha, err := s.F.MergePRHead(r.Context(), u, rp, i, req.Method, strings.ToLower(req.HeadSHA))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]string{"sha": sha})
+	return nil
+}
+
+func (s *Server) getConflicts(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	if err := needUser(u); err != nil {
+		return err
+	}
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	cs, err := s.F.PRConflicts(r.Context(), u, rp, i, "")
+	if err != nil {
+		return err
+	}
+	type conflict struct {
+		Line int    `json:"line"`
+		Head string `json:"head"`
+		Base string `json:"base"`
+	}
+	type file struct {
+		*forge.ConflictFile
+		Conflicts []conflict `json:"conflicts"`
+		Text      string     `json:"text,omitempty"`
+	}
+	out := struct {
+		*forge.PRConflicts
+		Files []file `json:"files"`
+	}{cs, []file{}}
+	for n := range cs.Files {
+		c := &cs.Files[n]
+		x := file{ConflictFile: c, Conflicts: []conflict{}}
+		for _, p := range c.Parts {
+			if p.Conflict {
+				x.Conflicts = append(x.Conflicts, conflict{p.Line, p.Ours, p.Theirs})
+			}
+		}
+		if c.Parts != nil {
+			x.Text = c.Marked(cs.HeadName, cs.BaseName)
+		}
+		out.Files = append(out.Files, x)
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) resolveConflicts(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	var req forge.Resolution
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	sha, err := s.F.ResolveConflicts(r.Context(), u, rp, i, req)
 	if err != nil {
 		return err
 	}

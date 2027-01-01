@@ -71,7 +71,7 @@
   {{if and .Status (eq $i.State "open") .Repo.CanWrite}}
   <section id="merge" data-ci="{{.Status.HeadSHA}}" class="card pad merge{{if and .Status.Mergeable (not .Blockers)}} ready{{end}}">
     {{if .Blockers}}<p><b>Can't be merged yet</b></p><ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>
-    {{else if .Status.Conflicts}}<p><b>Conflicts with {{$i.PR.BaseBranch}}</b></p><p class="meta">Merge or rebase onto <code>{{$i.PR.BaseBranch}}</code> locally, resolve them and push.</p>
+    {{else if .Status.Conflicts}}<p><b>Conflicts with {{$i.PR.BaseBranch}}</b></p><p class="meta">Merge or rebase onto <code>{{$i.PR.BaseBranch}}</code> locally, resolve them and push{{if .Resolve}}, or do it here{{end}}.</p>
     {{else if not .Status.Mergeable}}<p><b>Can't be merged right now</b></p>
     {{else}}{{if and .Status.Checks (not .Status.ChecksOK)}}<p class="meta">{{if .Status.ChecksDone}}Some checks failed.{{else}}Checks are still running.{{end}} They aren't required, so you can merge anyway.</p>{{end}}
     <form method="post" action="{{$url}}/merge" class="bar"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
@@ -79,6 +79,7 @@
       {{if eq $i.PR.HeadRepoID .Repo.ID}}<label class="check"><input type="checkbox" name="delete" value="1"> Delete {{$i.PR.HeadBranch}}</label>{{end}}
       <span class="grow"></span><button class="btn good">Merge pull request</button></form>{{end}}
   </section>{{end}}
+  {{if .Resolve}}<p><a class="btn primary" href="{{$url}}/conflicts">Resolve conflicts</a></p>{{end}}
   {{with .Apply}}{{template "apply" dict "Form" . "To" $url "What" "this pull request"}}{{end}}
   {{if .Me}}<form method="post" action="{{$url}}/comment" class="form card pad" enctype="multipart/form-data">
     {{template "editor" dict "Repo" .Repo.FullName "Label" "Leave a comment" "Rows" 5 "Files" true}}

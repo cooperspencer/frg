@@ -294,6 +294,29 @@ h2+.facts{margin-top:0}
 .img{padding:24px;text-align:center}
 .img img{max-width:100%}
 
+/* resolving conflicts */
+.cf fieldset{border:0;margin:0;padding:0;min-width:0}
+.cf .card{margin-bottom:16px}
+.cf-file{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline;padding:9px 14px;background:var(--bar);border-bottom:1px solid var(--border)}
+.cf-pick,.cf-more{display:flex;flex-wrap:wrap;gap:8px 20px}
+.cf .cf-pick{padding:12px 14px}
+.cf pre{margin:0;padding:6px 14px;font:12.5px/20px var(--mono);tab-size:4;overflow-x:auto}
+.cf-common,.cf-skip{color:var(--subtle)}
+.cf-skip{margin:0;padding:4px 14px;background:var(--raised);font-size:13px}
+.cf .cf-hunk{margin:10px 14px;padding:0 14px 14px;border:1px solid var(--yellow);border-radius:var(--r)}
+.cf-hunk legend{padding:0 6px;font-weight:600;font-size:14px}
+.cf-sides{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.cf-sides>label{display:block;min-width:0;border:1px solid var(--border);border-radius:var(--r);cursor:pointer}
+.cf-sides>label:has(:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.cf-sides .check{padding:8px 12px;border-bottom:1px solid var(--border)}
+.cf-sides .none{margin:0;padding:8px 14px}
+.cf-whole{padding:0 14px 14px}
+.cf textarea.cf-own{min-height:0;margin-top:12px}
+.cf-hunk:not(:has(input[value=text]:checked)) .cf-own{display:none}
+.cf .card:not(:has(.cf-pick input[value=text]:checked)) .cf-whole{display:none}
+.cf .card:not(:has(.cf-pick input[value=""]:checked)) .cf-hunks{display:none}
+@media (max-width:700px){.cf-sides{grid-template-columns:1fr}}
+
 /* code & diffs */
 .code{border-collapse:collapse;width:100%;font:12.5px/20px var(--mono);tab-size:4}
 .code td{padding:0;vertical-align:top}
