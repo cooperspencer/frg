@@ -135,7 +135,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history, `B` blame), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `a` assignees, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -1249,6 +1249,15 @@ jobs:
   expired by retention.
 - Not yet: other formats (Maven, Cargo).
 
+## Blame
+
+*Blame* on the page of a file shows which commit last changed each line, who made it and when. `↰` beside a change shows
+the file as it was before it, to follow a line further back. It works for text files of up to 1 MiB.
+
+- **TUI**: `B` in a file; then `enter` opens the commit of a line and `b` goes back to before it.
+- **SSH**: `repo blame acme/api main src/main.go`, with `--lines 10-20` for a part.
+- **API**: `GET …/blame?ref=main&path=src/main.go&lines=10-20`.
+
 ## Code search
 
 Search the code of every repository you can read: **Home › Search** (or `S` anywhere on the
@@ -1563,6 +1572,18 @@ ssh -p 23231 host release view acme/api v1.4.0                   # notes, and fi
 ssh -p 23231 host release edit -n - acme/api v1.4.0 < notes.md
 ssh -p 23231 host release delete --files acme/api v1.4.0
 ```
+
+### Downloading the source
+
+The files of any branch, tag or commit can be downloaded as a zip or tar.gz, without Git:
+
+- **Web UI**: *zip* and *tar.gz* beside the files of a repository, at each tag and at each release.
+- **SSH**: `repo archive acme/api v1.2 > api.zip`, or with `--format tar.gz`.
+- **API**: `GET …/archive?ref=v1.2&format=zip`.
+
+Archives are made when somebody asks for them and aren't stored. Files in Git LFS are in them as pointers, submodules as
+empty directories, and what `.gitattributes` marks as `export-ignore` is left out. Like clones, they end after
+`git.timeout_seconds`.
 
 ## Webhooks
 

@@ -34,6 +34,7 @@ git push -u origin {{.Repo.DefaultBranch}}</pre>
   <h2>Clone</h2>
   {{if .Repo.SSHURL}}<div class="clone"><code>{{.Repo.SSHURL}}</code><button type="button" class="btn" data-copy="{{.Repo.SSHURL}}" aria-label="Copy SSH clone URL">Copy</button></div>{{end}}
   <div class="clone"><code>{{.Repo.HTTPURL}}</code><button type="button" class="btn" data-copy="{{.Repo.HTTPURL}}" aria-label="Copy HTTP clone URL">Copy</button></div>
+  <p class="meta dl">Download {{template "archives" dict "Path" .Repo.Path "Ref" .Ref.Rev}}</p>
   <ul class="facts">
     <li><a href="{{path .Repo.Path}}/branches">{{plural (len .Refs.Branches) "branch"}}</a></li>
     <li><a href="{{path .Repo.Path}}/tags">{{plural (len .Refs.Tags) "tag"}}</a></li>

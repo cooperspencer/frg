@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"io"
@@ -523,18 +524,7 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 		data.Doc = u.document(r, c, path.Dir("/" + c.Ref.Path)[1:], c.Ref.Path, b)
 	default:
 		data.Kind = "text"
-		hk := hlKey{repoID: c.Repo.ID, sha: c.Ref.SHA, path: c.Ref.Path}
-		if c.Ref.SHA != "" {
-			if cached, ok := u.hl.get(hk); ok {
-				data.Lines = cached
-				break
-			}
-		}
-		lines := highlightFile(c.Ref.Path, strings.ToValidUTF8(string(b), "\uFFFD"))
-		if c.Ref.SHA != "" {
-			u.hl.put(hk, lines)
-		}
-		data.Lines = lines
+		data.Lines = u.highlighted(c, string(b))
 	}
 	if c.Repo.CanWrite() && !c.Repo.Mirror && c.Ref.Kind == "branch" {
 		data.CanDelete = true
@@ -543,6 +533,75 @@ func (u *UI) blob(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 	return u.render(w, 200, "blob", data)
+}
+
+// highlighted returns the lines of the file that c shows.
+func (u *UI) highlighted(c codePage, text string) []template.HTML {
+	hk := hlKey{repoID: c.Repo.ID, sha: c.Ref.SHA, path: c.Ref.Path}
+	if c.Ref.SHA != "" {
+		if cached, ok := u.hl.get(hk); ok {
+			return cached
+		}
+	}
+	lines := highlightFile(c.Ref.Path, strings.ToValidUTF8(text, "\uFFFD"))
+	if c.Ref.SHA != "" {
+		u.hl.put(hk, lines)
+	}
+	return lines
+}
+
+// blameRow is a line of code; the first one of a change says who made it.
+type blameRow struct {
+	N    int
+	Code template.HTML
+	By   *gitx.BlameHunk
+}
+
+func (u *UI) blame(w http.ResponseWriter, r *http.Request) error {
+	c, _, err := u.codePage(r, "blame")
+	if err != nil {
+		return err
+	}
+	if c.Ref.Path == "" {
+		return store.ErrNotFound
+	}
+	data := struct {
+		codePage
+		Rows    []blameRow
+		Commits int
+		No      string // why there is nothing to see
+	}{codePage: c}
+	data.Title = "Blame · " + data.Title
+	b, err := u.F.Blame(r.Context(), viewer(r), c.Repo.Repo, c.Ref.Rev, c.Ref.Path, 0, 0)
+	if errors.Is(err, forge.ErrNoBlame) {
+		data.No = err.Error()
+		return u.render(w, 200, "blame", data)
+	}
+	if err != nil {
+		return err
+	}
+	var text strings.Builder
+	for _, h := range b.Hunks {
+		for _, l := range h.Text {
+			text.WriteString(l + "\n")
+		}
+	}
+	lines := u.highlighted(c, text.String())
+	for i := range b.Hunks {
+		h := &b.Hunks[i]
+		for k := range h.Text {
+			row := blameRow{N: h.Line + k}
+			if row.N <= len(lines) {
+				row.Code = lines[row.N-1]
+			}
+			if k == 0 {
+				row.By = h
+			}
+			data.Rows = append(data.Rows, row)
+		}
+	}
+	data.Commits = len(b.Commits)
+	return u.render(w, 200, "blame", data)
 }
 
 type fileEditPage struct {

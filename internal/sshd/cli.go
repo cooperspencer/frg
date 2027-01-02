@@ -167,6 +167,7 @@ func (c *CLI) Run(args []string) (code int) {
 	if c.Out != nil {
 		switch {
 		case strings.HasPrefix(cmd, "repo cat"),
+			strings.HasPrefix(cmd, "repo archive"),
 			strings.HasPrefix(cmd, "issue download"),
 			cmd == "ci artifact" || strings.HasPrefix(cmd, "ci artifact "),
 			strings.HasPrefix(cmd, "ci debug"):

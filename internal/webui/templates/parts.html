@@ -70,6 +70,9 @@
 </select>
 {{end}}
 
+{{/* dict "Path" of the repository, "Ref" */}}
+{{define "archives"}}<a rel="nofollow" href="{{path (printf "%s/archive/%s.zip" .Path .Ref)}}">zip</a> · <a rel="nofollow" href="{{path (printf "%s/archive/%s.tar.gz" .Path .Ref)}}">tar.gz</a>{{end}}
+
 {{define "crumbs"}}
 <nav class="crumbs" aria-label="Path">{{range $i, $c := .Crumbs}}{{if $i}}<span>/</span>{{end}}<a href="{{$c.Href}}">{{$c.Name}}</a>{{end}}</nav>
 {{end}}

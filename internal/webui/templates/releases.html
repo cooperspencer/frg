@@ -5,6 +5,7 @@
 {{if .Notes}}<div class="md pad">{{.HTML}}</div>{{end}}
 {{if .Files}}<table class="files-t assets"><thead><tr><th>File</th><th>SHA-256</th><th class="num">Size</th></tr></thead><tbody>
 {{range .Files}}<tr><td><a href="{{.Href}}">{{.Filename}}</a></td><td><code title="{{.Digest}}">{{digest .Digest}}</code></td><td class="num">{{bytes .Size}}</td></tr>
-{{end}}</tbody></table>{{end}}</article>
+{{end}}</tbody></table>{{end}}
+<p class="meta src-dl">Source code: {{template "archives" dict "Path" $.Repo.Path "Ref" (printf "refs/tags/%s" .Tag)}}</p></article>
 {{else}}<p class="empty">No releases yet.</p>{{end}}
 {{end}}

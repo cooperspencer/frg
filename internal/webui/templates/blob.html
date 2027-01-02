@@ -12,6 +12,7 @@
       <label>Commit message<input name="message" placeholder="Delete {{.Ref.Path}}" autocomplete="off"></label>
       <div class="acts"><button type="button" class="btn" popovertarget="p-delfile" popovertargetaction="hide">Cancel</button><button class="btn danger">Delete file</button></div>
     </form>{{end}}
+    {{if or (eq .Kind "doc") (and (eq .Kind "text") (not .LFS))}}<a class="btn" rel="nofollow" href="{{path (printf "%s/blame/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">Blame</a>{{end}}
     <a class="btn" href="{{path (printf "%s/commits/%s/%s" .Repo.Path .Ref.Name .Ref.Path)}}">History</a>
     <a class="btn" href="{{$raw}}">Raw</a></header>
   {{if eq .Kind "doc"}}<div class="md pad">{{.Doc}}</div>

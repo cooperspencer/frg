@@ -50,6 +50,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | DeleteTag | DELETE .../tags/{name...} | code:write | — | yes | yes |
 | UpdateRelease | PATCH .../releases/{name...} | code:write | yes | yes | yes |
 | DeleteRelease | DELETE .../releases/{name...} | code:write | yes | yes | yes |
+| Blame | GET .../blame | code:read | yes | yes | yes |
+| SourceArchive | GET .../archive | code:read | yes | — | yes |
 | LintPipelines | GET .../ci/lint | code:read ci:read | yes | — | yes |
 | LintRawPipeline | POST .../ci/lint | code:read ci:read | yes | — | — |
 | PlanPipelines | POST .../ci/plan | code:read ci:read | yes | — | yes |
@@ -156,6 +158,11 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../commits/{sha}/cherry-pick        {branch, pull_request?}  apply a commit to branch
     GET    .../tree?ref=&path=
     GET    .../raw?ref=&path=                   file content
+    GET    .../archive?ref=&format=zip|tar.gz   all files of a branch, tag or commit, in one directory
+    GET    .../blame?ref=&path=&lines=12-20     who last changed each line: {sha, commits: [{sha, author, email,
+                                                account?, date, subject}], hunks: [{sha, line, lines, path,
+                                                original_line, before: {sha, path} | null}]}; before is where the
+                                                file was before that change. Text files of up to 1 MiB
     PUT    .../contents/{path...}               {content, encoding?, branch?, message?, expect?, old_path?, new_branch?, pull_request?}
     DELETE .../contents/{path...}               {branch?, message?, expect?, new_branch?, pull_request?}
     GET    .../languages?ref=                   programming language breakdown ({name, bytes, percent, color})
