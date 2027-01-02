@@ -2,8 +2,9 @@
 # Records the GIFs and screenshots in docs/images with vhs
 # (https://github.com/charmbracelet/vhs):
 #
-#   docs/demo/record.sh            # all tapes
+#   docs/demo/record.sh            # all tapes, and the web UI
 #   docs/demo/record.sh tour       # just docs/demo/tour.tape
+#   docs/demo/record.sh web        # just the web UI, with Chrome instead of vhs
 #   KEEP=1 docs/demo/record.sh     # seed, then keep the server running (to
 #                                  # write tapes: run the printed command)
 #
@@ -29,7 +30,20 @@ cleanup() {
 }
 trap cleanup EXIT
 
-command -v vhs >/dev/null || { echo "vhs is not installed: https://github.com/charmbracelet/vhs" >&2; exit 1; }
+tapes=("$@")
+[ ${#tapes[@]} -eq 0 ] && tapes=($(cd "$TAPES" && ls *.tape | grep -vx 'settings.tape' | sed 's/\.tape$//') web) # settings.tape is included by the others
+CHROME=${CHROME:-}
+for t in "${tapes[@]}"; do
+	if [ "$t" != web ]; then
+		command -v vhs >/dev/null || { echo "vhs is not installed: https://github.com/charmbracelet/vhs" >&2; exit 1; }
+		continue
+	fi
+	for c in google-chrome chromium chromium-browser "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do
+		[ -n "$CHROME" ] || CHROME=$(command -v "$c" || true)
+	done
+	[ -n "$CHROME" ] || { echo "the web UI needs Chrome or Chromium: set CHROME to its path" >&2; exit 1; }
+	node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' 2>/dev/null || { echo "the web UI needs Node 22 or newer" >&2; exit 1; }
+done
 mkdir -p "$OUT" "$DEMO/bin"
 
 echo "» building frg"
@@ -44,7 +58,7 @@ export FRG_SSH_LISTEN=":$SSH_PORT" FRG_SSH_PUBLIC_ADDR="git.acme.dev:$SSH_PORT"
 export FRG_HTTP_LISTEN=":$HTTP_PORT" FRG_HTTP_PUBLIC_URL="http://localhost:$HTTP_PORT"
 export FRG_INITIAL_ADMIN_NAME=alice FRG_INITIAL_ADMIN_KEYS="$(cat "$DEMO/alice.pub")"
 export FRG_CI_RUNNER_REPOS='{"demo-runner":["acme/api","acme/web","acme/infra","alice/dotfiles","bob/notes"]}'
-export FRG_ALLOW_REGISTRATION=false FRG_LOG_FORMAT=json
+export FRG_WEB_ENABLED=true FRG_ALLOW_REGISTRATION=false FRG_LOG_FORMAT=json
 "$FRG" serve >"$DEMO/server.log" 2>&1 &
 PIDS+=($!)
 up=""
@@ -410,6 +424,11 @@ as alice issue move acme/api "$i1" Review >/dev/null
 as bob issue comment acme/api "$i1" -b "Reproduced: the handler never reads the query string. On it." >/dev/null
 as alice issue comment acme/api "$i5" -b "We store \`created\` in local time, should be UTC." >/dev/null
 as alice issue close acme/api "$i3" >/dev/null
+# a suggestion on a line of bob's pull request; only the web UI and the API can comment on lines
+line=$(git -C "$API" show rate-limit:internal/ratelimit/ratelimit.go | grep -n 'slow down' | cut -d: -f1)
+curl -sf -o /dev/null "http://localhost:$HTTP_PORT/api/v1/repos/acme/api/pulls/1/comments" \
+	-H "Authorization: Bearer $(as alice token create --scopes issues:write --expires 1d demo | grep -o 'fgp_[A-Za-z0-9_]*' | head -1)" \
+	-d '{"path": "internal/ratelimit/ratelimit.go", "line": '"$line"', "body": "Let clients know when to try again:\n```suggestion\n\t\t\tw.Header().Set(\"Retry-After\", \"1\")\n\t\t\thttp.Error(w, \"slow down\", http.StatusTooManyRequests)\n```"}'
 as alice pr approve acme/api 1 -b "Looks good, nice and small." >/dev/null
 as alice repo watch acme/api >/dev/null
 printf '# acme/api wiki\n\n- [Deploying](wiki:Deploying)\n- [On-call](wiki:On-call)\n\nAsk in **#billing** if something is missing.\n' | as alice wiki edit acme/api Home -m "start the wiki" >/dev/null
@@ -440,8 +459,9 @@ sqlite3 "$FRG_DATA_DIR/frg.db" <<'EOF' 2>/dev/null || echo "  (sqlite3 missing: 
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 2600),
 d(i, day) AS (SELECT i, CASE WHEN i % 2 = 0 THEN abs(random()) % 364 + 1
                              ELSE (abs(random()) % 45) * 8 + abs(random()) % 3 + 1 END FROM n)
-INSERT INTO events (repo_id, actor_id, kind, summary, created_at)
-SELECT (SELECT id FROM repos WHERE name='api'), (SELECT id FROM users WHERE name='alice'), 'push', 'pushed to main',
+-- below the ids of the real events, which are newer
+INSERT INTO events (id, repo_id, actor_id, kind, summary, created_at)
+SELECT day * -10000 - i, (SELECT id FROM repos WHERE name='api'), (SELECT id FROM users WHERE name='alice'), 'push', 'pushed to main',
        strftime('%s','now') - day * 86400 - abs(random()) % 28800
 FROM d WHERE strftime('%w', strftime('%s','now') - day * 86400, 'unixepoch') NOT IN ('0','6') OR abs(random()) % 5 = 0;
 EOF
@@ -456,14 +476,24 @@ if [ -n "${KEEP:-}" ]; then
 	wait
 fi
 
+# the web UI: file, light or dark mode, and page
+WEB=(
+	web-repo.png:dark:/acme/api
+	web-pr.png:dark:/acme/api/pulls/1
+	web-run.png:dark:/acme/api/runs/3
+	web-home.png:light:/
+)
+
 cd "$TAPES"
 export PATH="$DEMO/bin:$PATH"
-tapes=("$@")
-[ ${#tapes[@]} -eq 0 ] && tapes=($(ls *.tape | grep -vx 'settings.tape' | sed 's/\.tape$//')) # settings.tape is included by the others
 for t in "${tapes[@]}"; do
 	echo "» recording $t"
 	# themes are per account: start every tape from the default
 	as alice theme default >/dev/null
+	if [ "$t" = web ]; then
+		node web.mjs "$CHROME" "$DEMO/chrome" "$(as alice web-login | grep -o 'http[^ ]*code=[^ ]*')" "$OUT" "${WEB[@]}"
+		continue
+	fi
 	vhs "$t.tape" -o "$OUT/$t.gif" >/dev/null
 done
 echo "» done: $OUT"

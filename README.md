@@ -1,4 +1,10 @@
+<div align="center">
+
 ![The frg logo](docs/images/logo.svg)
+
+[docu](https://cooperspencer.github.io/frg-docu/)
+
+</div>
 
 # frg
 
@@ -39,6 +45,19 @@ and secrets — without a browser.
 
 ## Screenshots
 
+### In the browser
+
+| | |
+|---|---|
+| ![A repository in the web UI](docs/images/web-repo.png) | ![A pull request with a suggested change](docs/images/web-pr.png) |
+| A repository with its rendered README | Pull requests with suggestions, reviews and checks |
+| ![A failed pipeline job in the web UI](docs/images/web-run.png) | ![The start page in light mode](docs/images/web-home.png) |
+| Pipelines: every job with its live log | The start page, in light mode |
+
+The [web UI](#web-ui) is off by default.
+
+### In the terminal
+
 | | |
 |---|---|
 | ![Issues on a kanban board](docs/images/board.png) | ![A pull request with its checks and an approval](docs/images/pr.png) |
@@ -59,7 +78,7 @@ and secrets — without a browser.
 
 </details>
 
-The images are recorded with [vhs](https://github.com/charmbracelet/vhs) against a demo server:
+The images are recorded against a demo server, with [vhs](https://github.com/charmbracelet/vhs) and Chrome:
 `docs/demo/record.sh` rebuilds them all (see [docs/demo](docs/demo/README.md)).
 
 ## Quick start
