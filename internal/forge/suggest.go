@@ -72,8 +72,8 @@ func ParseSuggestion(body string) *Suggestion {
 // meanwhile, nothing happens. Empty means whatever is there now.
 func (f *Forge) ApplySuggestion(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, id int64, seen string) (string, error) {
 	acc := f.AccessLevel(ctx, actor, r)
-	if actor == nil || !actor.CanWriteScope(store.ScopeIssues) || acc < store.AccessRead {
-		return "", ErrForbidden
+	if !f.mayDiscuss(actor, r) || acc < store.AccessRead {
+		return "", f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID || !i.IsPR {
 		return "", store.ErrNotFound
@@ -136,7 +136,7 @@ func (f *Forge) ApplySuggestion(ctx context.Context, actor *store.User, r *store
 	} else if err != nil {
 		return "", err
 	}
-	if f.MayResolveThread(actor, acc, i, root) {
+	if f.MayResolveThread(actor, r, acc, i, root) {
 		if err := f.ResolveThread(ctx, actor, r, i, root.ID, true); err != nil {
 			f.Log.Warn().Err(err).Str("repo", r.FullName()).Int64("pr", i.Number).Msg("could not resolve the thread of an applied suggestion")
 		}

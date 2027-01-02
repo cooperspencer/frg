@@ -144,7 +144,7 @@ func (f *Forge) CanManageRunner(ctx context.Context, actor *store.User, rn *stor
 		if err != nil {
 			return false
 		}
-		return actor.CanWriteScope(store.ScopeAdmin) && f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+		return f.CanManageRepo(ctx, actor, r)
 	}
 	return false
 }
@@ -205,7 +205,7 @@ func (f *Forge) CreateOrgRunner(ctx context.Context, actor, org *store.User, nam
 
 // CreateRepoRunner registers a project-scoped runner (repo admins or site admins).
 func (f *Forge) CreateRepoRunner(ctx context.Context, actor *store.User, repo *store.Repo, name string, labels []string, protected bool) (string, error) {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, repo) {
 		return "", ErrForbidden
 	}
 	tok, err := f.Store.CreateScopedRunner(ctx, name, store.RunnerScopeRepo, 0, repo.ID, labels)
@@ -248,7 +248,7 @@ func (f *Forge) CreateRunnerRegToken(ctx context.Context, actor *store.User, sco
 		if repo == nil {
 			return "", nil, ErrNotFound
 		}
-		if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, repo) < store.AccessAdmin {
+		if !f.CanManageRepo(ctx, actor, repo) {
 			return "", nil, ErrForbidden
 		}
 		repoID = repo.ID

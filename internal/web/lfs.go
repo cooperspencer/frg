@@ -225,6 +225,10 @@ func (s *Server) lfsBatch(w http.ResponseWriter, r *http.Request, repo *store.Re
 	switch req.Operation {
 	case "download":
 	case "upload":
+		if repo.Archived {
+			lfsError(w, http.StatusForbidden, forge.ErrArchived.Error())
+			return
+		}
 		if !canWrite {
 			lfsDenyWrite(w, r)
 			return

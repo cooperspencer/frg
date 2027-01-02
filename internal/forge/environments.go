@@ -77,7 +77,7 @@ func ParseEnvironmentWait(raw string) (int, error) {
 // Environments lists all configured deployment environments of r.
 func (f *Forge) Environments(ctx context.Context, actor *store.User, r *store.Repo) ([]store.Environment, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	return f.Store.Environments(ctx, r.ID)
 }
@@ -231,7 +231,7 @@ func (f *Forge) DeleteEnvironment(ctx context.Context, actor *store.User, r *sto
 // EnvironmentVariables lists non-secret variables scoped to an environment.
 func (f *Forge) EnvironmentVariables(ctx context.Context, actor *store.User, r *store.Repo, envName string) ([]store.EnvironmentVariable, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	e, err := f.Store.Environment(ctx, r.ID, envName)
 	if err != nil {
@@ -547,7 +547,7 @@ func (f *Forge) prepareDeployment(ctx context.Context, run *store.Run, j *store.
 // revision. Self-approval is refused unless the environment explicitly opts in.
 func (f *Forge) ApproveDeployment(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64) (*store.Job, error) {
 	if !actor.CanWriteScope(store.ScopeCI) || run == nil || run.RepoID != r.ID || f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	j, err := f.Store.JobByID(ctx, jobID)
 	if err != nil {
@@ -739,7 +739,7 @@ func (f *Forge) AssignmentEnvironmentVars(ctx context.Context, r *store.Repo, ru
 // DeploymentAudit lists structured audit records for a repository or single environment.
 func (f *Forge) DeploymentAudit(ctx context.Context, actor *store.User, r *store.Repo, envName string, limit int) ([]store.DeploymentAuditEntry, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	return f.Store.DeploymentAudit(ctx, r.ID, envName, limit)
 }
@@ -875,7 +875,7 @@ func (f *Forge) ExpireEnvironments(ctx context.Context) (stopped int, pruned int
 // Deployments returns deployment history for r, optionally filtered to envName.
 func (f *Forge) Deployments(ctx context.Context, actor *store.User, r *store.Repo, envName string, limit int, before int64) ([]store.Deployment, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	var envID int64
 	if envName != "" {
@@ -894,7 +894,7 @@ func (f *Forge) Deployments(ctx context.Context, actor *store.User, r *store.Rep
 // self-approval, and serialization) are enforced on the rollback deployment.
 func (f *Forge) RollbackDeployment(ctx context.Context, actor *store.User, r *store.Repo, envName string, deploymentID int64) (*store.Deployment, error) {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	e, err := f.Store.Environment(ctx, r.ID, envName)
 	if err != nil {

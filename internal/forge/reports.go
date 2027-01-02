@@ -339,7 +339,7 @@ func AnnotationsFromReports(reports []*JobReport) []PRAnnotation {
 // ReportTrends returns bounded historical report trend points for a repository.
 func (f *Forge) ReportTrends(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string, limit int) ([]store.ReportTrend, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if ref != "" && !strings.HasPrefix(ref, "refs/") {
 		ref = "refs/heads/" + ref
@@ -650,7 +650,7 @@ const maxPRReports = 100
 // latest check runs, enforcing read authorization at the service layer.
 func (f *Forge) PRReports(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) ([]*JobReport, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if i == nil || !i.IsPR || i.RepoID != r.ID {
 		return nil, store.ErrNotFound
@@ -666,7 +666,7 @@ func (f *Forge) PRReports(ctx context.Context, actor *store.User, r *store.Repo,
 // run, enforcing read authorization at the service layer.
 func (f *Forge) RunReports(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) ([]*JobReport, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return nil, store.ErrNotFound

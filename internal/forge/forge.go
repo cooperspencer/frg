@@ -771,8 +771,11 @@ func (f *Forge) ResolveRepo(ctx context.Context, actor *store.User, full string,
 	if acc == store.AccessNone {
 		return nil, 0, ErrNotFound
 	}
+	if need == store.AccessAdmin { // for its settings, see CanManageRepo
+		acc = f.RoleIn(ctx, actor, r)
+	}
 	if acc < need {
-		return r, acc, ErrForbidden
+		return r, acc, f.refused(ctx, actor, r)
 	}
 	return r, acc, nil
 }
@@ -1026,7 +1029,7 @@ func (f *Forge) removeForkClones() error {
 }
 
 func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	f.renameMu.Lock()
@@ -1064,7 +1067,7 @@ func (f *Forge) DeleteRepo(ctx context.Context, actor *store.User, r *store.Repo
 }
 
 func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	name = strings.TrimSpace(name)
@@ -1077,12 +1080,9 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 		return errForkInProgress
 	}
 	oldName := r.Name
-	old, oldWiki := f.RepoPath(r), f.WikiPath(r)
 	dst := *r
 	dst.Name = name
-	newPath, newWiki := f.RepoPath(&dst), f.WikiPath(&dst)
-	moveDir := old != newPath // case-only rename keeps the same lowercase directory
-	if moveDir {
+	if f.RepoPath(r) != f.RepoPath(&dst) {
 		if err := f.unusedRepoPaths(dst.Owner, name); err != nil {
 			return err
 		}
@@ -1090,18 +1090,9 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 	if err := f.Store.RenameRepo(ctx, r.ID, name); err != nil {
 		return err
 	}
-	if moveDir {
-		if err := os.Rename(old, newPath); err != nil {
-			f.Store.RenameRepo(ctx, r.ID, oldName)
-			return err
-		}
-		if _, err := os.Stat(oldWiki); err == nil {
-			if err := os.Rename(oldWiki, newWiki); err != nil {
-				os.Rename(newPath, old)
-				f.Store.RenameRepo(ctx, r.ID, oldName)
-				return err
-			}
-		}
+	if _, err := f.moveRepo(r, &dst); err != nil {
+		f.Store.RenameRepo(ctx, r.ID, oldName)
+		return err
 	}
 	r.Name = name
 	f.audited(ctx, actor, "repo.rename", r.FullName(), "old=%s/%s", r.Owner, oldName)
@@ -1109,7 +1100,7 @@ func (f *Forge) RenameRepo(ctx context.Context, actor *store.User, r *store.Repo
 }
 
 func (f *Forge) UpdateRepo(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	old, err := f.Store.RepoByID(ctx, r.ID)
@@ -1177,8 +1168,8 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 // OpenIssue creates an issue. It returns it together with an error if it is
 // there, but nobody could be assigned.
 func (f *Forge) OpenIssue(ctx context.Context, actor *store.User, r *store.Repo, n NewIssue) (*store.Issue, error) {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+	if !f.mayDiscuss(actor, r) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
+		return nil, f.refused(ctx, actor, r)
 	}
 	var t IssueTemplate
 	if n.Template != "" {
@@ -1225,8 +1216,8 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 
 // CreatePR is OpenPR, where the pull request can be a draft.
 func (f *Forge) CreatePR(ctx context.Context, actor *store.User, base *store.Repo, baseBranch string, head *store.Repo, headBranch, title, body string, draft bool) (*store.Issue, error) {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
-		return nil, ErrForbidden
+	if !f.mayDiscuss(actor, base) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
+		return nil, f.refused(ctx, actor, base)
 	}
 	// Same-repository PRs run unheld with repository secrets, so they require
 	// write access on base (preventing read-only users from triggering CI with
@@ -1286,8 +1277,8 @@ func (f *Forge) CreatePR(ctx context.Context, actor *store.User, base *store.Rep
 // ErrHeadMoved. Empty means whatever is there now. For a comment on a line, it is
 // the version of the pull request that has this line.
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) {
+		return f.refused(ctx, actor, r)
 	}
 	acc := f.AccessLevel(ctx, actor, r)
 	if acc < store.AccessRead {
@@ -1323,7 +1314,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 			return fmt.Errorf("you cannot review your own pull request")
 		}
 		if f.Store.AccessLevel(ctx, actor, r) < store.AccessWrite {
-			return ErrForbidden
+			return f.refused(ctx, actor, r)
 		}
 		if i.PR != nil {
 			sha := i.PR.HeadSHA
@@ -1380,8 +1371,8 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 // SetIssueState closes/reopens. Authors may close their own issues (while they
 // still have at least read access to the repository); others need write.
 func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, state string) error {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) {
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound
@@ -1432,8 +1423,8 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 // EditIssue saves the title, body and labels of i, never its state (see
 // SetIssueState).
 func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) error {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) {
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound
@@ -1724,7 +1715,7 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 // request isn't there any more.
 func (f *Forge) mergePR(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method, head string, auto *store.AutoMerge) (string, error) {
 	if !f.mayMerge(ctx, actor, r) {
-		return "", ErrForbidden
+		return "", f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return "", store.ErrNotFound
@@ -1748,7 +1739,7 @@ func (f *Forge) mergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	}
 	r = current
 	if r.Mirror || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return "", ErrForbidden
+		return "", f.refused(ctx, actor, r)
 	}
 	freshIssue, ferr := f.Store.IssueByID(ctx, i.ID)
 	if ferr != nil {
@@ -1852,7 +1843,7 @@ func (f *Forge) mergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 
 func (f *Forge) CreateRelease(ctx context.Context, actor *store.User, r *store.Repo, tag, target, title, notes string) (*store.Release, error) {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if err := checkSize("the title", title, maxTitleBytes); err != nil {
 		return nil, err
@@ -1925,7 +1916,7 @@ func isRestrictedManualEnv(k string) bool {
 // typed inputs and pipeline variable overrides.
 func (f *Forge) TriggerManualWithOptions(ctx context.Context, actor *store.User, r *store.Repo, ref, pipeline string, inputs, env map[string]string) ([]*store.Run, error) {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	for k, v := range env {
 		if err := ci.ValidEnvName(k); err != nil {
@@ -1973,7 +1964,7 @@ func (f *Forge) trusted(ctx context.Context, userID int64, r *store.Repo) bool {
 // runners. Approved fork runs still get no secrets.
 func (f *Forge) ApproveRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) error {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
@@ -2000,9 +1991,11 @@ func shortSHA(s string) string {
 	return s
 }
 
+// CancelRun stops a pipeline run. That works in an archived repository too:
+// otherwise a run that waits for a runner would do so forever.
 func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run) error {
-	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+	if !actor.CanWriteScope(store.ScopeCI) || f.RoleIn(ctx, actor, r) < store.AccessWrite {
+		return f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
@@ -2012,8 +2005,8 @@ func (f *Forge) CancelRun(ctx context.Context, actor *store.User, r *store.Repo,
 
 // CancelJob cancels a single active job within run.
 func (f *Forge) CancelJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, jobID int64) error {
-	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+	if !actor.CanWriteScope(store.ScopeCI) || f.RoleIn(ctx, actor, r) < store.AccessWrite {
+		return f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
@@ -2037,7 +2030,7 @@ func (f *Forge) ActiveQueue(ctx context.Context, actor *store.User, limit int) (
 
 func (f *Forge) RerunRun(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, failedOnly bool) error {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return store.ErrNotFound
@@ -2073,7 +2066,7 @@ func (f *Forge) checkRetryProtection(ctx context.Context, r *store.Repo, run *st
 // and artifacts.
 func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return nil, store.ErrNotFound
@@ -2094,7 +2087,7 @@ func (f *Forge) RetryJob(ctx context.Context, actor *store.User, r *store.Repo, 
 // fork approval cannot be bypassed.
 func (f *Forge) StartJob(ctx context.Context, actor *store.User, r *store.Repo, run *store.Run, id int64) (*store.Job, error) {
 	if !actor.CanWriteScope(store.ScopeCI) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if run == nil || run.RepoID != r.ID {
 		return nil, store.ErrNotFound

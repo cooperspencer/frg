@@ -159,15 +159,12 @@ func TestMigration50BackfillsPackageRepoLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		r1, err := s.CreateRepo(ctx, alice.ID, "frg", "", false, 0, "")
-		if err != nil {
-			t.Fatal(err)
+		// not with CreateRepo, which needs the columns of today
+		for name, id := range map[string]*int64{"frg": &frgID, "api": &apiID} {
+			if err := s.db.QueryRowContext(ctx, `INSERT INTO repos(owner_id,name,created_at,updated_at) VALUES (?,?,1,1) RETURNING id`, alice.ID, name).Scan(id); err != nil {
+				t.Fatal(err)
+			}
 		}
-		r2, err := s.CreateRepo(ctx, alice.ID, "api", "", false, 0, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		frgID, apiID = r1.ID, r2.ID
 		for _, p := range []struct{ typ, name string }{
 			{PkgContainer, "frg"},
 			{PkgContainer, "frg/runner"},

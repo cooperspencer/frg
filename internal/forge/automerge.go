@@ -154,7 +154,7 @@ func (f *Forge) autoMergeActor(ctx context.Context, a *store.AutoMerge) (*store.
 // and otherwise what it waits for. New commits cancel it.
 func (f *Forge) MergeWhenReady(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, o MergeOptions) (sha string, waits []string, err error) {
 	if !f.mayMerge(ctx, actor, r) {
-		return "", nil, ErrForbidden
+		return "", nil, f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return "", nil, store.ErrNotFound
@@ -221,7 +221,7 @@ func (f *Forge) MergeWhenReady(ctx context.Context, actor *store.User, r *store.
 // anybody's.
 func (f *Forge) CancelAutoMerge(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) error {
 	if !actor.CanWriteScope(store.ScopeIssues) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound
@@ -238,7 +238,7 @@ func (f *Forge) CancelAutoMerge(ctx context.Context, actor *store.User, r *store
 		return errors.New("the pull request isn't set to merge automatically")
 	}
 	if a.UserID != actor.ID && f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	return f.dropAutoMerge(ctx, r, i, actor.ID, 0, "", fmt.Sprintf("%s cancelled the automatic merge of PR #%d", actor.Name, i.Number))
 }
@@ -371,6 +371,8 @@ func (f *Forge) runAutoMerge(ctx context.Context, id int64) {
 	}
 	why := "merging it failed. Try it by hand to see why"
 	switch {
+	case errors.Is(err, ErrArchived):
+		why = "the repository is archived"
 	case errors.Is(err, ErrForbidden):
 		why = "who asked for it may not merge any more"
 	case errors.Is(err, ErrHeadMoved):

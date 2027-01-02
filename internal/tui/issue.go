@@ -587,7 +587,7 @@ func (s *issueState) editComment() tea.Cmd {
 	var names []string
 	for n := len(s.comments) - 1; n >= 0; n-- {
 		c := s.comments[n]
-		if !f.MayEdit(s.ctx.User, acc, &c) {
+		if !f.MayEdit(s.ctx.User, r, acc, &c) {
 			continue
 		}
 		start, _, _ := strings.Cut(strings.TrimSpace(c.Body), "\n")
@@ -679,7 +679,7 @@ func (s *issueState) threads() tea.Cmd {
 			}
 			return tea.Sequence(pop, toast("committed "+shortSHA(sha)), refreshCmd), nil
 		}
-		if change && !f.MayResolveThread(u, acc, i, &t) {
+		if change && !f.MayResolveThread(u, r, acc, i, &t) {
 			return nil, fmt.Errorf("only who started the thread, the author of the pull request and people with write access can do that")
 		}
 		if !reply && !change {

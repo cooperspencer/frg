@@ -324,15 +324,15 @@ func (f *Forge) CacheUsage(ctx context.Context, r *store.Repo) (CacheUsage, erro
 // ListCaches lists shared dependency caches of repository r. Requires read access.
 func (f *Forge) ListCaches(ctx context.Context, actor *store.User, r *store.Repo) ([]store.CacheEntry, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	return f.Store.RepoCaches(ctx, r.ID)
 }
 
 // DeleteCache deletes a single shared cache entry of repository r. Requires write access.
 func (f *Forge) DeleteCache(ctx context.Context, actor *store.User, r *store.Repo, id int64) error {
-	if f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+	if f.RoleIn(ctx, actor, r) < store.AccessWrite {
+		return f.refused(ctx, actor, r)
 	}
 	c, err := f.Store.CacheByID(ctx, id)
 	if err != nil {
@@ -350,7 +350,7 @@ func (f *Forge) DeleteCache(ctx context.Context, actor *store.User, r *store.Rep
 // PurgeRepoCaches invalidates and deletes all shared caches of repository r
 // AND rotates its cache scope token so runner-local caches are invalidated too.
 func (f *Forge) PurgeRepoCaches(ctx context.Context, actor *store.User, r *store.Repo) (int, error) {
-	if f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	if f.RoleIn(ctx, actor, r) < store.AccessWrite {
 		return 0, ErrForbidden
 	}
 	keys, err := f.Store.DeleteRepoCaches(ctx, r.ID)

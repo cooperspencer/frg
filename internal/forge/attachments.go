@@ -107,8 +107,8 @@ func (f *Forge) AddAttachment(ctx context.Context, actor *store.User, r *store.R
 	if !f.Cfg.Attachments.Enabled {
 		return nil, ErrAttachmentsOff
 	}
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
-		return nil, ErrForbidden
+	if !f.mayDiscuss(actor, r) {
+		return nil, f.refused(ctx, actor, r)
 	}
 	acc := f.AccessLevel(ctx, actor, r)
 	if acc < store.AccessRead {
@@ -242,11 +242,11 @@ func (f *Forge) attachmentPath(uid string) string {
 
 // ---------------------------------------------------------------- comments
 
-// MayEdit reports whether actor, with access acc to the repository, may edit a
+// MayEdit reports whether actor, with access acc to the repository r, may edit a
 // comment: its author and people with write access, as for the description of an
 // issue.
-func (f *Forge) MayEdit(actor *store.User, acc store.Access, c *store.Comment) bool {
-	return actor.CanWriteScope(store.ScopeIssues) && (acc >= store.AccessWrite || acc >= store.AccessRead && actor.ID == c.AuthorID)
+func (f *Forge) MayEdit(actor *store.User, r *store.Repo, acc store.Access, c *store.Comment) bool {
+	return f.mayDiscuss(actor, r) && (acc >= store.AccessWrite || acc >= store.AccessRead && actor.ID == c.AuthorID)
 }
 
 // EditComment changes the text of a comment or review. What a review says about
@@ -260,8 +260,8 @@ func (f *Forge) EditComment(ctx context.Context, actor *store.User, r *store.Rep
 		return err
 	}
 	acc := f.AccessLevel(ctx, actor, r)
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || !f.MayEdit(actor, acc, c) {
-		return ErrForbidden
+	if !f.MayEdit(actor, r, acc, c) {
+		return f.refused(ctx, actor, r)
 	}
 	if body == c.Body {
 		return nil

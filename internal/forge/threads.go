@@ -55,18 +55,18 @@ func (f *Forge) thread(ctx context.Context, i *store.Issue, id int64) (*store.Co
 	return c, nil
 }
 
-// MayResolveThread reports whether a user with access acc may resolve the
+// MayResolveThread reports whether a user with access acc to r may resolve the
 // thread that c starts: who started it, the author of the pull request, and
 // everyone with write access.
-func (f *Forge) MayResolveThread(u *store.User, acc store.Access, i *store.Issue, c *store.Comment) bool {
-	return u.CanWriteScope(store.ScopeIssues) && (acc >= store.AccessWrite || acc >= store.AccessRead && (u.ID == c.AuthorID || u.ID == i.AuthorID))
+func (f *Forge) MayResolveThread(u *store.User, r *store.Repo, acc store.Access, i *store.Issue, c *store.Comment) bool {
+	return f.mayDiscuss(u, r) && (acc >= store.AccessWrite || acc >= store.AccessRead && (u.ID == c.AuthorID || u.ID == i.AuthorID))
 }
 
 // ResolveThread marks the thread of comment id as resolved, or as open again.
 func (f *Forge) ResolveThread(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, id int64, resolved bool) error {
 	acc := f.AccessLevel(ctx, actor, r)
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || acc < store.AccessRead {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) || acc < store.AccessRead {
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound
@@ -75,7 +75,7 @@ func (f *Forge) ResolveThread(ctx context.Context, actor *store.User, r *store.R
 	if err != nil {
 		return err
 	}
-	if !f.MayResolveThread(actor, acc, i, c) {
+	if !f.MayResolveThread(actor, r, acc, i, c) {
 		return ErrForbidden
 	}
 	if err := f.Store.ResolveThread(ctx, c.ID, actor.ID, resolved); err != nil {

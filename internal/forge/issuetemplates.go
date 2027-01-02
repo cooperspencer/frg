@@ -77,7 +77,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // read the repository can use them.
 func (f *Forge) IssueTemplates(ctx context.Context, actor *store.User, r *store.Repo) ([]*IssueTemplate, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	g := f.Git(r)
 	rev := "refs/heads/" + r.DefaultBranch

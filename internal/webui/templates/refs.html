@@ -12,7 +12,7 @@
 <li class="rowx"><a class="row grow" href="{{path (printf "%s/tree/%s" $.Repo.Path .Name)}}"><span class="grow"><span class="rn">{{.Name}}</span>
 {{if and (not $tags) (eq .Name $.Repo.DefaultBranch)}}<span class="pill">default</span>{{end}}{{if .Protected}}<span class="pill">protected</span>{{end}}{{with .Release}}<span class="pill ok">release</span>{{end}}<span class="desc">{{.Subject}}</span></span>
 {{with .Run}}{{template "status" .Status}}{{end}}<code class="sha">{{sha .SHA}}</code><span class="when">{{template "time" .When}}</span></a>
-{{if and $.Me (not $tags) (ne .Name $.Repo.DefaultBranch)}}{{if $.Repo.ForkOfName}}<a class="btn" href="{{path (printf "/%s/pulls/new" $.Repo.ForkOfName)}}?head={{$.Repo.FullName}}:{{.Name}}">Pull request</a>{{else}}<a class="btn" href="{{path $.Repo.Path}}/pulls/new?head={{.Name}}">Pull request</a>{{end}}{{end}}
+{{if and $.Repo.CanDiscuss (not $tags) (ne .Name $.Repo.DefaultBranch)}}{{if $.Repo.ForkOfName}}<a class="btn" href="{{path (printf "/%s/pulls/new" $.Repo.ForkOfName)}}?head={{$.Repo.FullName}}:{{.Name}}">Pull request</a>{{else}}<a class="btn" href="{{path $.Repo.Path}}/pulls/new?head={{.Name}}">Pull request</a>{{end}}{{end}}
 {{if and $tags $.Repo.CanWrite (not .Release)}}<a class="btn" href="{{path $.Repo.Path}}/releases/new?tag={{.Name}}">Release</a>{{end}}
 {{if and $.Repo.CanPush (or $tags (ne .Name $.Repo.DefaultBranch))}}{{template "confirm" dict "Key" (printf "b%d" $n) "To" $to "Do" "delete" "ID" .Name "Label" "Delete" "Ask" (printf "Delete the %s %s?" (or (and $tags "tag") "branch") .Name)}}{{end}}</li>{{end}}</ul>
 {{else}}<p class="empty">No {{.Kind}} yet.</p>{{end}}

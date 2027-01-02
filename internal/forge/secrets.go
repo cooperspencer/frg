@@ -171,7 +171,7 @@ func (f *Forge) SecretKeyID() string { return f.box.ID() }
 // ------------------------------------------------------------- permissions
 
 func (f *Forge) canManageRepoSecrets(ctx context.Context, actor *store.User, r *store.Repo) bool {
-	return actor.CanWriteScope(store.ScopeAdmin) && f.AccessLevel(ctx, actor, r) >= store.AccessAdmin
+	return f.CanManageRepo(ctx, actor, r)
 }
 
 // CanManageOwnerSecrets: site admins, the user themself, or an org's owners.

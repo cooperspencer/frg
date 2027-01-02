@@ -1489,4 +1489,8 @@ CREATE TABLE issue_assignees (
 CREATE INDEX issue_assignees_user ON issue_assignees(user_id);
 CREATE INDEX issue_assignees_by ON issue_assignees(assigned_by);
 `,
+	// 67: archived repositories are read-only
+	`
+ALTER TABLE repos ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+`,
 }

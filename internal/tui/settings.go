@@ -140,7 +140,7 @@ func (s *repoState) settingsTab() *Tab {
 		t.List.Empty = "No protected branches or tags, collaborators, secrets or variables. Press p, t, c, s or V to add."
 		return rows
 	}
-	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"V", "variable"}, {"C", "purge caches"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"X", "delete repo"}}
+	t.Keys = []Key{{"e", "edit repo"}, {"E", "environment"}, {"M", "push mirror"}, {"y", "sync mirror"}, {"K", "deploy key"}, {"W", "webhook"}, {"v", "deliveries"}, {"g", "ping hook"}, {"p", "protect branch"}, {"t", "protect tags"}, {"c", "collaborator"}, {"s", "secret"}, {"P", "protect secret"}, {"V", "variable"}, {"C", "purge caches"}, {"enter", "open/edit"}, {"d", "remove"}, {"R", "rename"}, {"T", "transfer"}, {"A", "archive/unarchive"}, {"X", "delete repo"}}
 	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
 		r := s.repo
 		switch k {
@@ -360,6 +360,30 @@ func (s *repoState) settingsTab() *Tab {
 				}
 				s.page.title = r.FullName()
 				return tea.Sequence(pop, toast("renamed to "+r.FullName())), nil
+			})), true
+		case "T":
+			owners, err := f.TransferTargets(c, s.ctx.User, r)
+			if err != nil {
+				return toastErr(err), true
+			}
+			hint := "you, or an organization you own"
+			if len(owners) > 0 {
+				hint = "for example " + strings.Join(owners, ", ")
+			}
+			return push(NewForm(s.ctx, "Transfer "+r.FullName(), []*Field{{Label: "New owner", Hint: hint + "; secrets, variables, runners and packages of " + r.Owner + " stay there"}}, func(v map[string]string) (tea.Cmd, error) {
+				if err := f.TransferRepo(c, s.ctx.User, r, strings.TrimSpace(v["New owner"])); err != nil {
+					return nil, err
+				}
+				s.git, s.page.title = f.Git(r), r.FullName()
+				return tea.Sequence(pop, toast("transferred to "+r.FullName()), refreshCmd), nil
+			})), true
+		case "A":
+			q, done := "Archive "+r.FullName()+"? It becomes read-only for everyone: no pushes, issues, comments or pipelines, until you unarchive it.", "archived"
+			if r.Archived {
+				q, done = "Unarchive "+r.FullName()+"? People can change it again.", "unarchived"
+			}
+			return push(NewConfirm(s.ctx, q, func() tea.Cmd {
+				return do(func() error { return f.SetArchived(c, s.ctx.User, r, !r.Archived) }, done, refreshCmd)
 			})), true
 		case "X":
 			return push(NewForm(s.ctx, "Delete "+r.FullName(), []*Field{{Label: "Type the repository name to confirm", Placeholder: r.Name}},

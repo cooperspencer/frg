@@ -153,6 +153,7 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 		Rules        []protect.Rule
 		NewRule      protect.Rule
 		NewTags      protect.Rule
+		Targets      []string             // who can get the repository
 		Secrets      []forge.SecretInfo   // the repository's
 		Inherited    []forge.SecretInfo   // its owner's
 		Refs         []string             // whose runs get protected ones
@@ -175,6 +176,9 @@ func (u *UI) settingsPage(w http.ResponseWriter, r *http.Request, secret string)
 			return err
 		}
 		d.Branches = listRefs(refs).Branches
+		if d.Targets, err = u.F.TransferTargets(ctx, p.Me, rp); err != nil {
+			return err
+		}
 		if d.Use, err = u.F.ArtifactUsage(ctx, rp); err != nil {
 			return err
 		}
@@ -268,7 +272,7 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 	}
 	at := p.Repo.Path() + "/settings"
 	section, do := r.PathValue("section"), r.PostFormValue("do")
-	if section == "secrets" || section == "variables" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || section == "mirrors" || (section == "" && do == "delete") {
+	if section == "secrets" || section == "variables" || section == "environments" || section == "access" || section == "branches" || section == "hooks" || section == "mirrors" || (section == "" && (do == "delete" || do == "transfer")) {
 		if err := u.fresh(r); err != nil {
 			return err
 		}
@@ -293,6 +297,11 @@ func (u *UI) saveSettings(w http.ResponseWriter, r *http.Request) error {
 		case "rename":
 			err = u.F.RenameRepo(r.Context(), p.Me, p.Repo.Repo, line(r, "name"))
 			at = p.Repo.Path() + "/settings"
+		case "transfer":
+			err = u.F.TransferRepo(r.Context(), p.Me, p.Repo.Repo, line(r, "owner"))
+			at = p.Repo.Path() + "/settings"
+		case "archive", "unarchive":
+			err = u.F.SetArchived(r.Context(), p.Me, p.Repo.Repo, do == "archive")
 		case "delete":
 			if err = confirmed(r, p.Repo.Name, p.Repo.FullName()); err == nil {
 				err = u.F.DeleteRepo(r.Context(), p.Me, p.Repo.Repo)

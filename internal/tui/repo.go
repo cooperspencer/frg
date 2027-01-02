@@ -41,8 +41,8 @@ func NewRepoPage(ctx *Ctx, r *store.Repo) Page {
 			func() []*store.Package { ps, _ := ctx.F.RepoPackages(ctx.Ctx, r); return ps }))
 	}
 	tabs = append(tabs, s.activityTab())
-	if ctx.Access(r) >= store.AccessAdmin {
-		tabs = append(tabs, guardKeys(s.settingsTab(), func() bool { return ctx.Access(r) >= store.AccessAdmin }))
+	if ctx.F.CanManageRepo(ctx.Ctx, ctx.User, r) {
+		tabs = append(tabs, guardKeys(s.settingsTab(), func() bool { return ctx.F.CanManageRepo(ctx.Ctx, ctx.User, r) }))
 	}
 	p := NewTabPage(ctx, r.FullName(), tabs)
 	s.page = p
@@ -78,6 +78,9 @@ func (s *repoState) summary() string {
 	tags := []string{st.Faint.Render("public")}
 	if r.Private {
 		tags[0] = st.StatusRun.Render("private")
+	}
+	if r.Archived {
+		tags = append(tags, st.StatusWait.Render("archived, read-only"))
 	}
 	tags = append(tags, st.Subtle.Render(s.ctx.Access(r).String()+" access"))
 	if r.LFS {

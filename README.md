@@ -135,7 +135,7 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `T` transfer, `A` archive, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `a` assignees, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -1563,6 +1563,35 @@ ssh -p 23231 host release view acme/api v1.4.0                   # notes, and fi
 ssh -p 23231 host release edit -n - acme/api v1.4.0 < notes.md
 ssh -p 23231 host release delete --files acme/api v1.4.0
 ```
+
+## Archiving a repository
+
+A project that is finished can be archived: it becomes read-only for everyone, also for its admins. Everybody who could
+see it still can, and can clone or fork it. Nobody can push, merge, open issues, comment, edit the wiki, publish releases
+or its packages, or start pipelines.
+
+- Repository admins archive it in the **Settings** of the web UI, with `A` in those of the TUI, with
+  `ssh host repo edit --archived true acme/api`, or with `PATCH /api/v1/repos/acme/api {"archived": true}`. The same
+  places unarchive it, and everything works as before.
+- Pipelines that have started go on, and can be cancelled. Schedules start nothing, mirrors pause, and merges that wait for their checks are
+  cancelled.
+- Its settings can still be changed, for example to take somebody's access away.
+
+## Transferring a repository
+
+A repository can move to another owner, for example from you to an organization: in its **Settings** in the web UI, with
+`T` in those of the TUI, with `ssh host repo transfer andy/api acme`, or with
+`POST /api/v1/repos/andy/api/transfer {"owner": "acme"}`.
+
+- You have to manage both sides: yourself and organizations you own. Site admins can transfer any repository to anybody.
+  Being an admin of the repository, or a member of the organization, isn't enough: repository admins can get to the
+  protected secrets of the owner.
+- Issues, pull requests, pipelines, releases, the wiki, settings and the people you added move along.
+- Secrets, variables and runners of the old owner no longer apply, and those of the new one do. Members of the old
+  organization lose their access, and so does an old owner who isn't in the new organization, unless you add them.
+- Packages stay with the old owner, and are no longer linked to the repository. Then only the old owner sees them, until
+  they are linked to another repository.
+- Old clone addresses stop working, as after renaming: there are no redirects.
 
 ## Webhooks
 

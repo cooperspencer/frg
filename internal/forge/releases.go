@@ -20,7 +20,7 @@ import (
 // UpdateRelease changes the title and the notes of a release.
 func (f *Forge) UpdateRelease(ctx context.Context, actor *store.User, r *store.Repo, tag, title, notes string) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if err := checkSize("the title", title, maxTitleBytes); err != nil {
 		return err
@@ -35,7 +35,7 @@ func (f *Forge) UpdateRelease(ctx context.Context, actor *store.User, r *store.R
 // packages, unless files says to delete them too.
 func (f *Forge) DeleteRelease(ctx context.Context, actor *store.User, r *store.Repo, tag string, files bool) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if !files {
 		return f.Store.DeleteRelease(ctx, r.ID, tag)

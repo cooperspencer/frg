@@ -64,9 +64,6 @@ func noopCmd() tea.Msg       { return nil }
 func toast(s string) tea.Cmd { return func() tea.Msg { return toastMsg{text: s} } }
 func toastErr(err error) tea.Cmd {
 	return func() tea.Msg {
-		if errors.Is(err, forge.ErrForbidden) {
-			return toastMsg{text: "permission denied", err: true}
-		}
 		return toastMsg{text: err.Error(), err: true}
 	}
 }
@@ -76,9 +73,6 @@ func toastErr(err error) tea.Cmd {
 func do(fn func() error, ok string, then ...tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
 		if err := fn(); err != nil {
-			if errors.Is(err, forge.ErrForbidden) {
-				return toastMsg{text: "permission denied", err: true}
-			}
 			return toastMsg{text: err.Error(), err: true}
 		}
 		return batchMsg(append([]tea.Cmd{toast(ok)}, then...))

@@ -93,8 +93,8 @@ func (f *Forge) DeleteRepoVariable(ctx context.Context, actor *store.User, r *st
 // RepoVariables lists the repository's own variables followed by those it
 // inherits from its owner, for everyone who can write to it.
 func (f *Forge) RepoVariables(ctx context.Context, actor *store.User, r *store.Repo) ([]VariableInfo, error) {
-	if f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+	if f.RoleIn(ctx, actor, r) < store.AccessWrite {
+		return nil, f.refused(ctx, actor, r)
 	}
 	own, err := f.Store.Variables(ctx, store.VariableScope{RepoID: r.ID})
 	if err != nil {

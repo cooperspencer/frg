@@ -33,7 +33,7 @@ type NewIssue struct {
 
 // MayAssign: people with write access decide who is responsible.
 func (f *Forge) MayAssign(ctx context.Context, actor *store.User, r *store.Repo) bool {
-	return actor.CanWriteScope(store.ScopeIssues) && actor.Grant.Covers(r.Owner, r.Name) && f.AccessLevel(ctx, actor, r) >= store.AccessWrite
+	return f.mayDiscuss(actor, r) && f.AccessLevel(ctx, actor, r) >= store.AccessWrite
 }
 
 // Assign changes who is responsible for an issue or pull request, and tells
@@ -41,8 +41,8 @@ func (f *Forge) MayAssign(ctx context.Context, actor *store.User, r *store.Repo)
 // People with write access to the repository can be assigned, and who takes
 // part in the conversation. It returns whether something changed.
 func (f *Forge) Assign(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, add, remove []string) (bool, error) {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return false, ErrForbidden
+	if !f.mayDiscuss(actor, r) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
+		return false, f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return false, store.ErrNotFound
@@ -52,7 +52,7 @@ func (f *Forge) Assign(ctx context.Context, actor *store.User, r *store.Repo, i 
 	}
 	onlySelf := len(add) == 0 && !slices.ContainsFunc(remove, func(n string) bool { return n != AssigneeMe && !strings.EqualFold(n, actor.Name) })
 	if !onlySelf && !f.MayAssign(ctx, actor, r) {
-		return false, ErrForbidden
+		return false, f.refused(ctx, actor, r)
 	}
 	in, err := f.assignable(ctx, actor, r, i, add)
 	if err != nil {

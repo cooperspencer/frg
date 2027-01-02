@@ -240,7 +240,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	data.Count = len(cs)
 	show := func(c store.Comment) comment {
 		cm := comment{Comment: c, HTML: html[c.ID], Suggest: suggest[c.ID]}
-		if u.F.MayEdit(p.Me, p.Repo.Access, &c) {
+		if u.F.MayEdit(p.Me, p.Repo.Repo, p.Repo.Access, &c) {
 			cm.Edit = fmt.Sprintf("%s?edit=%d#c%d", at, c.ID, c.ID)
 			if c.ID == editing && view == "" {
 				cm.Form = &commentForm{at, p.Repo.FullName()}
@@ -251,7 +251,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	for _, t := range threads {
 		cm := show(t.Comment)
 		if isPR && t.StartsThread() {
-			cm.Thread = &threadForm{at, p.Repo.FullName(), view, p.Me != nil, u.F.MayResolveThread(p.Me, p.Repo.Access, i, &t.Comment)}
+			cm.Thread = &threadForm{at, p.Repo.FullName(), view, p.Repo.CanDiscuss(), u.F.MayResolveThread(p.Me, p.Repo.Repo, p.Repo.Access, i, &t.Comment)}
 		}
 		for _, c := range t.Replies {
 			cm.Replies = append(cm.Replies, show(c))
@@ -275,7 +275,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		if data.Watching, err = u.F.WatchesIssue(ctx, p.Me, i); err != nil {
 			return err
 		}
-		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()
+		data.CanEdit = p.Repo.CanDiscuss() && p.Me.ID == i.AuthorID || p.Repo.CanWrite()
 		data.Reviewer = i.IsPR && p.Me.ID != i.AuthorID && p.Repo.CanWrite()
 	}
 	if view == "" {
