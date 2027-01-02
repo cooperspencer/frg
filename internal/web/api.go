@@ -466,6 +466,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("DELETE "+R+"/pulls/{n}/review-requests/{user}", "issues:write", s.withdrawReviewRequest)
 	h("GET /api/v1/user/review-requests", "issues:read", s.reviewsWanted)
 	h("POST "+R+"/pulls/{n}/merge", "issues:write code:write", s.mergePR)
+	h("PUT "+R+"/pulls/{n}/auto-merge", "issues:write code:write", s.autoMergePR)
+	h("DELETE "+R+"/pulls/{n}/auto-merge", "issues:write", s.cancelAutoMerge)
 	h("GET "+R+"/pulls/{n}/conflicts", "issues:read code:read", s.getConflicts)
 	h("POST "+R+"/pulls/{n}/conflicts", "code:write", s.resolveConflicts)
 	h("GET "+R+"/pulls/{n}/revisions", "issues:read code:read", s.listRevisions)
@@ -1196,7 +1198,7 @@ type eventDTO struct {
 	Summary string    `json:"summary"`
 	Created time.Time `json:"created_at"`
 	Read    *bool     `json:"read,omitempty"`
-	Reason  string    `json:"reason,omitempty"` // of a notification: watching | takes_part | mentioned | review
+	Reason  string    `json:"reason,omitempty"` // of a notification: watching | takes_part | mentioned | review | auto_merge
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -1624,6 +1626,12 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
 		"merge_result_pipelines": st.MergeResult, "closes_issues": closes, "watching": watching,
 	}
+	if a, err := s.F.AutoMergeState(r.Context(), u, rp, i, st); err != nil {
+		return err
+	} else if a.Set != nil {
+		resp["auto_merge"] = map[string]any{"user": a.Set.User, "method": a.Set.Method, "head_sha": a.Set.HeadSHA, "delete_branch": a.Set.DeleteBranch,
+			"created_at": a.Set.CreatedAt, "waiting_for": append([]string{}, a.Waits...)}
+	}
 	if len(st.Reports) > 0 {
 		sum := forge.SummarizeReports(st.Reports)
 		resp["report_summary"] = sum
@@ -1746,19 +1754,51 @@ func (s *Server) mergePR(w http.ResponseWriter, r *http.Request, u *store.User) 
 	if err != nil {
 		return err
 	}
-	var req struct {
-		Method  string
-		HeadSHA string `json:"head_sha"` // merge only this commit: 409 if there is a newer one
-	}
-	if err := decode(r, &req); err != nil {
+	o, err := mergeOptions(r)
+	if err != nil {
 		return err
 	}
-	sha, err := s.F.MergePRHead(r.Context(), u, rp, i, req.Method, strings.ToLower(req.HeadSHA))
+	sha, err := s.F.Merge(r.Context(), u, rp, i, o)
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 200, map[string]string{"sha": sha})
 	return nil
+}
+
+func mergeOptions(r *http.Request) (forge.MergeOptions, error) {
+	var req struct {
+		Method       string
+		HeadSHA      string `json:"head_sha"` // merge only this commit: 409 if there is a newer one
+		DeleteBranch bool   `json:"delete_branch"`
+	}
+	err := decode(r, &req)
+	return forge.MergeOptions{Method: req.Method, Head: req.HeadSHA, DeleteBranch: req.DeleteBranch}, err
+}
+
+func (s *Server) autoMergePR(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	o, err := mergeOptions(r)
+	if err != nil {
+		return err
+	}
+	sha, waits, err := s.F.MergeWhenReady(r.Context(), u, rp, i, o)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"merged": sha != "", "sha": sha, "waiting_for": append([]string{}, waits...)})
+	return nil
+}
+
+func (s *Server) cancelAutoMerge(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.CancelAutoMerge(r.Context(), u, rp, i))
 }
 
 func (s *Server) getConflicts(w http.ResponseWriter, r *http.Request, u *store.User) error {

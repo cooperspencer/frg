@@ -12,7 +12,8 @@ const (
 	ReasonWatching  = ""           // they watch the repository
 	ReasonTakesPart = "takes_part" // in the issue or pull request
 	ReasonMentioned = "mentioned"
-	ReasonReview    = "review" // they were asked for one
+	ReasonReview    = "review"     // they were asked for one
+	ReasonAutoMerge = "auto_merge" // they asked for the merge that this is about
 )
 
 // Audience is who is notified of an event of an issue or pull request. Whoever
@@ -38,6 +39,9 @@ type IssueEvent struct {
 	Summary   string
 	Mentioned []string // names, which needn't exist
 	For       Audience
+	// Tell is a user who waits for this (0: nobody): they are told even if they
+	// are the actor, as it can happen long after what they did.
+	Tell int64
 }
 
 // RecordEvent stores an activity entry and notifies who watches the repository
@@ -80,7 +84,11 @@ func (s *Store) RecordIssueEvent(ctx context.Context, e IssueEvent) error {
 	}
 	told := "" // leaves out who was told already; most events tell only watchers
 	notify := func(reason, who string, args ...any) error {
-		args = append(append([]any{id, reason, e.RepoID}, args...), e.ActorID)
+		actor := e.ActorID
+		if reason == ReasonAutoMerge {
+			actor = 0
+		}
+		args = append(append([]any{id, reason, e.RepoID}, args...), actor)
 		if told != "" {
 			args = append(args, id)
 		}
@@ -89,6 +97,11 @@ func (s *Store) RecordIssueEvent(ctx context.Context, e IssueEvent) error {
 			WHERE `+who+` AND u.id<>? AND u.is_org=0 `+told+` AND `+userCanReadRepoSQL, args...)
 		told = `AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.event_id=? AND n.user_id=u.id)`
 		return err
+	}
+	if e.Tell != 0 {
+		if err := notify(ReasonAutoMerge, "u.id=?", e.Tell); err != nil {
+			return err
+		}
 	}
 	if len(e.Mentioned) > 0 {
 		in, args := inNames(e.Mentioned)

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"sort"
@@ -76,6 +77,7 @@ type Forge struct {
 	hookScript   string                 // expected pre-receive script installed on startup
 	hooksOK      bool                   // git can run the hooks in <data>/hooks
 	prSyncMu     [64]sync.Mutex         // pushes update pull request heads in order per repo
+	autoMerges   autoMergeWork          // pull requests that may be ready to merge automatically
 	mergeMu      [64]sync.Mutex         // serializes MergePR per repo against concurrent merge races
 	expireMu     sync.Mutex             // uploads vs. deleting old logs and artifacts
 	searchOnce   sync.Once
@@ -158,8 +160,9 @@ func New(cfg *config.Config, log zerolog.Logger) (*Forge, error) {
 		return nil, fmt.Errorf("object storage: %w", err)
 	}
 	f := &Forge{Cfg: cfg, Store: st, Objects: objs, Logs: logs, Broker: ci.NewBroker(), Log: log, auditLog: logging.AuditLogger(log), secret: secret, box: box, ticketBox: ticketBox}
+	f.autoMerges.ids, f.autoMerges.wake = map[int64]bool{}, make(chan struct{}, 1)
 	f.CI = &ci.Orchestrator{Store: st, Logs: logs, Broker: f.Broker, RepoPath: f.RepoPath, Template: f.template, PrepareDeployment: f.prepareDeployment, Variables: f.RunVariables, ExecuteTrigger: f.executeTrigger, ArtifactDir: f.ArtifactDir, Log: log,
-		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runWebhook, JobEnded: f.CloseJobDebugSessions}
+		StaleAfter: time.Duration(cfg.CI.StaleSeconds) * time.Second, Finished: f.runFinished, JobEnded: f.CloseJobDebugSessions}
 	if err := f.reserveJobIDs(context.Background()); err != nil {
 		return nil, fmt.Errorf("reserving job ids: %w", err)
 	}
@@ -1297,6 +1300,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	case "approve":
 		kind = "approved"
 		f.audited(ctx, actor, "pr.approve", r.FullName(), "pr=%d head=%s", i.Number, c.CommitSHA)
+		f.wakeAutoMerge(ctx, c.CommitSHA)
 	case "changes":
 		kind = "requested changes on"
 	}
@@ -1330,6 +1334,9 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
 	mu.Lock()
 	ok, err := f.Store.SetIssueState(ctx, i.ID, state)
+	if err == nil && ok && i.IsPR {
+		_, err = f.Store.DeleteAutoMerge(ctx, i.ID)
+	}
 	mu.Unlock()
 	if err != nil {
 		return err
@@ -1644,7 +1651,14 @@ func (f *Forge) MergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 // commit, the one that the caller has seen: if somebody pushed since then, it
 // fails with ErrHeadMoved. An empty head merges whatever is there now.
 func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method, head string) (string, error) {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+	return f.mergePR(ctx, actor, r, i, method, head, nil)
+}
+
+// mergePR merges i for actor. With auto, a request to merge it once nothing is
+// in the way, it does so only then (see waitingError), and returns "" if the
+// request isn't there any more.
+func (f *Forge) mergePR(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, method, head string, auto *store.AutoMerge) (string, error) {
+	if !f.mayMerge(ctx, actor, r) {
 		return "", ErrForbidden
 	}
 	if i == nil || i.RepoID != r.ID {
@@ -1679,6 +1693,15 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 		return "", store.ErrNotFound
 	}
 	i = freshIssue
+	if auto != nil {
+		if now, err := f.Store.AutoMerge(ctx, i.ID); err != nil {
+			return "", err
+		} else if now == nil || !reflect.DeepEqual(now, auto) {
+			return "", nil // cancelled, or merged
+		} else if auto.BaseBranch != i.PR.BaseBranch {
+			return "", ErrHeadMoved
+		}
+	}
 	if !i.IsPR || i.State != "open" {
 		return "", fmt.Errorf("pull request is not open")
 	}
@@ -1687,9 +1710,28 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 		return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, rerr)
 	}
 
+	// Without the lock, a push could have moved the head but not started its
+	// pipelines yet, which looks as if there were none to wait for.
+	pushes := &f.prSyncMu[uint64(r.ID)%uint64(len(f.prSyncMu))]
+	if auto != nil {
+		pushes.Lock()
+	}
 	st, err := f.PRStatus(ctx, r, i)
+	if auto != nil {
+		pushes.Unlock()
+	}
 	if err != nil {
 		return "", fmt.Errorf("cannot verify branch protection for %s: %w", i.PR.BaseBranch, err)
+	} else if auto != nil {
+		if auto.HeadSHA != st.HeadSHA {
+			return "", ErrHeadMoved
+		}
+		if len(st.Conflicts) > 0 {
+			return "", errMergeConflict
+		}
+		if w := f.autoMergeWaits(ctx, actor, r, i, st); len(w) > 0 {
+			return "", waitingError(w)
+		}
 	} else if b := f.MergeBlockers(ctx, actor, r, i, st); len(b) > 0 {
 		return "", fmt.Errorf("%s is protected: %s", i.PR.BaseBranch, strings.Join(b, "; "))
 	}
@@ -1716,7 +1758,7 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 	sha, oldBase, err := g.Merge(ctx, i.PR.BaseBranch, headSHA, method, msg, f.signature(actor))
 	if err != nil {
 		if errors.Is(err, gitx.ErrConflict) {
-			return "", fmt.Errorf("merge conflict — resolve it on the page of the pull request, or locally and push")
+			return "", errMergeConflict
 		}
 		return "", err
 	}
@@ -1724,7 +1766,7 @@ func (f *Forge) MergePRHead(ctx context.Context, actor *store.User, r *store.Rep
 		return "", fmt.Errorf("%s moved while checking merge requirements; retry the merge", i.PR.BaseBranch)
 	}
 	ref := "refs/heads/" + i.PR.BaseBranch
-	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldBase, New: sha, MergedPR: i.ID},
+	apply, err := f.moveRef(ctx, actor, r, store.RefChange{Ref: ref, Old: oldBase, New: sha, MergedPR: i.ID, Auto: auto != nil},
 		func(ctx context.Context) error { return g.UpdateRef(ctx, ref, sha, oldBase) })
 	if err != nil {
 		return "", err

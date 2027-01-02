@@ -373,6 +373,7 @@ func (cmd *serveCmd) Run() error {
 	startBG(func() { f.ScheduleLoop(ctx) })
 	startBG(func() { f.MirrorLoop(ctx) })
 	startBG(func() { f.WebhookLoop(ctx) })
+	startBG(func() { f.AutoMergeLoop(ctx) })
 	startBG(func() { f.ExpireLoop(ctx) })
 	if cfg := f.Cfg; cfg.Packages.Enabled {
 		startBG(func() { f.PackageGCLoop(ctx) })

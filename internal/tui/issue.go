@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -138,7 +139,8 @@ type issueState struct {
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string
-	watching bool // the user is told of what happens here
+	auto     *forge.AutoMergeState // merging it later; nil if unknown
+	watching bool                  // the user is told of what happens here
 
 	diffCache string
 	diffTheme *Theme
@@ -295,6 +297,7 @@ func (s *issueState) reload() {
 		} else {
 			s.blockers = nil
 		}
+		s.auto, _ = s.ctx.F.AutoMergeState(s.ctx.Ctx, s.ctx.User, s.repo, s.issue, s.prs)
 	}
 	s.loaded = true
 }
@@ -500,6 +503,15 @@ func (s *issueState) mergeBox(w int) string {
 			}
 		}
 		hint := ""
+		if s.auto != nil && s.auto.Set != nil {
+			b.WriteString("\n" + st.StatusRun.Render("• merges automatically when its checks pass") + st.Faint.Render(" · "+s.auto.Set.Method+", asked for by "+s.auto.Set.User))
+			for _, w := range s.auto.Waits {
+				if !slices.Contains(s.blockers, w) {
+					b.WriteString("\n" + st.Faint.Render("  waits: "+w))
+				}
+			}
+			hint = " now or cancel that"
+		}
 		if len(p.Conflicts) > 0 {
 			hint = ", M to resolve the conflicts"
 		}
@@ -758,12 +770,40 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		if s.prs != nil && !s.prs.ChecksOK && len(s.prs.Checks) > 0 {
 			warn = "checks have not all passed"
 		}
-		return push(NewForm(s.ctx, fmt.Sprintf("Merge #%d into %s", i.Number, i.PR.BaseBranch), []*Field{
-			{Label: "Method", Options: []string{"merge", "squash", "ff"}, Hint: warn},
-		}, func(v map[string]string) (tea.Cmd, error) {
-			sha, err := f.MergePRHead(c, u, r, i, v["Method"], head)
+		const now, ready, never = "now", "when its checks pass", "cancel the automatic merge"
+		when := []string{now}
+		if s.auto != nil && s.auto.Set != nil {
+			when = append(when, never)
+		} else if s.auto != nil && s.auto.Offer {
+			when = append(when, ready)
+		}
+		fields := []*Field{{Label: "Method", Options: []string{"merge", "squash", "ff"}, Hint: warn}}
+		if len(when) > 1 {
+			fields = append(fields, &Field{Label: "When", Options: when})
+		}
+		if i.PR.HeadRepoID == r.ID {
+			fields = append(fields, &Field{Label: "Branch", Checkbox: true, Placeholder: "delete " + i.PR.HeadBranch + " afterwards"})
+		}
+		return push(NewForm(s.ctx, fmt.Sprintf("Merge #%d into %s", i.Number, i.PR.BaseBranch), fields, func(v map[string]string) (tea.Cmd, error) {
+			if v["When"] == never {
+				if err := f.CancelAutoMerge(c, u, r, i); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("it no longer merges automatically"), refreshCmd), nil
+			}
+			o := forge.MergeOptions{Method: v["Method"], Head: head, DeleteBranch: v["Branch"] == "true"}
+			var sha string
+			var err error
+			if v["When"] == ready {
+				sha, _, err = f.MergeWhenReady(c, u, r, i, o)
+			} else {
+				sha, err = f.Merge(c, u, r, i, o)
+			}
 			if err != nil {
 				return nil, err
+			}
+			if sha == "" {
+				return tea.Sequence(pop, toast("it merges when its checks pass"), refreshCmd), nil
 			}
 			return tea.Sequence(pop, toast("merged as "+shortSHA(sha))), nil
 		})), true

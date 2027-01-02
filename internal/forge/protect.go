@@ -47,6 +47,7 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s protected %s (%s)", actor.Name, rule.Title(), rule.Summary()))
+	f.wakeAutoMerge(ctx, "") // it can ask for less now
 	f.audited(ctx, actor, "protection.set", r.FullName(), "%s: %s", rule.Title(), rule.Summary())
 	if !rule.IsTag() && rule.MergeResult {
 		if prs, err := f.Store.ListIssues(ctx, r.ID, store.IssueFilter{PRs: true, State: "open", Limit: maxBaseSyncPRs}); err == nil {
@@ -72,6 +73,7 @@ func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *stor
 		return err
 	}
 	f.Store.RecordEvent(ctx, r.ID, actor.ID, "settings", fmt.Sprintf("%s removed the protection of %s", actor.Name, protect.Rule{Pattern: pattern}.Title()))
+	f.wakeAutoMerge(ctx, "")
 	f.audited(ctx, actor, "protection.remove", r.FullName(), "%s", protect.Rule{Pattern: pattern}.Title())
 	return nil
 }
@@ -220,6 +222,11 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 // base branch's protection (nothing if the branch isn't protected, or the
 // actor is an admin and the rule lets admins bypass it).
 func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, st *PRStatus) []string {
+	return f.mergeBlockers(ctx, actor, r, i, st, true)
+}
+
+// mergeBlockers is MergeBlockers, where admins can only bypass the rule with bypass.
+func (f *Forge) mergeBlockers(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, st *PRStatus, bypass bool) []string {
 	if i.PR == nil {
 		return nil
 	}
@@ -231,7 +238,7 @@ func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.R
 		return nil
 	}
 	admin := f.protectAccess(ctx, actor, r) == protect.PushAdmin
-	if admin && rule.AdminBypass {
+	if admin && rule.AdminBypass && bypass {
 		return nil
 	}
 	var out []string

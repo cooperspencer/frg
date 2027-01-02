@@ -272,13 +272,18 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if _, err := u.F.MergePRHead(ctx, me, rp, i, m, head); err != nil {
+		o := forge.MergeOptions{Method: m, Head: head, DeleteBranch: r.PostFormValue("delete") != ""}
+		if r.PostFormValue("when") == "ready" {
+			_, _, err = u.F.MergeWhenReady(ctx, me, rp, i, o)
+		} else {
+			_, err = u.F.Merge(ctx, me, rp, i, o)
+		}
+		if err != nil {
 			return err
 		}
-		if r.PostFormValue("delete") != "" && i.PR.HeadRepoID == rp.ID {
-			if err := u.F.DeleteBranch(ctx, me, rp, i.PR.HeadBranch); err != nil {
-				return fmt.Errorf("the pull request is merged, but its branch could not be deleted: %w", err)
-			}
+	case action == "cancel-merge" && i.IsPR:
+		if err := u.F.CancelAutoMerge(ctx, me, rp, i); err != nil {
+			return err
 		}
 	case (action == "revert" || action == "cherry-pick") && i.IsPR:
 		do := u.F.RevertPR

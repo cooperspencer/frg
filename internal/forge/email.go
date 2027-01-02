@@ -320,6 +320,8 @@ func (f *Forge) buildNotificationEmail(ev store.Event, rcpt store.EmailRecipient
 	switch rcpt.Reason {
 	case store.ReasonReview:
 		why = ev.Actor + " asked you for a review in " + ev.Repo
+	case store.ReasonAutoMerge:
+		why = "you asked to merge this in " + ev.Repo + " when its checks pass"
 	case store.ReasonMentioned:
 		why, hint = ev.Actor+" mentioned you in "+ev.Repo, unwatch
 	case store.ReasonTakesPart:

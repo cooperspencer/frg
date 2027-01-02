@@ -141,7 +141,7 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 	}
 	if c.MergedPR != 0 {
 		if err := f.applyMerge(ctx, r, c, func(issueID int64, kind, format string, args ...any) error {
-			return f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: c.ID, RepoID: r.ID, ActorID: c.ActorID, IssueID: issueID, Kind: kind, Summary: who + " " + fmt.Sprintf(format, args...)})
+			return f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: c.ID, RepoID: r.ID, ActorID: c.ActorID, IssueID: issueID, Kind: kind, Summary: who + " " + fmt.Sprintf(format, args...), Tell: tell(c, issueID)})
 		}); err != nil {
 			return err
 		}
@@ -206,6 +206,14 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 		return cierr
 	}
 	return errors.Join(cierr, f.syncPRs(ctx, r, c))
+}
+
+// tell is who waits for the merge c of a pull request, if it is issueID.
+func tell(c store.RefChange, issueID int64) int64 {
+	if c.Auto && issueID == c.MergedPR {
+		return c.ActorID
+	}
+	return 0
 }
 
 // applyMerge finishes the pull request that c merged.
@@ -311,6 +319,11 @@ func (f *Forge) syncPRLocked(ctx context.Context, base *store.Repo, pr *store.Is
 			if err := f.prWebhook(ctx, base, &now, "updated", f.actorName(ctx, c.ActorID, c.Who), fmt.Sprintf("change:%d:pr:%d", c.ID, now.Number)); err != nil {
 				return err
 			}
+		}
+	}
+	if pr.PR.HeadSHA != sha {
+		if err := f.dropAutoMerge(ctx, base, pr, c.ActorID, c.ID, "it has new commits", ""); err != nil {
+			return err
 		}
 	}
 	f.step("pr event")

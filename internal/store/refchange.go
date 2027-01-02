@@ -20,6 +20,9 @@ type RefChange struct {
 	Push     string // the push it comes from ("" if frg made it itself)
 	Moved    bool   // known to have happened
 	Attempts int
+	// Auto: the merge was asked for earlier, so the actor is told of it. Not
+	// stored: after a crash, they aren't.
+	Auto bool
 }
 
 // AddRefChanges records changes, all or none, and sets their IDs. One that is

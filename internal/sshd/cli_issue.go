@@ -168,6 +168,11 @@ func (x *issueViewCmd) Run(c *CLI) error {
 				for _, b := range c.F.MergeBlockers(c.Ctx, c.User, r, i, st) {
 					fmt.Fprintf(c.Out, "  blocked: %s\n", b)
 				}
+				if a, err := c.F.AutoMergeState(c.Ctx, c.User, r, i, st); err != nil {
+					return err
+				} else if a.Set != nil {
+					fmt.Fprintf(c.Out, "  merges automatically (%s) when its checks pass, asked for by %s\n", a.Set.Method, a.Set.User)
+				}
 			}
 		}
 		if below, above := c.F.PRStack(c.Ctx, r, i); len(below)+len(above) > 0 {
@@ -512,6 +517,9 @@ func (prToReviewCmd) Run(c *CLI) error {
 type prMergeCmd struct {
 	Method string `default:"merge" enum:"merge,squash,ff" help:"merge, squash or ff."`
 	Head   string `placeholder:"SHA" help:"Merge only this full commit (pr view shows it). Fails if there is a newer one."`
+	Auto   bool   `xor:"auto" help:"Merge as soon as the checks pass and nothing else is in the way. New commits cancel it."`
+	Cancel bool   `xor:"auto" help:"Cancel the automatic merge."`
+	Delete bool   `name:"delete-branch" help:"Delete the pull request's branch after merging."`
 	Repo   string `arg:"" help:"owner/name"`
 	Number string `arg:""`
 }
@@ -521,12 +529,31 @@ func (x *prMergeCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	sha, err := c.F.MergePRHead(c.Ctx, c.User, r, i, x.Method, strings.ToLower(x.Head))
-	if err != nil {
-		return err
+	if x.Cancel {
+		if err := c.F.CancelAutoMerge(c.Ctx, c.User, r, i); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.Out, "#%d no longer merges automatically\n", i.Number)
+		return nil
 	}
-	fmt.Fprintf(c.Out, "merged #%d as %s\n", i.Number, short(sha, 8))
-	return nil
+	o := forge.MergeOptions{Method: x.Method, Head: x.Head, DeleteBranch: x.Delete}
+	var sha string
+	if x.Auto {
+		var waits []string
+		if sha, waits, err = c.F.MergeWhenReady(c.Ctx, c.User, r, i, o); err == nil && sha == "" {
+			fmt.Fprintf(c.Out, "#%d merges automatically when its checks pass. It waits for:\n", i.Number)
+			for _, w := range waits {
+				fmt.Fprintf(c.Out, "  %s\n", w)
+			}
+			return nil
+		}
+	} else {
+		sha, err = c.F.Merge(c.Ctx, c.User, r, i, o)
+	}
+	if sha != "" {
+		fmt.Fprintf(c.Out, "merged #%d as %s\n", i.Number, short(sha, 8))
+	}
+	return err
 }
 
 type prRevertCmd struct {

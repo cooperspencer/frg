@@ -270,6 +270,9 @@ func (s *Store) MarkMerged(ctx context.Context, issueID, userID int64, mergeSHA 
 	if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET merge_sha=?, merged_by=? WHERE issue_id=?`, mergeSHA, orNull(userID), issueID); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM auto_merges WHERE issue_id=?`, issueID); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET state='merged', updated_at=? WHERE id=?`, now(), issueID); err != nil {
 		return err
 	}
