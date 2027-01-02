@@ -1367,6 +1367,39 @@ Lists of issues and pull requests can be filtered by label and assignee: with th
 in the API. `@none` finds what nobody is assigned to, and several labels must all match. In the TUI, `/` searches
 titles, authors, labels and assignees.
 
+### Issue templates
+
+New issues can start from a template, such as a bug report. A template is a Markdown file in `.frg/issue_templates/` on
+the default branch:
+
+```markdown
+---
+name: Bug report
+about: Something doesn't work as it should
+title: "[Bug] "
+labels: bug, needs triage
+assignees: bob
+---
+**What happened?**
+
+**What did you expect?**
+```
+
+Everything between the `---` lines is optional, and so are the lines themselves: without a name, the template is called
+like its file. Labels and assignees are lists, or texts with commas. They apply even if the person who opens the issue
+couldn't set them; who has write access can choose other assignees. Assignees without write access are left out, and `"@me"`
+is who opens the issue.
+
+- **Web UI**: *New issue* offers the templates, and a blank issue. `…/issues/new?template=bug` links to one.
+- **TUI**: `n` in the list of issues, and *Template* in the form.
+- **SSH**: `issue templates acme/api` lists them and `issue templates acme/api bug` prints the text of one.
+  `issue create --template bug -t "Login fails" acme/api` starts from it; `-b -` reads the filled in text.
+- **API**: `GET …/issue-templates`, and `template` in `POST …/issues`.
+
+Repositories without templates of their own there can use those of other forges: the Markdown files in
+`.gitea/ISSUE_TEMPLATE/`, `.github/ISSUE_TEMPLATE/` or `.gitlab/issue_templates/`, the first of these that has some. Issue
+forms (`.yml`) aren't supported. A template can have up to 64 KiB, and up to 30 of them are offered.
+
 ### Draft pull requests
 
 Open a pull request as a draft to show work that isn't finished. Its pipelines run and people can comment and review

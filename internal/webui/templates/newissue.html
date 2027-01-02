@@ -1,12 +1,20 @@
 {{define "content"}}
-<form method="post" class="form" enctype="multipart/form-data">
+{{if .Choose}}<div class="bar"><h1>New issue</h1></div>
+{{with .Err}}<p class="alert">{{.}}</p>{{end}}
+<ul class="list">{{range .Templates}}
+<li>{{if .Problem}}<div class="row"><span class="grow"><span class="ti">{{.Name}}</span><span class="meta"><code>{{.Path}}</code> can't be used: {{.Problem}}</span></span></div>
+{{- else}}<a class="row" href="{{$.From .ID}}"><span class="grow"><span class="ti">{{.Name}}</span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}{{with .About}}<span class="meta">{{.}}</span>{{end}}</span></a>{{end}}</li>{{end}}
+<li><a class="row" href="{{.From ""}}"><span class="grow"><span class="ti">Blank issue</span><span class="meta">Start without a template.</span></span></a></li></ul>
+{{else}}<form method="post" class="form" enctype="multipart/form-data">
   <h1>New issue</h1>
   {{with .Err}}<p class="alert">{{.}}</p>{{end}}
+  <input type="hidden" name="template" value="{{with .Template}}{{.ID}}{{end}}">
+  {{with .Template}}<p class="meta from">Template: <b>{{.Name}}</b>{{range .Labels}} <span class="label {{hue .}}">{{.}}</span>{{end}}{{with $.Assigns}} · will be assigned to {{join . ", "}}{{end}} · <a href="?{{with $.Column}}column={{.}}{{end}}">Choose another</a></p>{{end}}
   {{with .Column}}<input type="hidden" name="column" value="{{.}}">{{end}}
   <label>Title<input name="title" value="{{.Subject}}" required autofocus autocomplete="off"></label>
   {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the issue" "Rows" 12 "Files" true}}
   {{if .MayAssign}}<label>Assignees<input name="assignees" value="{{.Assignees}}" list="assignees" placeholder="Names, separated by commas" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
   <datalist id="assignees">{{range .Assign}}<option value="{{.}}">{{end}}</datalist>{{end}}
   <div class="acts"><button class="btn primary">Create issue</button></div>
-</form>
+</form>{{end}}
 {{end}}

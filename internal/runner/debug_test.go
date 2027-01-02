@@ -122,9 +122,7 @@ case "$cmd" in
     ;;
 esac
 `
-	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fakeDocker, script)
 	t.Setenv("FRG_RUNNER_TOKEN", "fgr_host_runner_secret")
 
 	d := &dockerExecutor{

@@ -735,11 +735,27 @@ func (s *issueState) assign() tea.Cmd {
 func newIssueForm(ctx *Ctx, r *store.Repo, title string, then func(*store.Issue) (tea.Cmd, error)) Page {
 	f, c := ctx.F, ctx.Ctx
 	fields := []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}}
-	if f.MayAssign(c, ctx.User, r) {
+	mayAssign := f.MayAssign(c, ctx.User, r)
+	if mayAssign {
 		fields = append(fields, &Field{Label: "Assignees", Hint: "optional; separate names with commas, @me is you"})
 	}
+	ts, err := f.IssueTemplates(c, ctx.User, r)
+	if err != nil {
+		ctx.F.Log.Warn().Err(err).Str("repo", r.FullName()).Msg("issue templates can't be read")
+	}
+	byName := map[string]*forge.IssueTemplate{}
+	if len(ts) > 0 {
+		fields = append([]*Field{templateField(ctx, r, ts, byName)}, fields...)
+	}
 	return NewForm(ctx, title, fields, func(v map[string]string) (tea.Cmd, error) {
-		i, err := f.OpenIssue(c, ctx.User, r, forge.NewIssue{Title: v["Title"], Body: v["Description"], Assignees: forge.SplitNames(v["Assignees"])})
+		n := forge.NewIssue{Title: v["Title"], Body: v["Description"], Assignees: forge.SplitNames(v["Assignees"])}
+		if mayAssign && n.Assignees == nil {
+			n.Assignees = []string{} // nobody, whatever the template says
+		}
+		if t := byName[v["Template"]]; t != nil {
+			n.Template = t.ID
+		}
+		i, err := f.OpenIssue(c, ctx.User, r, n)
 		if err != nil && i != nil { // it is open: sending the form again would open another one
 			return tea.Sequence(pop, toastErr(err), push(NewIssuePage(ctx, r, i))), nil
 		}
@@ -748,6 +764,46 @@ func newIssueForm(ctx *Ctx, r *store.Repo, title string, then func(*store.Issue)
 		}
 		return then(i)
 	})
+}
+
+// templateField chooses an issue template. It fills in what wasn't changed by
+// hand since the last choice.
+func templateField(ctx *Ctx, r *store.Repo, ts []*forge.IssueTemplate, byName map[string]*forge.IssueTemplate) *Field {
+	const none = "none"
+	names, hint := []string{none}, "←/→ to start from one"
+	for _, t := range ts {
+		if t.Problem != "" {
+			hint += "; " + t.Path + " can't be used"
+			continue
+		}
+		name := t.Name
+		if byName[name] != nil || name == none {
+			name += " (" + t.ID + ")"
+		}
+		byName[name] = t
+		names = append(names, name)
+	}
+	fl := &Field{Label: "Template", Options: names, One: true, Hint: hint}
+	filled := map[string]string{}
+	fl.OnChange = func(p *FormPage, name string) {
+		now := map[string]string{"Title": "", "Description": "", "Assignees": ""}
+		fl.Hint = hint
+		if t := byName[name]; t != nil {
+			now = map[string]string{"Title": t.Title, "Description": t.Body, "Assignees": strings.Join(ctx.F.TemplateAssignees(ctx.Ctx, ctx.User, r, t), ", ")}
+			fl.Hint = t.About
+			if len(t.Labels) > 0 {
+				fl.Hint = strings.TrimPrefix(t.About+" · labels: "+strings.Join(t.Labels, ", "), " · ")
+			}
+		}
+		is := p.values()
+		for label, text := range now {
+			if strings.TrimSpace(is[label]) == strings.TrimSpace(filled[label]) {
+				p.Set(label, text)
+				filled[label] = text
+			}
+		}
+	}
+	return fl
 }
 
 // askForReviews asks people to review the pull request, or not to any more.

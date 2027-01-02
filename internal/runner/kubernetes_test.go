@@ -151,9 +151,7 @@ if [ "$1" = "logs" ]; then
 fi
 exit 0
 `, logFile)
-	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fakeBin, script)
 	ws := filepath.Join(dir, "ws")
 	if err := os.MkdirAll(ws, 0o755); err != nil {
 		t.Fatal(err)

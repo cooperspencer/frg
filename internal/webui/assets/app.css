@@ -258,6 +258,7 @@ h2+.facts{margin-top:0}
 .watch{font-size:14px}
 .rvs li>span{min-width:0;overflow-wrap:anywhere}
 .ask{margin-top:10px}.selfie{margin-top:8px}
+.form .from{margin:0 0 14px}
 .filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.filters select{width:auto;max-width:170px}
 .pair.ask>input{flex:1;min-width:0;width:100%}.pair.ask>.btn{height:34px}
 .langbar{display:block;width:100%;height:8px;border-radius:4px;overflow:hidden;margin:6px 0 10px;background:var(--bar)}

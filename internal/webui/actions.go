@@ -2,6 +2,7 @@ package webui
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"net"
@@ -114,6 +115,20 @@ type newIssuePage struct {
 	Assignees          string
 	MayAssign          bool
 	Assign             []string // whom to suggest for that
+
+	Templates []*forge.IssueTemplate
+	Choose    bool                 // one of them, first
+	Template  *forge.IssueTemplate // the chosen one
+	Assigns   []string             // whom it assigns, if the viewer can't choose
+}
+
+// From is the link to the form with a template, or without one.
+func (d newIssuePage) From(id string) string {
+	q := url.Values{"template": {id}}
+	if d.Column != "" {
+		q.Set("column", d.Column)
+	}
+	return "?" + q.Encode()
 }
 
 func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
@@ -127,8 +142,33 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	if d.Templates, err = u.F.IssueTemplates(r.Context(), p.Me, p.Repo.Repo); err != nil {
+		return err
+	}
+	id := r.FormValue("template")
+	if id != "" {
+		if d.Template, err = u.F.IssueTemplate(r.Context(), p.Me, p.Repo.Repo, id); err != nil {
+			d.Err = err.Error() // the form goes on without it
+		}
+	}
+	if t := d.Template; t != nil {
+		names := u.F.TemplateAssignees(r.Context(), p.Me, p.Repo.Repo, t)
+		if !d.MayAssign {
+			d.Assigns = names
+		} else if r.Method != http.MethodPost && d.Assignees == "" {
+			d.Assignees = strings.Join(names, ", ")
+		}
+		if r.Method != http.MethodPost {
+			d.Subject, d.Body = cmp.Or(d.Subject, t.Title), cmp.Or(d.Body, t.Body)
+		}
+	}
 	if r.Method != http.MethodPost {
-		return u.render(w, 200, "newissue", d)
+		d.Choose = len(d.Templates) > 0 && d.Template == nil && d.Subject == "" && d.Body == "" && (id != "" || !r.URL.Query().Has("template"))
+		code := http.StatusOK
+		if d.Err != "" {
+			code = http.StatusNotFound
+		}
+		return u.render(w, code, "newissue", d)
 	}
 	var col int64
 	if d.Column != "" {
@@ -136,9 +176,14 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 			return errors.New("invalid column")
 		}
 	}
+	n := forge.NewIssue{Title: d.Subject, Assignees: forge.SplitNames(d.Assignees), Template: id}
+	if d.MayAssign && n.Assignees == nil {
+		n.Assignees = []string{} // nobody, whatever the template says
+	}
 	var i *store.Issue
 	if d.Body, err = u.addFiles(r, p.Repo.Repo, d.Body); err == nil {
-		i, err = u.F.OpenIssue(r.Context(), viewer(r), p.Repo.Repo, forge.NewIssue{Title: d.Subject, Body: d.Body, Assignees: forge.SplitNames(d.Assignees)})
+		n.Body = d.Body
+		i, err = u.F.OpenIssue(r.Context(), viewer(r), p.Repo.Repo, n)
 	}
 	if err != nil && i != nil {
 		return err // it is open: don't offer to do that again
