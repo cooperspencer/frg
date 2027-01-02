@@ -4,6 +4,8 @@ import (
 	"encoding/xml"
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -168,6 +170,28 @@ func TestLogo(t *testing.T) {
 	}
 	if css := tui.DefaultTheme.LogoCSS(); !strings.Contains(css, "prefers-color-scheme:dark") {
 		t.Errorf("the default favicon doesn't follow the browser: %s", css)
+	}
+}
+
+// TestReadmeLogo: the README shows the logo in the colours of the default
+// theme. FRG_UPDATE_LOGO=1 writes the file again after either has changed.
+func TestReadmeLogo(t *testing.T) {
+	const file = "../../docs/images/logo.svg"
+	// without support for the style, it has the theme's light colours
+	light := regexp.MustCompile(`--accent:(#\w+);--bar:(#\w+)`).FindStringSubmatch(tui.DefaultTheme.LogoCSS())
+	want := strings.NewReplacer("#FA570B", light[1], "#202630", light[2], `class="logo"`, `width="96" height="96"`).
+		Replace(string(favicon(mustRead("assets/logo.svg"), tui.DefaultTheme)))
+	if os.Getenv("FRG_UPDATE_LOGO") != "" {
+		if err := os.WriteFile(file, []byte(want), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("%s isn't the logo of the default theme: run this test with FRG_UPDATE_LOGO=1", file)
 	}
 }
 

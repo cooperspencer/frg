@@ -106,16 +106,15 @@ pprof:
 ```
 
 **Access control:** Every `/debug/pprof/*` route requires authentication via
-`Authorization: Bearer <token>` using either:
-- the configured `metrics.token` / `metrics.token_file`, or
-- a site administrator's API token with the `site-admin` scope.
+`Authorization: Bearer <token>` with a site administrator's API token that has the `site-admin`
+scope. The metrics token (`metrics.token_file`) is refused.
 
 Unauthenticated requests receive `401 Unauthorized`, non-admin tokens receive `403 Forbidden`,
 and all responses include `Cache-Control: no-store`.
 
 ### Collecting Live Profiles
 
-Export an authorized token first (`TOK=<metrics-or-site-admin-token>`):
+Export an authorized token first (`TOK=<site-admin-token>`):
 
 ```sh
 # 1. CPU profile (30s sample)

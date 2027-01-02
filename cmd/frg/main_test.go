@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -89,6 +91,39 @@ func TestCommandLine(t *testing.T) {
 	}
 	if _, _, err := parse(t, "frobnicate"); err == nil {
 		t.Error("unknown command accepted")
+	}
+}
+
+// kong makes cp-us of CPUs: these flags have the names that the docs use, and
+// still take the old ones.
+func TestRunnerFlagNames(t *testing.T) {
+	for _, f := range [][]string{
+		{"--cpus", "2", "--selinux-relabel", "--k8s-namespace", "ci", "--k8s-service-account", "jobs"},
+		{"--cp-us", "2", "--se-linux-relabel", "--k-8-s-namespace", "ci", "--k-8-s-service-acct", "jobs"},
+	} {
+		c, _, err := parse(t, append([]string{"runner"}, f...)...)
+		if r := c.Runner; err != nil || r.CPUs != "2" || !r.SELinuxRelabel || r.K8sNamespace != "ci" || r.K8sServiceAcct != "jobs" {
+			t.Errorf("%v: %v %+v", f, err, r)
+		}
+	}
+}
+
+// The commands in the systemd units that we ship have to work.
+func TestSystemdUnits(t *testing.T) {
+	units, _ := filepath.Glob("../../deploy/*.service")
+	if len(units) == 0 {
+		t.Fatal("no units")
+	}
+	for _, u := range units {
+		b, err := os.ReadFile(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, line, ok := strings.Cut(string(b), "\nExecStart=/usr/local/bin/frg ")
+		line, _, _ = strings.Cut(line, "\n")
+		if _, _, err := parse(t, strings.Fields(line)...); !ok || err != nil {
+			t.Errorf("%s: frg %s: %v", u, line, err)
+		}
 	}
 }
 
