@@ -281,10 +281,12 @@ func (f *Forge) EditComment(ctx context.Context, actor *store.User, r *store.Rep
 	if strings.TrimSpace(body) == "" && c.Review == "comment" {
 		return errors.New("comment is empty")
 	}
+	old := c.Body
 	c.Body = body
 	if err := f.Store.UpdateComment(ctx, c, actor.ID); err != nil {
 		return err
 	}
+	f.editedMentions(ctx, actor, i, old, body)
 	if actor.ID != c.AuthorID {
 		f.audited(ctx, actor, "comment.edit", r.FullName(), "issue=%d comment=%d author=%s", i.Number, c.ID, c.Author)
 	}

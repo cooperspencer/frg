@@ -272,7 +272,7 @@ func eventWebLink(publicURL string, ev store.Event) string {
 			return repoURL + "/issues/" + m[1]
 		}
 		return repoURL + "/issues"
-	case "comment":
+	case "comment", "mention":
 		if m := eventNumRe.FindStringSubmatch(ev.Summary); len(m) == 2 {
 			if strings.Contains(ev.Summary, "PR #") {
 				return repoURL + "/pulls/" + m[1]
@@ -315,11 +315,17 @@ func (f *Forge) buildNotificationEmail(ev store.Event, rcpt store.EmailRecipient
 	if link := eventWebLink(f.Cfg.HTTP.PublicURL, ev); link != "" {
 		fmt.Fprintf(&body, "\nView: %s\n", link)
 	}
-	why := "you are watching " + ev.Repo
-	if ev.Kind == "review" { // these go to nobody else
+	why, hint := "you are watching "+ev.Repo, ""
+	const unwatch = "To get no more of this conversation, unwatch it on its page.\n"
+	switch rcpt.Reason {
+	case store.ReasonReview:
 		why = ev.Actor + " asked you for a review in " + ev.Repo
+	case store.ReasonMentioned:
+		why, hint = ev.Actor+" mentioned you in "+ev.Repo, unwatch
+	case store.ReasonTakesPart:
+		why, hint = "you take part in this conversation in "+ev.Repo, unwatch
 	}
-	fmt.Fprintf(&body, "\n--\nYou received this email because %s on %s.\n", why, site)
+	fmt.Fprintf(&body, "\n--\nYou received this email because %s on %s.\n%s", why, site, hint)
 
 	return emailMessage{
 		to:      rcpt.Email,

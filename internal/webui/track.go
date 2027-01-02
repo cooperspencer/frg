@@ -135,6 +135,7 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		CanEdit   bool // the author, or someone with write access
 		Reviewer  bool // may approve or request changes
 		Blockers  []string
+		Watching  bool     // the viewer is told of what happens here
 		AskOK     bool     // may ask for reviews
 		Reviewers []string // whom to suggest for that
 		Lanes     []forge.BoardLane
@@ -170,6 +171,9 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		data.Comments = append(data.Comments, cm)
 	}
 	if p.Me != nil {
+		if data.Watching, err = u.F.WatchesIssue(ctx, p.Me, i); err != nil {
+			return err
+		}
 		data.CanEdit = p.Me.ID == i.AuthorID || p.Repo.CanWrite()
 		data.Reviewer = i.IsPR && p.Me.ID != i.AuthorID && p.Repo.CanWrite()
 	}

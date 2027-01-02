@@ -37,7 +37,7 @@ func TestInteractiveJobDebugE2E(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, cfg)
 	cfg.SSH.PublicAddr = cfg.SSH.Listen
 	cfg.Web.Enabled = true
 	cfg.CI.StaleSeconds = 30
@@ -62,7 +62,7 @@ func TestInteractiveJobDebugE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go sshSrv.ListenAndServe()
+	go sshSrv.Serve(sshLn)
 	t.Cleanup(func() { sshSrv.Shutdown(context.Background()) })
 
 	// Wait for SSH listener.

@@ -478,6 +478,7 @@ type Event struct {
 	Summary   string
 	CreatedAt time.Time
 	Read      bool
+	Reason    string // of a notification: why it was sent, see ReasonMentioned
 }
 
 // EmailRecipient is a user opted into email notifications for an event.
@@ -485,44 +486,7 @@ type EmailRecipient struct {
 	UserID int64
 	Name   string
 	Email  string
-}
-
-// RecordEvent stores an activity entry and fans out notifications to watchers
-// (excluding the actor).
-func (s *Store) RecordEvent(ctx context.Context, repoID, actorID int64, kind, summary string) error {
-	return s.RecordChangeEvent(ctx, 0, repoID, actorID, kind, summary)
-}
-
-// RecordChangeEvent is RecordEvent for a consequence of a ref change (0:
-// none). The same event of the same change is recorded once.
-func (s *Store) RecordChangeEvent(ctx context.Context, changeID, repoID, actorID int64, kind, summary string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO events(repo_id,actor_id,kind,summary,created_at,change_id) VALUES (?,?,?,?,?,?)
-		ON CONFLICT(change_id, repo_id, kind, summary) WHERE change_id IS NOT NULL DO NOTHING`, repoID, orNull(actorID), kind, summary, now(), orNull(changeID))
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil
-	}
-	id, _ := res.LastInsertId()
-	_, err = tx.ExecContext(ctx, `INSERT INTO notifications(user_id,event_id)
-		SELECT w.user_id, ? FROM watches w
-		JOIN repos r ON r.id=w.repo_id
-		JOIN users u ON u.id=w.user_id
-		WHERE w.repo_id=? AND w.user_id<>? AND `+userCanReadRepoSQL, id, repoID, actorID)
-	if err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	s.emailNotifications(ctx, id)
-	return nil
+	Reason string
 }
 
 // emailNotifications hands a new event to OnNotify, if somebody wants emails.
@@ -538,7 +502,7 @@ func (s *Store) emailNotifications(ctx context.Context, eventID int64) {
 // notificationEmailData loads the opted-in email recipients and event metadata
 // for one newly created event. Only invoked when OnNotify is configured.
 func (s *Store) notificationEmailData(ctx context.Context, eventID int64) (Event, []EmailRecipient, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.email
+	rows, err := s.read.QueryContext(ctx, `SELECT u.id, u.name, u.email, n.reason
 		FROM notifications n
 		JOIN users u ON u.id=n.user_id
 		WHERE n.event_id=? AND u.is_org=0 AND u.suspended=0 AND u.email_notifications=1 AND trim(u.email)<>''`, eventID)
@@ -549,7 +513,7 @@ func (s *Store) notificationEmailData(ctx context.Context, eventID int64) (Event
 	var rcpts []EmailRecipient
 	for rows.Next() {
 		var r EmailRecipient
-		if err := rows.Scan(&r.UserID, &r.Name, &r.Email); err != nil {
+		if err := rows.Scan(&r.UserID, &r.Name, &r.Email, &r.Reason); err != nil {
 			return Event{}, nil, err
 		}
 		rcpts = append(rcpts, r)
@@ -587,7 +551,7 @@ func scanEvents(rows *sql.Rows, withRead bool) ([]Event, error) {
 		var ts int64
 		dst := []any{&e.ID, &e.RepoID, &e.Repo, &e.Actor, &e.Kind, &e.Summary, &ts}
 		if withRead {
-			dst = append(dst, &e.Read)
+			dst = append(dst, &e.Read, &e.Reason)
 		}
 		if err := rows.Scan(dst...); err != nil {
 			return nil, err
@@ -632,7 +596,7 @@ func (s *Store) FeedIn(ctx context.Context, repos []*Repo, limit int) ([]Event, 
 }
 
 func (s *Store) Notifications(ctx context.Context, userID int64, limit int) ([]Event, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read, n.reason
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		JOIN repos r ON r.id=e.repo_id
@@ -656,7 +620,7 @@ func (s *Store) NotificationsIn(ctx context.Context, userID int64, repos []*Repo
 	for i, r := range repos {
 		ids[i] = fmt.Sprint(r.ID)
 	}
-	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read
+	rows, err := s.read.QueryContext(ctx, `SELECT e.id, COALESCE(e.repo_id,0), COALESCE(ou.name || '/' || r.name,''), COALESCE(a.name,'system'), e.kind, e.summary, e.created_at, n.read, n.reason
 		FROM notifications n
 		JOIN events e ON e.id=n.event_id
 		JOIN repos r ON r.id=e.repo_id

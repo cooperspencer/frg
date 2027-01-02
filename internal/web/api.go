@@ -366,6 +366,10 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/ci/plan", "code:read ci:read", s.planPipelines)
 	h("GET "+R+"/ci/schedules", "ci:read", s.repoSchedules)
 	h("GET /api/v1/ci/queue", "ci:read", s.activeQueue)
+	h("PUT "+R+"/issues/{n}/watch", "issues:write", s.watchIssue)
+	h("DELETE "+R+"/issues/{n}/watch", "issues:write", s.watchIssue)
+	h("PUT "+R+"/pulls/{n}/watch", "issues:write", s.watchIssue)
+	h("DELETE "+R+"/pulls/{n}/watch", "issues:write", s.watchIssue)
 	h("PUT "+R+"/watch", "issues:write", s.watchRepo)
 	h("DELETE "+R+"/watch", "issues:write", s.watchRepo)
 	h("POST /api/v1/notifications/read", "issues:write", s.readNotifications)
@@ -1192,6 +1196,7 @@ type eventDTO struct {
 	Summary string    `json:"summary"`
 	Created time.Time `json:"created_at"`
 	Read    *bool     `json:"read,omitempty"`
+	Reason  string    `json:"reason,omitempty"` // of a notification: watching | takes_part | mentioned | review
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -1205,7 +1210,7 @@ func (s *Server) listEvents(w http.ResponseWriter, r *http.Request, u *store.Use
 	}
 	out := []eventDTO{}
 	for _, e := range evs {
-		out = append(out, eventDTO{e.Repo, e.Actor, e.Kind, e.Summary, e.CreatedAt, nil})
+		out = append(out, eventDTO{e.Repo, e.Actor, e.Kind, e.Summary, e.CreatedAt, nil, ""})
 	}
 	writeJSON(w, 200, out)
 	return nil
@@ -1222,7 +1227,7 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request, u *st
 	out := []eventDTO{}
 	for _, e := range evs {
 		read := e.Read
-		out = append(out, eventDTO{e.Repo, e.Actor, e.Kind, e.Summary, e.CreatedAt, &read})
+		out = append(out, eventDTO{e.Repo, e.Actor, e.Kind, e.Summary, e.CreatedAt, &read, cmp.Or(e.Reason, "watching")})
 	}
 	writeJSON(w, 200, out)
 	return nil
@@ -1329,7 +1334,11 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request, u *store.User)
 		issueDTO
 		ClosedBy []closingDTO `json:"closing_pull_requests,omitempty"`
 		Closes   []closingDTO `json:"closes_issues,omitempty"`
+		Watching bool         `json:"watching"`
 	}{issueDTO: toIssue(i)}
+	if d.Watching, err = s.F.WatchesIssue(r.Context(), u, i); err != nil {
+		return err
+	}
 	if i.IsPR {
 		d.Closes = links
 	} else {
@@ -1596,6 +1605,10 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	if err != nil {
 		return err
 	}
+	watching, err := s.F.WatchesIssue(r.Context(), u, i)
+	if err != nil {
+		return err
+	}
 	below, above := s.F.PRStack(r.Context(), rp, i)
 	nums := func(is []*store.Issue) []int64 {
 		out := []int64{}
@@ -1609,7 +1622,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		"approvals": st.Approvals, "changes_requested": st.Changes, "review_requests": toReviewRequests(st.Requests), "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
 		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
-		"merge_result_pipelines": st.MergeResult, "closes_issues": closes,
+		"merge_result_pipelines": st.MergeResult, "closes_issues": closes, "watching": watching,
 	}
 	if len(st.Reports) > 0 {
 		sum := forge.SummarizeReports(st.Reports)

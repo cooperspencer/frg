@@ -142,12 +142,12 @@ func TestMirrors(t *testing.T) {
 	}
 
 	// --- push mirror over SSH with a deploy key
-	f.Cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, f.Cfg)
 	srv, err := sshd.New(f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	_, port, _ := net.SplitHostPort(f.Cfg.SSH.Listen)
 	sshTarget, _ := f.CreateRepo(ctx, e.admin, "admin", "ssh-copy", "", true)

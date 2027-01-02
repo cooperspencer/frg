@@ -38,6 +38,14 @@ func (s *Server) watchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 	return noContent(w, s.F.WatchRepo(r.Context(), u, repo, r.Method == http.MethodPut))
 }
 
+func (s *Server) watchIssue(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	repo, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	return noContent(w, s.F.WatchIssue(r.Context(), u, repo, i, r.Method == http.MethodPut))
+}
+
 func (s *Server) readNotifications(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	return noContent(w, s.F.ReadNotifications(r.Context(), u))
 }

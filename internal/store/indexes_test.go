@@ -110,6 +110,13 @@ func TestNoTableScans(t *testing.T) {
 		"edit comment": func() {
 			s.UpdateComment(ctx, &Comment{ID: 1, IssueID: 1, Body: "x"}, 1)
 		},
+		"new issue event": func() {
+			s.RecordIssueEvent(ctx, IssueEvent{RepoID: 1, ActorID: 1, IssueID: 1, Kind: "comment", Summary: "x", Mentioned: []string{"a", "b"}})
+		},
+		"newly mentioned":       func() { s.NewlyMentioned(ctx, 1, 1, 1, []string{"a", "b"}) },
+		"names of users":        func() { s.UserNames(ctx, []string{"a", "b"}) },
+		"watches issue":         func() { s.WatchesIssue(ctx, 1, &Issue{ID: 1, RepoID: 1}) },
+		"watch issue":           func() { s.WatchIssue(ctx, 1, 1, true) },
 		"review requests":       func() { s.ReviewRequests(ctx, 1) },
 		"reviews wanted":        func() { s.ReviewsWanted(ctx, 1, 10) },
 		"withdraw a request":    func() { s.WithdrawReviewRequest(ctx, 1, 1) },

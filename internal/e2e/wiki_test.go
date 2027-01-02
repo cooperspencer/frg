@@ -156,12 +156,12 @@ func TestWiki(t *testing.T) {
 	}
 
 	// over SSH
-	f.Cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, f.Cfg)
 	srv, err := sshd.New(f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	signer, _ := newKey(t, t.TempDir(), "id")
 	f.AddKey(ctx, e.admin, string(gossh.MarshalAuthorizedKey(signer.PublicKey())))

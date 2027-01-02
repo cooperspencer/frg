@@ -140,7 +140,9 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 		return event("wiki", "pushed to the wiki")
 	}
 	if c.MergedPR != 0 {
-		if err := f.applyMerge(ctx, r, c, event); err != nil {
+		if err := f.applyMerge(ctx, r, c, func(issueID int64, kind, format string, args ...any) error {
+			return f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: c.ID, RepoID: r.ID, ActorID: c.ActorID, IssueID: issueID, Kind: kind, Summary: who + " " + fmt.Sprintf(format, args...)})
+		}); err != nil {
 			return err
 		}
 	}
@@ -207,7 +209,7 @@ func (f *Forge) applyChange(ctx context.Context, r *store.Repo, c store.RefChang
 }
 
 // applyMerge finishes the pull request that c merged.
-func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange, event func(kind, format string, args ...any) error) error {
+func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange, event func(issueID int64, kind, format string, args ...any) error) error {
 	i, err := f.Store.IssueByID(ctx, c.MergedPR)
 	if err != nil {
 		return err
@@ -217,7 +219,7 @@ func (f *Forge) applyMerge(ctx context.Context, r *store.Repo, c store.RefChange
 	}
 	f.step("marked merged")
 	f.linkMergedLFS(ctx, r, i.PR.HeadRepoID, c.New, c.Old)
-	if err := event("pr", "merged PR #%d into %s", i.Number, i.PR.BaseBranch); err != nil {
+	if err := event(i.ID, "pr", "merged PR #%d into %s", i.Number, i.PR.BaseBranch); err != nil {
 		return err
 	}
 	f.step("merge event")
@@ -298,7 +300,8 @@ func (f *Forge) syncPRLocked(ctx context.Context, base *store.Repo, pr *store.Is
 	f.recordRevision(ctx, base, pr, sha, c.ActorID)
 	// before the head is set: afterwards, nothing tells that it changed
 	if pr.PR.HeadSHA != "" && pr.PR.HeadSHA != sha {
-		if err := f.Store.RecordChangeEvent(ctx, c.ID, base.ID, c.ActorID, "pr", fmt.Sprintf("PR #%d updated to %s", pr.Number, sha[:8])); err != nil {
+		if err := f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: c.ID, RepoID: base.ID, ActorID: c.ActorID, IssueID: pr.ID, Kind: "pr",
+			Summary: fmt.Sprintf("PR #%d updated to %s", pr.Number, sha[:8]), For: store.ForWatchers}); err != nil {
 			return err
 		}
 		if c.ID != 0 {
@@ -448,8 +451,8 @@ func (f *Forge) dispatchMergeResultLocked(ctx context.Context, base *store.Repo,
 	if errors.Is(err, gitx.ErrConflict) {
 		f.cancelStaleMergeRuns(ctx, base.ID, pr.Number, "", "")
 		if len(conflicts) > 0 {
-			_ = f.Store.RecordChangeEvent(ctx, changeID, base.ID, actorID, "pr",
-				fmt.Sprintf("PR #%d conflicts with %s (%s); merge-result pipelines skipped", pr.Number, pr.PR.BaseBranch, strings.Join(conflicts, ", ")))
+			_ = f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: changeID, RepoID: base.ID, ActorID: actorID, IssueID: pr.ID, Kind: "pr", For: store.ForWatchers,
+				Summary: fmt.Sprintf("PR #%d conflicts with %s (%s); merge-result pipelines skipped", pr.Number, pr.PR.BaseBranch, strings.Join(conflicts, ", "))})
 		}
 		f.Broker.Publish(fmt.Sprintf("issue:%d", pr.ID))
 		return nil

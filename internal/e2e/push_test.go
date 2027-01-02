@@ -177,7 +177,7 @@ func TestPushHangup(t *testing.T) {
 
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, cfg)
 	f, err := forge.New(cfg, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestPushHangup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	defer srv.Shutdown(context.Background())
 	ctx := context.Background()
 	signer, _ := newKey(t, t.TempDir(), "id")

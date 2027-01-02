@@ -28,7 +28,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    /api/v1/users/{name}/gpg-keys        list a user's GPG public keys
     GET    /api/v1/users/{name}/heatmap         contributions of the last year in 15-minute buckets:
                                                 [{timestamp, contributions}] (readable repos only)
-    GET    /api/v1/notifications
+    GET    /api/v1/notifications                your inbox; reason is watching (the repository), takes_part
+                                                (in the issue or pull request), mentioned or review (asked for one)
     GET    /api/v1/user/orgs                    organizations you belong to, with your role
                                                 (site admins: ?all=true for every organization)
     POST   /api/v1/orgs                         {name, full_name?}  you become its owner
@@ -55,6 +56,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | CancelJob | POST .../runs/{n}/jobs/{id}/cancel | ci:write | yes | yes | yes |
 | WatchRepo | PUT .../watch | issues:write | yes | yes | yes |
 | WatchRepo | DELETE .../watch | issues:write | yes | yes | yes |
+| WatchIssue | PUT .../issues/{n}/watch | issues:write | yes | yes | yes |
+| WatchIssue | PUT .../pulls/{n}/watch | issues:write | yes | yes | yes |
+| WatchIssue | DELETE .../issues/{n}/watch | issues:write | yes | yes | yes |
+| WatchIssue | DELETE .../pulls/{n}/watch | issues:write | yes | yes | yes |
 | ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
 | AdminCreateUserWithAccess | POST /api/v1/users | site-admin | yes | yes | yes |
 | DeleteUser | DELETE /api/v1/users/{name} | site-admin | yes | yes | yes |
@@ -206,6 +211,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     GET    .../issues/{n}/comments
     POST   .../issues/{n}/comments              {body}
     PATCH  .../issues/{n}/comments/{id}         {body}  your own, or any with write access
+    PUT    .../issues/{n}/watch                 be notified of what happens in it (also: pulls/{n}/watch)
+    DELETE .../issues/{n}/watch                 only when mentioned. Whoever takes part watches it already
     POST   .../issues/{n}/move                  {column: "name" | "2", index?}  move on the board
 
     Titles have at most 1 KiB, descriptions and comments 64 KiB, release notes 1 MiB.

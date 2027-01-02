@@ -173,13 +173,14 @@ func TestBranchProtection(t *testing.T) {
 
 	// --- over SSH: the same hook
 	if _, err := exec.LookPath("ssh"); err == nil {
-		f.Cfg.SSH.Listen = freePort(t)
+		sshLn := listenSSH(t, f.Cfg)
 		srv, err := sshd.New(f)
 		if err != nil {
 			t.Fatal(err)
 		}
-		go srv.ListenAndServe()
+		go srv.Serve(sshLn)
 		t.Cleanup(func() { srv.Shutdown(context.Background()) })
+
 		signer, keyPath := newKey(t, t.TempDir(), "id_bob")
 		f.AddKey(ctx, bob, string(gossh.MarshalAuthorizedKey(signer.PublicKey())))
 		_, port, _ := net.SplitHostPort(f.Cfg.SSH.Listen)

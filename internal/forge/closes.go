@@ -60,7 +60,7 @@ func (f *Forge) ClosingLinks(ctx context.Context, r *store.Repo, i *store.Issue)
 }
 
 // closeIssues closes the issues of pull request pr, which c merged.
-func (f *Forge) closeIssues(ctx context.Context, r *store.Repo, pr *store.Issue, c store.RefChange, event func(kind, format string, args ...any) error) error {
+func (f *Forge) closeIssues(ctx context.Context, r *store.Repo, pr *store.Issue, c store.RefChange, event func(issueID int64, kind, format string, args ...any) error) error {
 	if c.Ref != "refs/heads/"+r.DefaultBranch {
 		return nil
 	}
@@ -77,7 +77,7 @@ func (f *Forge) closeIssues(ctx context.Context, r *store.Repo, pr *store.Issue,
 			return err
 		}
 		// The state last: once it is closed, this doesn't come here again.
-		if err := event("issue", "closed #%d by merging PR #%d", l.Number, pr.Number); err != nil {
+		if err := event(l.ID, "issue", "closed #%d by merging PR #%d", l.Number, pr.Number); err != nil {
 			return err
 		}
 		f.step("issue event")

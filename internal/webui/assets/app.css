@@ -253,7 +253,8 @@ legend{font-size:14px;font-weight:600;padding:0 6px}
 .side>h2:first-child{margin-top:0}
 .facts{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:7px;font-size:14px}
 h2+.facts{margin-top:0}
-.rvs li{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.rvs li,.watch{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.watch{font-size:14px}
 .rvs li>span{min-width:0;overflow-wrap:anywhere}
 .ask{margin-top:10px}
 .pair.ask>input{flex:1;min-width:0;width:100%}.pair.ask>.btn{height:34px}
