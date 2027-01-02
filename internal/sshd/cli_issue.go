@@ -23,32 +23,37 @@ type issueCmds struct {
 	Upload      issueUploadCmd      `cmd:"" help:"Upload a picture or file from stdin, and print the Markdown that shows it."`
 	Download    issueDownloadCmd    `cmd:"" help:"Write an uploaded file to stdout."`
 
-	Close  issueStateCmd `cmd:"" help:"Close an issue or pull request."`
-	Reopen issueStateCmd `cmd:"" help:"Reopen an issue or pull request."`
-	Label  issueLabelCmd `cmd:"" help:"Set labels."`
-	Watch  issueWatchCmd `cmd:"" help:"Be notified of what happens in an issue or pull request (or no longer: off)."`
-	Move   issueMoveCmd  `cmd:"" help:"Move an issue on the board (column name or 1-based position)."`
+	Close  issueStateCmd  `cmd:"" help:"Close an issue or pull request."`
+	Reopen issueStateCmd  `cmd:"" help:"Reopen an issue or pull request."`
+	Label  issueLabelCmd  `cmd:"" help:"Set labels."`
+	Assign issueAssignCmd `cmd:"" help:"Make people responsible for an issue or pull request (@me: you), or no longer (--remove)."`
+	Watch  issueWatchCmd  `cmd:"" help:"Be notified of what happens in an issue or pull request (or no longer: off)."`
+	Move   issueMoveCmd   `cmd:"" help:"Move an issue on the board (column name or 1-based position)."`
 }
 
 type prCmds struct {
-	List          issueListCmd       `cmd:"" help:"List pull requests."`
-	Create        prCreateCmd        `cmd:"" help:"Open a pull request."`
-	View          issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
-	Edit          issueEditCmd       `cmd:"" help:"Change the title or description."`
-	Diff          prDiffCmd          `cmd:"" help:"Print the diff."`
-	Watch         issueWatchCmd      `cmd:"" help:"Be notified of what happens in a pull request (or no longer: off)."`
-	Approve       issueCommentCmd    `cmd:"" help:"Approve."`
-	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
-	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
-	ToReview      prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
-	Ready         prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
-	Merge         prMergeCmd         `cmd:"" help:"Merge."`
-	Revert        prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
-	Pick          prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
-	Conflicts     prConflictsCmd     `cmd:"" help:"Show the conflicts with the base branch."`
-	Resolve       prResolveCmd       `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
-	Revisions     prRevisionsCmd     `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
-	Interdiff     prInterdiffCmd     `cmd:"" help:"What changed between two revisions (default: the last push)."`
+	List            issueListCmd       `cmd:"" help:"List pull requests."`
+	Create          prCreateCmd        `cmd:"" help:"Open a pull request."`
+	View            issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
+	Edit            issueEditCmd       `cmd:"" help:"Change the title or description."`
+	Diff            prDiffCmd          `cmd:"" help:"Print the diff."`
+	Assign          issueAssignCmd     `cmd:"" help:"Make people responsible for a pull request (@me: you), or no longer (--remove)."`
+	Watch           issueWatchCmd      `cmd:"" help:"Be notified of what happens in a pull request (or no longer: off)."`
+	Approve         issueCommentCmd    `cmd:"" help:"Approve."`
+	Reject          issueCommentCmd    `cmd:"" help:"Request changes."`
+	Reply           prReplyCmd         `cmd:"" help:"Reply to a comment on a line (pr view shows the IDs)."`
+	ResolveThread   prThreadCmd        `cmd:"" name:"resolve-thread" help:"Mark the thread of a comment on a line as resolved, or as open again (--undo)."`
+	ApplySuggestion prApplyCmd         `cmd:"" name:"apply-suggestion" help:"Commit what a comment on a line suggests to the branch of the pull request."`
+	RequestReview   prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
+	ToReview        prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
+	Ready           prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
+	Merge           prMergeCmd         `cmd:"" help:"Merge."`
+	Revert          prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
+	Pick            prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
+	Conflicts       prConflictsCmd     `cmd:"" help:"Show the conflicts with the base branch."`
+	Resolve         prResolveCmd       `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
+	Revisions       prRevisionsCmd     `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
+	Interdiff       prInterdiffCmd     `cmd:"" help:"What changed between two revisions (default: the last push)."`
 }
 
 type releaseCmds struct {
@@ -62,9 +67,11 @@ type releaseCmds struct {
 // ---------------------------------------------------------------- issues
 
 type issueListCmd struct {
-	prs   bool
-	State string `default:"open" enum:"open,closed,all" help:"open, closed or all."`
-	Repo  string `arg:"" help:"owner/name"`
+	prs      bool
+	State    string   `default:"open" enum:"open,closed,all" help:"open, closed or all."`
+	Label    []string `placeholder:"bug,ui" help:"Only with all these labels."`
+	Assignee string   `placeholder:"NAME" help:"Only assigned to this user, to you (@me) or to nobody (@none)."`
+	Repo     string   `arg:"" help:"owner/name"`
 }
 
 func (x *issueListCmd) Run(c *CLI) error {
@@ -76,30 +83,35 @@ func (x *issueListCmd) Run(c *CLI) error {
 	if st == "all" {
 		st = ""
 	}
-	is, err := c.F.Store.ListIssues(c.Ctx, r.ID, store.IssueFilter{PRs: x.prs, State: st, NoBody: true})
+	filter := store.IssueFilter{PRs: x.prs, State: st, NoBody: true}
+	if err := forge.FilterIssues(c.User, &filter, x.Label, x.Assignee); err != nil {
+		return err
+	}
+	is, err := c.F.Store.ListIssues(c.Ctx, r.ID, filter)
 	if err != nil {
 		return err
 	}
 	w := c.table()
 	if x.prs {
-		fmt.Fprintln(w, "#\tSTATE\tTITLE\tBRANCH\tAUTHOR\tUPDATED")
+		fmt.Fprintln(w, "#\tSTATE\tTITLE\tBRANCH\tAUTHOR\tASSIGNED\tUPDATED")
 	} else {
-		fmt.Fprintln(w, "#\tSTATE\tTITLE\tAUTHOR\tUPDATED")
+		fmt.Fprintln(w, "#\tSTATE\tTITLE\tAUTHOR\tASSIGNED\tUPDATED")
 	}
 	for _, i := range is {
 		if x.prs {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\n", i.Number, i.Status(), i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, ts(i.UpdatedAt))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\t%s\n", i.Number, i.Status(), i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, strings.Join(i.Assignees, ","), ts(i.UpdatedAt))
 		} else {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", i.Number, i.State, i.Title, i.Author, ts(i.UpdatedAt))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\t%s\n", i.Number, i.State, i.Title, i.Author, strings.Join(i.Assignees, ","), ts(i.UpdatedAt))
 		}
 	}
 	return w.Flush()
 }
 
 type issueCreateCmd struct {
-	Title string `short:"t" required:"" help:"Title."`
-	Body  string `short:"b" help:"Body (- reads stdin)."`
-	Repo  string `arg:"" help:"owner/name"`
+	Title  string   `short:"t" required:"" help:"Title."`
+	Body   string   `short:"b" help:"Body (- reads stdin)."`
+	Assign []string `placeholder:"NAME" help:"Who is responsible for it (@me: you; needs write access)."`
+	Repo   string   `arg:"" help:"owner/name"`
 }
 
 func (x *issueCreateCmd) Run(c *CLI) error {
@@ -111,7 +123,7 @@ func (x *issueCreateCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	i, err := c.F.CreateIssue(c.Ctx, c.User, r, x.Title, b)
+	i, err := c.F.OpenIssue(c.Ctx, c.User, r, forge.NewIssue{Title: x.Title, Body: b, Assignees: x.Assign})
 	if err != nil {
 		return err
 	}
@@ -132,6 +144,9 @@ func (x *issueViewCmd) Run(c *CLI) error {
 	fmt.Fprintf(c.Out, "#%d %s [%s]\nby %s on %s\n", i.Number, i.Title, i.Status(), i.Author, ts(i.CreatedAt))
 	if len(i.Labels) > 0 {
 		fmt.Fprintf(c.Out, "labels: %s\n", strings.Join(i.Labels, ", "))
+	}
+	if len(i.Assignees) > 0 {
+		fmt.Fprintf(c.Out, "assigned to: %s\n", strings.Join(i.Assignees, ", "))
 	}
 	if i.IsPR {
 		fmt.Fprintf(c.Out, "%s:%s → %s\n", i.PR.HeadRepo, i.PR.HeadBranch, i.PR.BaseBranch)
@@ -161,6 +176,9 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 			if len(st.Changes) > 0 {
 				fmt.Fprintf(c.Out, "  changes requested by: %s\n", strings.Join(st.Changes, ", "))
+			}
+			if st.Unresolved > 0 {
+				fmt.Fprintf(c.Out, "  open threads: %d\n", st.Unresolved)
 			}
 			if len(st.Waiting) > 0 {
 				fmt.Fprintf(c.Out, "  waiting for a review by: %s\n", strings.Join(st.Waiting, ", "))
@@ -207,13 +225,19 @@ func (x *issueViewCmd) Run(c *CLI) error {
 		fmt.Fprintf(c.Out, "\n%s\n", i.Body)
 	}
 	cs, _ := c.F.Store.Comments(c.Ctx, i.ID)
-	for _, cm := range cs {
+	show := func(cm store.Comment) {
 		tag := ""
 		if cm.Review != "" {
 			tag = " [" + cm.Review + "]"
 		}
 		if cm.Path != "" {
 			tag += fmt.Sprintf(" %s:%d", cm.Path, cm.Line)
+		}
+		if cm.ReplyTo != 0 {
+			tag += fmt.Sprintf(" replied to comment %d", cm.ReplyTo)
+		}
+		if cm.ResolvedBy != "" {
+			tag += ", resolved by " + cm.ResolvedBy
 		}
 		if cm.EditedBy != "" {
 			tag += ", edited"
@@ -222,6 +246,12 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 		}
 		fmt.Fprintf(c.Out, "\n--- %s on %s%s (comment %d)\n%s\n", cm.Author, ts(cm.CreatedAt), tag, cm.ID, cm.Body)
+	}
+	for _, t := range forge.Threads(cs) {
+		show(t.Comment)
+		for _, cm := range t.Replies {
+			show(cm)
+		}
 	}
 	return nil
 }
@@ -408,6 +438,33 @@ func (x *issueLabelCmd) Run(c *CLI) error {
 	return c.F.EditIssue(c.Ctx, c.User, r, i)
 }
 
+type issueAssignCmd struct {
+	Remove bool     `help:"They aren't responsible any more. You can always remove yourself."`
+	Repo   string   `arg:"" help:"owner/name"`
+	Number string   `arg:""`
+	Users  []string `arg:"" name:"user" help:"People with write access, or who take part in it; @me is you."`
+}
+
+func (x *issueAssignCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	add, remove := x.Users, []string(nil)
+	if x.Remove {
+		add, remove = nil, x.Users
+	}
+	if _, err := c.F.Assign(c.Ctx, c.User, r, i, add, remove); err != nil {
+		return err
+	}
+	who := "nobody"
+	if len(i.Assignees) > 0 {
+		who = strings.Join(i.Assignees, ", ")
+	}
+	fmt.Fprintf(c.Out, "#%d is assigned to %s\n", i.Number, who)
+	return nil
+}
+
 // ---------------------------------------------------------------- PRs
 
 type prCreateCmd struct {
@@ -444,6 +501,73 @@ func (x *prCreateCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "opened %s PR #%d: %s\n", target.FullName(), i.Number, i.Title)
+	return nil
+}
+
+type prReplyCmd struct {
+	Body    string `short:"b" required:"" help:"Reply (- reads stdin)."`
+	Resolve bool   `help:"Resolve the thread, too."`
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of a comment in the thread."`
+}
+
+func (x *prReplyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	b, err := c.bodyArg(x.Body)
+	if err != nil {
+		return err
+	}
+	if err := c.F.Comment(c.Ctx, c.User, r, i, &store.Comment{Body: b, ReplyTo: x.Comment}); err != nil {
+		return err
+	}
+	if x.Resolve {
+		if err := c.F.ResolveThread(c.Ctx, c.User, r, i, x.Comment, true); err != nil {
+			return fmt.Errorf("the reply is posted, but: %w", err)
+		}
+	}
+	fmt.Fprintln(c.Out, "ok")
+	return nil
+}
+
+type prThreadCmd struct {
+	Undo    bool   `help:"Mark it as open again."`
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of a comment in the thread."`
+}
+
+func (x *prThreadCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if err := c.F.ResolveThread(c.Ctx, c.User, r, i, x.Comment, !x.Undo); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Out, "ok")
+	return nil
+}
+
+type prApplyCmd struct {
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of the comment (pr view shows it)."`
+}
+
+func (x *prApplyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	sha, err := c.F.ApplySuggestion(c.Ctx, c.User, r, i, x.Comment, "")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Out, sha)
 	return nil
 }
 

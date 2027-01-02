@@ -111,9 +111,29 @@
   {{with .Form}}<form method="post" action="{{.To}}/edit-comment" class="form pad" enctype="multipart/form-data"><input type="hidden" name="id" value="{{$.ID}}">
     {{template "editor" dict "Repo" .Repo "Text" $.Body "Label" "Comment" "Files" true}}
     <div class="acts"><a class="btn" href="{{.To}}#c{{$.ID}}">Cancel</a><button class="btn primary">Save</button></div></form>
-  {{else}}{{if .Body}}<div class="md">{{.HTML}}</div>{{end}}{{end}}
+  {{else}}{{if .HTML}}<div class="md">{{.HTML}}</div>{{end}}
+  {{with .Suggest}}<div class="sugg"><p class="meta">{{if .Lines}}Suggested change{{if $.Line}} of line {{$.Line}}{{end}}{{else}}Suggests to remove {{if $.Line}}line {{$.Line}}{{else}}the line{{end}}{{end}}</p>
+    {{if .Lines}}<pre>{{range .Lines}}<span>{{.}}
+</span>{{end}}</pre>{{end}}
+    {{if $.Apply}}<form method="post" action="{{$.To}}/apply-suggestion"><input type="hidden" name="id" value="{{$.ID}}"><input type="hidden" name="view" value="{{$.View}}"><input type="hidden" name="seen" value="{{.Seen}}"><button class="btn sm">Apply suggestion</button></form>{{end}}</div>{{end}}{{end}}
 </article>
 {{end}}
+
+{{/* a comment, with its replies and what can be done with them if it starts a thread */}}
+{{define "thread"}}{{if not .Thread}}{{template "comment" .}}{{else}}
+<section class="thread{{if .ResolvedBy}} done{{end}}" id="t{{.ID}}">
+  {{if .ResolvedBy}}<details><summary><span class="ok-t">Resolved</span> by {{.ResolvedBy}} <span class="meta">· comment by {{.Author}} on <code>{{.Path}}{{if .Line}}:{{.Line}}{{end}}</code>{{with .Replies}}, {{if eq (len .) 1}}1 reply{{else}}{{len .}} replies{{end}}{{end}}</span></summary>{{template "threadbody" .}}</details>
+  {{else}}{{template "threadbody" .}}{{end}}
+</section>{{end}}{{end}}
+
+{{define "threadbody"}}{{template "comment" .}}{{range .Replies}}{{template "comment" .}}{{end}}
+{{$c := .}}{{with .Thread}}{{if or .Reply .Resolve}}<div class="tacts">
+  {{if .Resolve}}<form method="post" action="{{.To}}/resolve-thread"><input type="hidden" name="id" value="{{$c.ID}}"><input type="hidden" name="view" value="{{.View}}">{{if $c.ResolvedBy}}<button class="btn sm">Open again</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn sm">Resolve</button>{{end}}</form>{{end}}
+  {{if .Reply}}<details class="edit"><summary class="btn sm">Reply</summary><form method="post" action="{{.To}}/comment" class="form" enctype="multipart/form-data">
+    <input type="hidden" name="reply_to" value="{{$c.ID}}"><input type="hidden" name="view" value="{{.View}}">
+    {{template "editor" dict "Repo" .Repo "Label" "Reply" "Rows" 4 "Required" true "Files" true}}
+    <div class="acts">{{if and .Resolve (not $c.ResolvedBy)}}<button class="btn" name="resolve" value="1">Reply and resolve</button>{{end}}<button class="btn primary">Reply</button></div></form></details>{{end}}
+</div>{{end}}{{end}}{{end}}
 
 {{define "diff"}}
 <div class="diffs">
@@ -122,7 +142,7 @@
   <summary><code class="fn">{{if and (eq .Status "R") (ne .OldPath .NewPath)}}{{.OldPath}} → {{end}}{{.NewPath}}</code>
     {{if eq .Status "A"}}<span class="pill ok">new</span>{{else if eq .Status "D"}}<span class="pill bad">deleted</span>{{else if eq .Status "R"}}<span class="pill">renamed</span>{{end}}
     <span class="nums"><b class="plus">+{{.Additions}}</b> <b class="minus">−{{.Deletions}}</b></span></summary>
-  {{range .Outdated}}{{template "comment" .}}{{end}}
+  {{range .Outdated}}{{template "thread" .}}{{end}}
   {{if .Truncated}}<p class="empty">Not all changes of this file are shown: it is too large. Fetch the branch to review it.</p>{{end}}
   {{if .Binary}}<p class="empty">Binary file.</p>
   {{else if .Skipped}}<p class="empty">This diff is too large to show here. Fetch the branch to see it.</p>
@@ -131,7 +151,7 @@
   {{else}}<div class="scroll"><table class="code diff">
     {{range .Rows}}<tr class="{{.Kind}}"{{if .New}} data-line="{{.New}}"{{end}}><td class="ln"{{if .Old}} data-n="{{.Old}}"{{end}}></td><td class="ln"{{if .New}} data-n="{{.New}}"{{end}}></td><td class="sg"></td><td class="src">{{.Code}}</td></tr>
     {{range .Annotations}}<tr class="cmrow"><td colspan="4"><div class="pad"><span class="sev sev-{{.Severity}}">{{.Severity}}</span>{{if .New}} <span class="pill bad">new</span>{{end}} <b>{{.Title}}</b> — {{.Message}} <span class="meta">[{{.Job}}{{with .Tool}} · {{.}}{{end}}]</span></div></td></tr>{{end}}
-    {{range .Comments}}<tr class="cmrow"><td colspan="4">{{template "comment" .}}</td></tr>{{end}}{{end}}
+    {{range .Comments}}<tr class="cmrow"><td colspan="4">{{template "thread" .}}</td></tr>{{end}}{{end}}
   </table></div>{{end}}
 </details>
 {{end}}
@@ -261,6 +281,7 @@
   <label class="grow">Pipelines that must pass<input name="checks" value="{{join $r.Checks ", "}}" placeholder="Names, separated by commas; * for all of them" autocomplete="off"></label></div>
   <p class="meta">An approval by the author, or by whoever pushed the latest commits, doesn't count.</p>
   <label class="check"><input type="checkbox" name="changes" value="1"{{if $r.BlockOnChanges}} checked{{end}}> No merging while a reviewer requests changes</label>
+  <label class="check"><input type="checkbox" name="threads" value="1"{{if $r.BlockOnThreads}} checked{{end}}> No merging while threads of review comments are open</label>
   <label class="check"><input type="checkbox" name="signed" value="1"{{if $r.RequireSigned}} checked{{end}}> All commits need a verified signature</label>
   <label class="check"><input type="checkbox" name="merge_result" value="1"{{if $r.MergeResult}} checked{{end}}> Run pull request pipelines against the merge result with this branch</label>
   <label class="check"><input type="checkbox" name="block_test_failures" value="1"{{if $r.BlockOnTestFailures}} checked{{end}}> Block merge when test reports contain failures</label>

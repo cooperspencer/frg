@@ -13,6 +13,7 @@ const (
 	ReasonTakesPart = "takes_part" // in the issue or pull request
 	ReasonMentioned = "mentioned"
 	ReasonReview    = "review"     // they were asked for one
+	ReasonAssigned  = "assigned"   // they are responsible for it now, or not any more
 	ReasonAutoMerge = "auto_merge" // they asked for the merge that this is about
 )
 
@@ -23,7 +24,7 @@ type Audience int
 
 const (
 	// ForConversation: who watches the repository, takes part (wrote it or a
-	// comment, was asked for a review, was mentioned, or watches it), and is mentioned.
+	// comment, was asked for a review, is assigned, was mentioned, or watches it), and is mentioned.
 	ForConversation Audience = iota
 	ForWatchers              // of the repository
 	ForMentioned
@@ -56,11 +57,14 @@ func (s *Store) RecordChangeEvent(ctx context.Context, changeID, repoID, actorID
 	return s.RecordIssueEvent(ctx, IssueEvent{ChangeID: changeID, RepoID: repoID, ActorID: actorID, Kind: kind, Summary: summary, For: ForWatchers})
 }
 
-// takesPartSQL selects the users who take part in an issue (4 times its ID).
+// takesPartSQL selects the users who take part in an issue (see takesPartArgs).
 const takesPartSQL = `SELECT author_id FROM issues WHERE id=?
 	UNION SELECT author_id FROM comments WHERE issue_id=?
 	UNION SELECT user_id FROM review_requests WHERE issue_id=?
+	UNION SELECT user_id FROM issue_assignees WHERE issue_id=?
 	UNION SELECT user_id FROM issue_watches WHERE issue_id=? AND watching=1`
+
+func takesPartArgs(issueID int64) []any { return []any{issueID, issueID, issueID, issueID, issueID} }
 
 // RecordIssueEvent stores an activity entry and notifies each person once, with
 // the most personal reason. Who is mentioned takes part from then on.
@@ -115,7 +119,7 @@ func (s *Store) RecordIssueEvent(ctx context.Context, e IssueEvent) error {
 	}
 	const unlessQuit = ` EXCEPT SELECT user_id FROM issue_watches WHERE issue_id=? AND watching=0)`
 	if e.For == ForConversation {
-		if err := notify(ReasonTakesPart, `u.id IN (`+takesPartSQL+unlessQuit, e.IssueID, e.IssueID, e.IssueID, e.IssueID, e.IssueID); err != nil {
+		if err := notify(ReasonTakesPart, `u.id IN (`+takesPartSQL+unlessQuit, append(takesPartArgs(e.IssueID), e.IssueID)...); err != nil {
 			return err
 		}
 	}
@@ -200,6 +204,6 @@ func (s *Store) WatchesIssue(ctx context.Context, userID int64, i *Issue) (bool,
 		return on, err
 	}
 	err = s.read.QueryRowContext(ctx, `SELECT ? IN (`+takesPartSQL+` UNION SELECT user_id FROM watches WHERE repo_id=? AND user_id=?) IS TRUE`,
-		userID, i.ID, i.ID, i.ID, i.ID, i.RepoID, userID).Scan(&on)
+		append(append([]any{userID}, takesPartArgs(i.ID)...), i.RepoID, userID)...).Scan(&on)
 	return on, err
 }

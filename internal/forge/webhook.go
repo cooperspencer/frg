@@ -367,6 +367,8 @@ type webhookIssue struct {
 	State  string `json:"state"`
 	Author string `json:"author"`
 	URL    string `json:"url,omitempty"`
+
+	Assignees []string `json:"assignees,omitempty"`
 	// pull requests
 	HeadRepo   string `json:"head_repo,omitempty"`
 	HeadBranch string `json:"head_branch,omitempty"`
@@ -381,6 +383,10 @@ type webhookComment struct {
 	Author string `json:"author"`
 	Body   string `json:"body"`
 	Review string `json:"review,omitempty"`
+	// of review comments
+	Path    string `json:"path,omitempty"`
+	Line    int    `json:"line,omitempty"`
+	ReplyTo int64  `json:"reply_to,omitempty"`
 }
 
 type webhookRun struct {
@@ -444,7 +450,7 @@ func cut(s string, n int) string {
 }
 
 func (f *Forge) webhookIssue(r *store.Repo, i *store.Issue) *webhookIssue {
-	out := &webhookIssue{Number: i.Number, Title: cut(i.Title, maxWebhookText), State: i.State, Author: i.Author}
+	out := &webhookIssue{Number: i.Number, Title: cut(i.Title, maxWebhookText), State: i.State, Author: i.Author, Assignees: i.Assignees}
 	kind := "issues"
 	if i.PR != nil {
 		kind = "pulls"
@@ -548,7 +554,7 @@ func (f *Forge) issueWebhook(ctx context.Context, r *store.Repo, i *store.Issue,
 
 func (f *Forge) commentWebhook(ctx context.Context, r *store.Repo, i *store.Issue, c *store.Comment, who string) {
 	p := webhookPayload{Event: "comment", Action: "created", Sender: who,
-		Comment: &webhookComment{ID: c.ID, Author: who, Body: cut(c.Body, maxWebhookText*4), Review: c.Review}}
+		Comment: &webhookComment{ID: c.ID, Author: who, Body: cut(c.Body, maxWebhookText*4), Review: c.Review, Path: c.Path, Line: c.Line, ReplyTo: c.ReplyTo}}
 	if i.IsPR {
 		p.PullRequest = f.webhookIssue(r, i)
 	} else {

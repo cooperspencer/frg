@@ -46,6 +46,7 @@ type protectSetCmd struct {
 	AllowForce          bool    `help:"Allow force pushes."`
 	AllowDelete         bool    `help:"Allow deleting the branch or tag."`
 	BlockOnChanges      bool    `default:"true" negatable:"" help:"No merging while changes are requested."`
+	BlockOnThreads      bool    `help:"No merging while threads of review comments are open."`
 	AdminsBypass        bool    `help:"Repository admins can bypass the rules."`
 	RequireSigned       bool    `help:"Require all commits to have a verified GPG or SSH signature."`
 	MergeResult         bool    `help:"Run pull request pipelines against a temporary merge commit with the target branch."`
@@ -65,7 +66,7 @@ func (x *protectSetCmd) Run(c *CLI) error {
 		return err
 	}
 	rule := protect.Rule{Pattern: x.Pattern, Push: x.Push, Approvals: x.Approvals, AllowForce: x.AllowForce, AllowDelete: x.AllowDelete,
-		BlockOnChanges: x.BlockOnChanges, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned, MergeResult: x.MergeResult,
+		BlockOnChanges: x.BlockOnChanges, BlockOnThreads: x.BlockOnThreads, AdminBypass: x.AdminsBypass, RequireSigned: x.RequireSigned, MergeResult: x.MergeResult,
 		BlockOnSecrets: x.BlockOnSecrets, BlockOnTestFailures: x.BlockOnTestFailures}
 	if x.MaxCriticalVulns >= 0 {
 		v := x.MaxCriticalVulns

@@ -157,9 +157,9 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
 	conv.onFocus = s.renderConversationCached
 	s.conv = conv
-	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"w", "watch/unwatch"}}
+	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"a", "assign"}, {"w", "watch/unwatch"}}
 	if i.IsPR {
-		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"D", "draft/ready"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"T", "reply/resolve"}, Key{"D", "draft/ready"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
@@ -255,6 +255,9 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 			}
 			sub += st.Subtle.Render(" · ") + st.Accent.Render(head) + st.Subtle.Render(" → ") + st.Accent.Render(is.PR.BaseBranch)
 		}
+		if len(is.Assignees) > 0 {
+			sub += st.Subtle.Render(" · assigned to ") + st.Accent.Render(strings.Join(is.Assignees, ", "))
+		}
 		if s.watching {
 			sub += st.Faint.Render(" · watching")
 		}
@@ -327,7 +330,7 @@ func (s *issueState) renderConversationCached(w int) string {
 	if i.IsPR && s.prs != nil {
 		b.WriteString(s.mergeBox(cw) + "\n")
 	}
-	for _, c := range s.comments {
+	show := func(c store.Comment, cw int, line bool) string {
 		badge := ""
 		switch c.Review {
 		case "approve":
@@ -344,7 +347,17 @@ func (s *issueState) renderConversationCached(w int) string {
 			}
 			badge = strings.TrimSpace(badge + " " + st.Faint.Render(edited))
 		}
-		text := md.Markdown(s.ctx.F.LinkAttachments(c.Body), cw-4)
+		body, suggested := c.Body, ""
+		if sg := forge.ParseSuggestion(c.Body); sg != nil && line { // show what would be applied
+			body, suggested = sg.Rest, "\n"+st.Faint.Render("suggests to remove the line")
+			if len(sg.Lines) > 0 {
+				suggested = "\n" + st.Faint.Render("suggested change:")
+			}
+			for _, l := range sg.Lines {
+				suggested += "\n" + ansi.Hardwrap(st.StatusOK.Render("+ ")+SanitizeLine(expandTabs(l)), cw-4, true)
+			}
+		}
+		text := strings.TrimPrefix(md.Markdown(s.ctx.F.LinkAttachments(body), cw-4)+suggested, "\n")
 		if c.Path != "" {
 			loc := c.Path
 			if c.Line > 0 {
@@ -352,7 +365,21 @@ func (s *issueState) renderConversationCached(w int) string {
 			}
 			text = wrap(st.Accent.Render(loc)+s.codeContext(c.Path, c.Line), cw-4) + "\n" + text
 		}
-		b.WriteString(commentBox(st, c.Author, c.CreatedAt.Format("2006-01-02 15:04"), badge, text, cw) + "\n")
+		return commentBox(st, c.Author, c.CreatedAt.Format("2006-01-02 15:04"), badge, text, cw) + "\n"
+	}
+	for _, t := range forge.Threads(s.comments) {
+		if t.ResolvedBy != "" {
+			line := st.StatusOK.Render("✓ resolved by "+t.ResolvedBy) + st.Faint.Render(" · "+t.Author+" on ") + st.Accent.Render(SanitizeLine(threadName(&t.Comment)))
+			if n := len(t.Replies); n > 0 {
+				line += st.Faint.Render(fmt.Sprintf(" · %d more", n))
+			}
+			b.WriteString("  " + wrap(line, cw-4) + "\n")
+			continue
+		}
+		b.WriteString(show(t.Comment, cw, t.StartsThread() && t.Line > 0))
+		for _, c := range t.Replies {
+			b.WriteString(lipgloss.NewStyle().MarginLeft(4).Render(strings.TrimSuffix(show(c, cw-4, t.Line > 0), "\n")) + "\n")
+		}
 	}
 	if len(s.comments) == 0 {
 		b.WriteString(st.Faint.Render("  No comments yet — press c to add one.") + "\n")
@@ -488,6 +515,9 @@ func (s *issueState) mergeBox(w int) string {
 	if len(p.Changes) > 0 {
 		b.WriteString("\n" + st.StatusFail.Render("✗ changes requested by "+strings.Join(p.Changes, ", ")))
 	}
+	if p.Unresolved > 0 {
+		b.WriteString("\n" + st.StatusRun.Render(fmt.Sprintf("• %d open thread(s)", p.Unresolved)) + st.Faint.Render(" · T to reply or resolve"))
+	}
 	if len(p.Waiting) > 0 {
 		b.WriteString("\n" + st.StatusRun.Render("• waiting for a review by "+strings.Join(p.Waiting, ", ")))
 	}
@@ -583,6 +613,143 @@ func (s *issueState) editComment() tea.Cmd {
 	}))
 }
 
+// threadName says what a thread is about: where it is, and how it starts.
+func threadName(c *store.Comment) string {
+	at := c.Path
+	if c.Line > 0 {
+		at += fmt.Sprintf(":%d", c.Line)
+	}
+	start, _, _ := strings.Cut(strings.TrimSpace(c.Body), "\n")
+	return at + ": " + ansi.Truncate(start, 40, "…")
+}
+
+// threads replies to one of the threads of review comments, or resolves it.
+// Open ones come first.
+func (s *issueState) threads() tea.Cmd {
+	s.ensureLoaded()
+	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
+	acc := f.AccessLevel(c, u, r)
+	byName := map[string]store.Comment{}
+	suggested := map[int64]int64{} // thread: its last comment with a suggestion
+	seen := map[int64]string{}
+	var open, done []string
+	for _, t := range forge.Threads(s.comments) {
+		if !t.StartsThread() {
+			continue
+		}
+		name := SanitizeLine(fmt.Sprintf("%s (comment %d)", threadName(&t.Comment), t.ID))
+		byName[name] = t.Comment
+		for _, c := range append([]store.Comment{t.Comment}, t.Replies...) {
+			if sg := forge.ParseSuggestion(c.Body); sg != nil && t.Line > 0 && t.ResolvedBy == "" {
+				suggested[t.ID], seen[t.ID] = c.ID, sg.Seen
+			}
+		}
+		if t.ResolvedBy == "" {
+			open = append(open, name)
+		} else {
+			done = append(done, name)
+		}
+	}
+	names := append(open, done...)
+	if len(names) == 0 {
+		return toastErr(fmt.Errorf("there are no threads: v in Files comments on a line"))
+	}
+	fields := []*Field{
+		{Label: "Thread", Options: names, One: true, OnChange: func(p *FormPage, name string) { p.Set("Resolved", fmt.Sprint(byName[name].ResolvedBy != "")) }},
+		{Label: "Reply", Multiline: true},
+		{Label: "Resolved", Checkbox: true, Value: fmt.Sprint(byName[names[0]].ResolvedBy != ""), Placeholder: "nothing is left to do"},
+	}
+	if len(suggested) > 0 && f.MayResolve(c, u, i) {
+		fields = append(fields, &Field{Label: "Apply", Checkbox: true, Placeholder: "commit the last change suggested in it, and resolve it"})
+	}
+	return push(NewForm(s.ctx, fmt.Sprintf("Threads of #%d", i.Number), fields, func(v map[string]string) (tea.Cmd, error) {
+		t := byName[v["Thread"]]
+		reply, resolved := strings.TrimSpace(v["Reply"]) != "", v["Resolved"] == "true"
+		change := resolved != (t.ResolvedBy != "")
+		if v["Apply"] == "true" {
+			if suggested[t.ID] == 0 {
+				return nil, fmt.Errorf("nobody suggests a change in this thread, or it is resolved")
+			}
+			if reply || change {
+				return nil, fmt.Errorf("applying the change resolves the thread: reply before or after it")
+			}
+			sha, err := f.ApplySuggestion(c, u, r, i, suggested[t.ID], seen[t.ID])
+			if err != nil {
+				return nil, err
+			}
+			return tea.Sequence(pop, toast("committed "+shortSHA(sha)), refreshCmd), nil
+		}
+		if change && !f.MayResolveThread(u, acc, i, &t) {
+			return nil, fmt.Errorf("only who started the thread, the author of the pull request and people with write access can do that")
+		}
+		if !reply && !change {
+			return nil, fmt.Errorf("write a reply, or change whether it is resolved")
+		}
+		if reply {
+			if err := f.Comment(c, u, r, i, &store.Comment{Body: v["Reply"], ReplyTo: t.ID}); err != nil {
+				return nil, err
+			}
+		}
+		if change {
+			if err := f.ResolveThread(c, u, r, i, t.ID, resolved); err != nil {
+				return nil, err
+			}
+		}
+		return tea.Sequence(pop, toast("saved"), refreshCmd), nil
+	}))
+}
+
+// assign changes who is responsible for it.
+func (s *issueState) assign() tea.Cmd {
+	s.ensureLoaded()
+	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
+	was := i.Assignees
+	if !f.MayAssign(c, u, r) {
+		if !slices.Contains(was, u.Name) {
+			return toastErr(fmt.Errorf("only people with write access can assign somebody"))
+		}
+		return push(NewConfirm(s.ctx, fmt.Sprintf("You are assigned to #%d. Unassign yourself?", i.Number), func() tea.Cmd {
+			return do(func() error { _, err := f.Assign(c, u, r, i, nil, []string{forge.AssigneeMe}); return err }, "unassigned", refreshCmd)
+		}))
+	}
+	can, err := f.SuggestedAssignees(c, u, r, i)
+	if err != nil {
+		return toastErr(err)
+	}
+	hint := "separate names with commas; @me is you"
+	if len(can) > 0 {
+		hint += ". Also: " + strings.Join(can, ", ")
+	}
+	return push(NewForm(s.ctx, fmt.Sprintf("Assignees of #%d", i.Number), []*Field{{Label: "Assignees", Value: strings.Join(was, ", "), Hint: hint}}, func(v map[string]string) (tea.Cmd, error) {
+		add, remove := forge.ChangedNames(was, forge.SplitNames(v["Assignees"]))
+		if len(add)+len(remove) > 0 {
+			if _, err := f.Assign(c, u, r, i, add, remove); err != nil {
+				return nil, err
+			}
+		}
+		return tea.Sequence(pop, toast("saved"), refreshCmd), nil
+	}))
+}
+
+// newIssueForm opens an issue; then does something with it, and may return nil.
+func newIssueForm(ctx *Ctx, r *store.Repo, title string, then func(*store.Issue) (tea.Cmd, error)) Page {
+	f, c := ctx.F, ctx.Ctx
+	fields := []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}}
+	if f.MayAssign(c, ctx.User, r) {
+		fields = append(fields, &Field{Label: "Assignees", Hint: "optional; separate names with commas, @me is you"})
+	}
+	return NewForm(ctx, title, fields, func(v map[string]string) (tea.Cmd, error) {
+		i, err := f.OpenIssue(c, ctx.User, r, forge.NewIssue{Title: v["Title"], Body: v["Description"], Assignees: forge.SplitNames(v["Assignees"])})
+		if err != nil && i != nil { // it is open: sending the form again would open another one
+			return tea.Sequence(pop, toastErr(err), push(NewIssuePage(ctx, r, i))), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return then(i)
+	})
+}
+
 // askForReviews asks people to review the pull request, or not to any more.
 func (s *issueState) askForReviews() tea.Cmd {
 	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
@@ -629,7 +796,7 @@ func (s *issueState) askForReviews() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLwACDmMvVRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLwaACDTmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -683,7 +850,7 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		return push(NewForm(s.ctx, "Review comment", []*Field{{Label: "File", Options: paths}, {Label: "Line", Placeholder: "line number in the new file (optional)"}, {Label: "Comment", Multiline: true}},
 			func(v map[string]string) (tea.Cmd, error) {
 				line, _ := strconv.Atoi(v["Line"])
-				if err := f.Comment(c, u, r, i, &store.Comment{Body: v["Comment"], Review: "comment", Path: v["File"], Line: line}); err != nil {
+				if err := f.Comment(c, u, r, i, &store.Comment{Body: v["Comment"], Review: "comment", Path: v["File"], Line: line, CommitSHA: head}); err != nil {
 					return nil, err
 				}
 				return tea.Sequence(pop, toast("review comment posted")), nil
@@ -715,6 +882,8 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 				}
 				return tea.Sequence(pop, toast("labels updated")), nil
 			})), true
+	case "a":
+		return s.assign(), true
 	case "w":
 		s.ensureLoaded()
 		on, msg := !s.watching, "watching this"
@@ -728,6 +897,11 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 			next = "open"
 		}
 		return do(func() error { return f.SetIssueState(c, u, r, i, next) }, "issue "+next, refreshCmd), true
+	case "T":
+		if !i.IsPR {
+			return nil, false
+		}
+		return s.threads(), true
 	case "D":
 		if !i.IsPR {
 			return nil, false

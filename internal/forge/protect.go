@@ -274,6 +274,9 @@ func (f *Forge) mergeBlockers(ctx context.Context, actor *store.User, r *store.R
 	if rule.BlockOnChanges && len(st.Changes) > 0 {
 		out = append(out, "changes requested by "+strings.Join(st.Changes, ", "))
 	}
+	if rule.BlockOnThreads && st.Unresolved > 0 {
+		out = append(out, fmt.Sprintf("%d review thread(s) not resolved", st.Unresolved))
+	}
 	if len(rule.Checks) > 0 {
 		if rule.MergeResult && !st.Mergeable {
 			if len(st.Conflicts) > 0 {

@@ -113,10 +113,19 @@ func TestNoTableScans(t *testing.T) {
 		"new issue event": func() {
 			s.RecordIssueEvent(ctx, IssueEvent{RepoID: 1, ActorID: 1, IssueID: 1, Kind: "comment", Summary: "x", Mentioned: []string{"a", "b"}})
 		},
-		"newly mentioned":         func() { s.NewlyMentioned(ctx, 1, 1, 1, []string{"a", "b"}) },
-		"names of users":          func() { s.UserNames(ctx, []string{"a", "b"}) },
-		"watches issue":           func() { s.WatchesIssue(ctx, 1, &Issue{ID: 1, RepoID: 1}) },
-		"watch issue":             func() { s.WatchIssue(ctx, 1, 1, true) },
+		"newly mentioned":       func() { s.NewlyMentioned(ctx, 1, 1, 1, []string{"a", "b"}) },
+		"names of users":        func() { s.UserNames(ctx, []string{"a", "b"}) },
+		"watches issue":         func() { s.WatchesIssue(ctx, 1, &Issue{ID: 1, RepoID: 1}) },
+		"watch issue":           func() { s.WatchIssue(ctx, 1, 1, true) },
+		"issues of an assignee": func() { s.ListIssues(ctx, 1, IssueFilter{Assignee: "a"}) },
+		"unassigned issues":     func() { s.ListIssues(ctx, 1, IssueFilter{Unassigned: true, Labels: []string{"x"}}) },
+		"assign": func() {
+			s.Assign(ctx, &Issue{ID: 1, RepoID: 1}, 1, nil, []*User{{ID: 1}}, func(_, _ []string) string { return "x" })
+		},
+		"takes part":              func() { s.TakesPart(ctx, 1, 1) },
+		"assignees":               func() { s.Assignees(ctx, 1, false) },
+		"labels":                  func() { s.IssueLabels(ctx, 1, false) },
+		"resolve thread":          func() { s.ResolveThread(ctx, 1, 1, true) },
 		"set draft":               func() { s.SetDraft(ctx, 1, true) },
 		"auto merge":              func() { s.AutoMerge(ctx, 1) },
 		"set auto merge":          func() { s.SetAutoMerge(ctx, &AutoMerge{IssueID: 1, UserID: 1}) },

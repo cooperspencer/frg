@@ -29,7 +29,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    /api/v1/users/{name}/heatmap         contributions of the last year in 15-minute buckets:
                                                 [{timestamp, contributions}] (readable repos only)
     GET    /api/v1/notifications                your inbox; reason is watching (the repository), takes_part
-                                                (in the issue or pull request), mentioned, review (asked for one)
+                                                (in the issue or pull request), mentioned, review (asked for one),
+                                                assigned (to something, or not any more)
                                                 or auto_merge (you asked to merge it when its checks pass)
     GET    /api/v1/user/orgs                    organizations you belong to, with your role
                                                 (site admins: ?all=true for every organization)
@@ -61,6 +62,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | WatchIssue | PUT .../pulls/{n}/watch | issues:write | yes | yes | yes |
 | WatchIssue | DELETE .../issues/{n}/watch | issues:write | yes | yes | yes |
 | WatchIssue | DELETE .../pulls/{n}/watch | issues:write | yes | yes | yes |
+| Assign | PUT .../issues/{n}/assignees/{user} | issues:write | yes | yes | yes |
+| Assign | PUT .../pulls/{n}/assignees/{user} | issues:write | yes | yes | yes |
+| Assign | DELETE .../issues/{n}/assignees/{user} | issues:write | yes | yes | yes |
+| Assign | DELETE .../pulls/{n}/assignees/{user} | issues:write | yes | yes | yes |
 | ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
 | AdminCreateUserWithAccess | POST /api/v1/users | site-admin | yes | yes | yes |
 | DeleteUser | DELETE /api/v1/users/{name} | site-admin | yes | yes | yes |
@@ -75,6 +80,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RequestReviews | POST .../pulls/{n}/review-requests | issues:write | yes | yes | yes |
 | WithdrawReviewRequest | DELETE .../pulls/{n}/review-requests/{user} | issues:write | yes | yes | yes |
 | ReviewsWanted | GET /api/v1/user/review-requests | issues:read | yes | yes | yes |
+| ApplySuggestion | POST .../pulls/{n}/comments/{id}/apply | issues:write code:write | yes | yes | yes |
+| ResolveThread | PUT .../pulls/{n}/comments/{id}/resolved | issues:write | yes | yes | yes |
+| ResolveThread | DELETE .../pulls/{n}/comments/{id}/resolved | issues:write | yes | yes | yes |
 | SetDraft | PATCH .../pulls/{n} | issues:write | yes | yes | yes |
 | MergeWhenReady | PUT .../pulls/{n}/auto-merge | issues:write code:write | yes | yes | yes |
 | CancelAutoMerge | DELETE .../pulls/{n}/auto-merge | issues:write | yes | yes | yes |
@@ -192,6 +200,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     PUT    .../protections/{pattern}            {push: write|admin|none, required_approvals,
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
                                                  allow_delete, block_on_requested_changes,
+                                                 block_on_unresolved_threads,
                                                  require_signed_commits, merge_result_pipelines,
                                                  max_critical_vulns?, max_high_vulns?,
                                                  block_on_secrets?, block_on_test_failures?,
@@ -207,14 +216,18 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     repositories start with a rule for refs/tags/v*.
 
 ## Issues
-    GET    .../issues?state=open|closed|all&q=&page=&limit=
-    POST   .../issues                           {title, body}
+    GET    .../issues?state=open|closed|all&q=&label=&assignee=&page=&limit=
+                                                several label= must all match; assignee is a name, @me or @none
+    POST   .../issues                           {title, body, assignees?}  assignees needs write access
     GET    .../issues/{n}                       includes closing_pull_requests: those whose description
                                                 says "Closes #n", with closed_by_merge if that closed it
     PATCH  .../issues/{n}                       {title?, body?, state?, labels?}
     GET    .../issues/{n}/comments
     POST   .../issues/{n}/comments              {body}
     PATCH  .../issues/{n}/comments/{id}         {body}  your own, or any with write access
+    PUT    .../issues/{n}/assignees/{user}      make somebody with write access, or who takes part in it, responsible
+                                                (@me: you); returns assignees (also: pulls/{n}/assignees/{user})
+    DELETE .../issues/{n}/assignees/{user}      no longer. Everyone can remove themselves
     PUT    .../issues/{n}/watch                 be notified of what happens in it (also: pulls/{n}/watch)
     DELETE .../issues/{n}/watch                 only when mentioned. Whoever takes part watches it already
     POST   .../issues/{n}/move                  {column: "name" | "2", index?}  move on the board
@@ -254,7 +267,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     Columns need write access; issue authors may move their own issues.
 
 ## Pull requests
-    GET    .../pulls?state=
+    GET    .../pulls?state=                     filters as for issues
     POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?, draft?}
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?, draft?}  a draft can't be merged;
                                                 false marks it as ready for review
@@ -262,9 +275,15 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale,
                                                 closes_issues (from "Closes #12" in the body)
     GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
-    PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
-    POST   .../pulls/{n}/comments               {body, path?, line?}
+    POST   .../pulls/{n}/comments               {body, path?, line?, head_sha?}, or {body, reply_to} to reply to a
+                                                comment with a path. head_sha = the version that has the line
     PATCH  .../pulls/{n}/comments/{id}          {body}
+    PUT    .../pulls/{n}/comments/{id}/resolved resolve the thread that the comment starts or is in. GET pulls/{n}
+                                                has the number of open ones as unresolved_threads
+    DELETE .../pulls/{n}/comments/{id}/resolved open it again
+    POST   .../pulls/{n}/comments/{id}/apply    [?body_sha256=] commit the change that the comment suggests to the
+                                                branch of the pull request, and resolve the thread. Returns sha.
+                                                With the SHA-256 of its body: fails if it was edited meanwhile
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body, head_sha?}
     POST   .../pulls/{n}/review-requests        {reviewers: ["bob"]}  ask for reviews; returns asked: those who
                                                 hadn't been asked about, or approved, this version yet

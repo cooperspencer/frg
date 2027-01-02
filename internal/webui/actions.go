@@ -111,6 +111,9 @@ type newIssuePage struct {
 	page
 	Subject, Body, Err string
 	Column             string // of the board, for writers
+	Assignees          string
+	MayAssign          bool
+	Assign             []string // whom to suggest for that
 }
 
 func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
@@ -118,7 +121,12 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column")}
+	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column"), Assignees: r.FormValue("assignees")}
+	if d.MayAssign = u.F.MayAssign(r.Context(), p.Me, p.Repo.Repo); d.MayAssign {
+		if d.Assign, err = u.F.SuggestedAssignees(r.Context(), p.Me, p.Repo.Repo, nil); err != nil {
+			return err
+		}
+	}
 	if r.Method != http.MethodPost {
 		return u.render(w, 200, "newissue", d)
 	}
@@ -130,7 +138,10 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	}
 	var i *store.Issue
 	if d.Body, err = u.addFiles(r, p.Repo.Repo, d.Body); err == nil {
-		i, err = u.F.CreateIssue(r.Context(), viewer(r), p.Repo.Repo, d.Subject, d.Body)
+		i, err = u.F.OpenIssue(r.Context(), viewer(r), p.Repo.Repo, forge.NewIssue{Title: d.Subject, Body: d.Body, Assignees: forge.SplitNames(d.Assignees)})
+	}
+	if err != nil && i != nil {
+		return err // it is open: don't offer to do that again
 	}
 	if err != nil {
 		d.Err = err.Error()
@@ -198,12 +209,25 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			if body == "" {
 				return errors.New("comment is empty")
 			}
-			c.Path, c.Line, c.Review = file, line, "comment"
+			c.Path, c.Line, c.Review, c.CommitSHA = file, line, "comment", r.PostFormValue("head")
 			at += "/files"
+		}
+		if to := r.PostFormValue("reply_to"); to != "" {
+			if c.ReplyTo, err = strconv.ParseInt(to, 10, 64); err != nil || body == "" {
+				return errors.New("the reply is empty")
+			}
+			if r.PostFormValue("view") == "files" {
+				at += "/files"
+			}
 		}
 		if body != "" || state == "" {
 			if err := u.F.Comment(ctx, me, rp, i, c); err != nil {
 				return err
+			}
+			if c.ReplyTo != 0 && r.PostFormValue("resolve") != "" {
+				if err := u.F.ResolveThread(ctx, me, rp, i, c.ReplyTo, true); err != nil {
+					return err
+				}
 			}
 			at += fmt.Sprintf("#c%d", c.ID)
 		}
@@ -230,6 +254,30 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", id)
+	case action == "apply-suggestion":
+		id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+		if err != nil {
+			return errors.New("invalid comment")
+		}
+		if _, err := u.F.ApplySuggestion(ctx, me, rp, i, id, r.PostFormValue("seen")); err != nil {
+			return err
+		}
+		if r.PostFormValue("view") == "files" {
+			at += "/files"
+		}
+		at += fmt.Sprintf("#c%d", id)
+	case action == "resolve-thread":
+		id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+		if err != nil {
+			return errors.New("invalid comment")
+		}
+		if err := u.F.ResolveThread(ctx, me, rp, i, id, r.PostFormValue("on") != ""); err != nil {
+			return err
+		}
+		if r.PostFormValue("view") == "files" {
+			at += "/files"
+		}
+		at += fmt.Sprintf("#t%d", id)
 	case action == "watch":
 		if err := u.F.WatchIssue(ctx, me, rp, i, r.PostFormValue("on") != ""); err != nil {
 			return err
@@ -255,6 +303,10 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", c.ID)
+	case action == "assign":
+		if _, err := u.F.Assign(ctx, me, rp, i, forge.SplitNames(r.PostFormValue("add")), forge.SplitNames(r.PostFormValue("remove"))); err != nil {
+			return err
+		}
 	case action == "ask-review" && i.IsPR:
 		if _, err := u.F.RequestReviews(ctx, me, rp, i, forge.SplitNames(r.PostFormValue("reviewers"))); err != nil {
 			return err

@@ -1171,19 +1171,37 @@ func sortUpdates(ups []RefUpdate) {
 // ------------------------------------------------------------------ issues & PRs
 
 func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Repo, title, body string) (*store.Issue, error) {
+	return f.OpenIssue(ctx, actor, r, NewIssue{Title: title, Body: body})
+}
+
+// OpenIssue creates an issue. It returns it together with an error if it is
+// there, but nobody could be assigned.
+func (f *Forge) OpenIssue(ctx context.Context, actor *store.User, r *store.Repo, n NewIssue) (*store.Issue, error) {
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
-	if err := checkIssueText(title, body); err != nil {
+	if err := checkIssueText(n.Title, n.Body); err != nil {
 		return nil, err
 	}
-	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, title, body)
+	if len(n.Assignees) > 0 && !f.MayAssign(ctx, actor, r) {
+		return nil, fmt.Errorf("%w: assigning somebody takes write access", ErrForbidden)
+	}
+	assignees, err := f.assignable(ctx, actor, r, nil, n.Assignees)
+	if err != nil {
+		return nil, err
+	}
+	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, n.Title, n.Body)
 	if err != nil {
 		return nil, err
 	}
 	f.issueEvent(ctx, actor, i, "issue", fmt.Sprintf("%s opened issue #%d: %s", actor.Name, i.Number, i.Title), i.Body)
 	f.issueWebhook(ctx, r, i, "opened", actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issues:%d", r.ID))
+	if len(assignees) > 0 {
+		if _, err := f.assign(ctx, actor, r, i, assignees, nil); err != nil {
+			return i, fmt.Errorf("issue #%d is open, but nobody is assigned: %w", i.Number, err)
+		}
+	}
 	return i, nil
 }
 
@@ -1252,7 +1270,8 @@ func (f *Forge) CreatePR(ctx context.Context, actor *store.User, base *store.Rep
 //
 // c.CommitSHA is the head commit that is approved. Interfaces set it to the one
 // they showed; if the pull request has another one by now, approving fails with
-// ErrHeadMoved. Empty means whatever is there now.
+// ErrHeadMoved. Empty means whatever is there now. For a comment on a line, it is
+// the version of the pull request that has this line.
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
@@ -1272,6 +1291,16 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	}
 	if err := f.checkThread(ctx, acc, i); err != nil {
 		return err
+	}
+	if c.ReplyTo != 0 {
+		if c.Review == "approve" || c.Review == "changes" {
+			return errors.New("a reply can't approve or request changes")
+		}
+		root, err := f.thread(ctx, i, c.ReplyTo)
+		if err != nil {
+			return err
+		}
+		c.ReplyTo, c.Review, c.Path, c.Line = root.ID, "", "", 0
 	}
 	if c.Review == "approve" || c.Review == "changes" {
 		if !i.IsPR {
@@ -1296,6 +1325,18 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 				return ErrHeadMoved
 			}
 			c.CommitSHA = sha
+		}
+	} else if c.Path != "" && i.PR != nil {
+		if c.CommitSHA == "" {
+			c.CommitSHA = i.PR.HeadSHA
+		} else if c.CommitSHA != i.PR.HeadSHA {
+			revs, err := f.Store.PRRevisions(ctx, i.ID)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(revs, func(v store.PRRevision) bool { return v.HeadSHA == c.CommitSHA }) {
+				return fmt.Errorf("%s isn't a version of this pull request", c.CommitSHA)
+			}
 		}
 	} else {
 		c.CommitSHA = ""
@@ -1426,6 +1467,7 @@ type PRStatus struct {
 	Changes    []string              // users whose latest review requests changes
 	Requests   []store.ReviewRequest // who was asked for a review, of those who may give one
 	Waiting    []string              // those of them who still have to, if the pull request is open
+	Unresolved int                   // threads of review comments that are open
 	Checks     []*store.Run
 	ChecksOK   bool
 	ChecksDone bool
@@ -1524,6 +1566,7 @@ afterGit:
 	if err != nil {
 		return st, err
 	}
+	st.Unresolved = unresolved(comments)
 	latest := map[string]string{}
 	seenAuthor := map[string]bool{}
 	var order []string

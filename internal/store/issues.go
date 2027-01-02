@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ type Issue struct {
 	State     string // open | closed | merged
 	IsPR      bool
 	Labels    []string
+	Assignees []string // names of who is responsible for it
 	Comments  int
 	CreatedAt time.Time
 	// BoardColumn is the board column id (0 = none yet) and BoardPos the
@@ -56,7 +59,8 @@ func (i *Issue) Status() string {
 const issueSelect = `SELECT i.id, i.repo_id, i.number, COALESCE(i.author_id,0), COALESCE(u.name,'deleted'), i.title, i.body, i.state, i.is_pr, i.labels,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.id), i.created_at, i.updated_at,
 	COALESCE(p.head_repo_id,0), COALESCE(hu.name || '/' || hr.name,''), COALESCE(p.head_branch,''), COALESCE(p.base_branch,''),
-	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), COALESCE(p.draft,0)=1, i.board_column, i.board_pos
+	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), COALESCE(p.draft,0)=1, i.board_column, i.board_pos,
+	(SELECT COALESCE(group_concat(x.name),'') FROM issue_assignees a JOIN users x ON x.id=a.user_id WHERE a.issue_id=i.id)
 	FROM issues i LEFT JOIN users u ON u.id=i.author_id
 	LEFT JOIN pull_requests p ON p.issue_id=i.id
 	LEFT JOIN repos hr ON hr.id=p.head_repo_id LEFT JOIN users hu ON hu.id=hr.owner_id
@@ -64,21 +68,32 @@ const issueSelect = `SELECT i.id, i.repo_id, i.number, COALESCE(i.author_id,0), 
 
 func scanIssue(sc interface{ Scan(...any) error }) (*Issue, error) {
 	var i Issue
-	var labels string
+	var labels, assignees string
 	var c, u int64
 	var pr PullRequest
 	if err := sc.Scan(&i.ID, &i.RepoID, &i.Number, &i.AuthorID, &i.Author, &i.Title, &i.Body, &i.State, &i.IsPR, &labels,
-		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &pr.Draft, &i.BoardColumn, &i.BoardPos); err != nil {
+		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &pr.Draft, &i.BoardColumn, &i.BoardPos, &assignees); err != nil {
 		return nil, notFound(err)
 	}
 	if labels != "" {
 		i.Labels = strings.Split(labels, ",")
+	}
+	if assignees != "" {
+		i.Assignees = sortedNames(strings.Split(assignees, ","))
 	}
 	i.CreatedAt, i.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
 	if i.IsPR {
 		i.PR = &pr
 	}
 	return &i, nil
+}
+
+// sortedNames sorts names without regard to case, and drops duplicates.
+func sortedNames(names []string) []string {
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
+	})
+	return slices.Compact(names)
 }
 
 func nextNumber(ctx context.Context, tx *sql.Tx, repoID int64) (int64, error) {
@@ -142,12 +157,18 @@ func (s *Store) IssueByNumber(ctx context.Context, repoID, number int64) (*Issue
 	return scanIssue(s.read.QueryRowContext(ctx, issueSelect+` WHERE i.repo_id=? AND i.number=?`, repoID, number))
 }
 
+// likeText escapes text for a pattern of LIKE … ESCAPE '\'.
+var likeText = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 type IssueFilter struct {
 	Limit, Offset int
 	PRs           bool   // list pull requests instead of issues
 	State         string // "" = all, open, closed (closed includes merged)
 	Query         string
-	NoBody        bool // leave Issue.Body empty: lists don't show it, and it can be large
+	Labels        []string // all of them
+	Assignee      string   // name
+	Unassigned    bool     // nobody is assigned
+	NoBody        bool     // leave Issue.Body empty: lists don't show it, and it can be large
 }
 
 func (f IssueFilter) where(repoID int64) (string, []any) {
@@ -164,10 +185,20 @@ func (f IssueFilter) where(repoID int64) (string, []any) {
 		if len(query) > 256 {
 			query = query[:256]
 		}
-		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
 		q += ` AND (i.title LIKE ? ESCAPE '\' OR i.body LIKE ? ESCAPE '\')`
-		like := "%" + esc + "%"
+		like := "%" + likeText.Replace(query) + "%"
 		args = append(args, like, like)
+	}
+	for _, l := range f.Labels {
+		q += ` AND ',' || i.labels || ',' LIKE ? ESCAPE '\'`
+		args = append(args, "%,"+likeText.Replace(l)+",%")
+	}
+	if f.Assignee != "" {
+		q += ` AND i.id IN (SELECT a.issue_id FROM issue_assignees a JOIN users x ON x.id=a.user_id WHERE x.name=?)`
+		args = append(args, f.Assignee)
+	}
+	if f.Unassigned {
+		q += ` AND NOT EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id=i.id)`
 	}
 	return q, args
 }
@@ -320,7 +351,14 @@ type Comment struct {
 	CreatedAt time.Time
 	EditedAt  time.Time // zero = never
 	EditedBy  string
+
+	ReplyTo    int64 // the comment that starts the thread this is a reply in, or 0
+	ResolvedAt time.Time
+	ResolvedBy string // who resolved the thread that this starts, "" if it is open
 }
+
+// StartsThread reports whether others can reply to c and resolve it.
+func (c *Comment) StartsThread() bool { return c.Path != "" && c.ReplyTo == 0 }
 
 // checkEmpty: only a verdict on a pull request says something without text.
 func (c *Comment) checkEmpty() error {
@@ -339,8 +377,8 @@ func (s *Store) AddComment(ctx context.Context, c *Comment) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		c.IssueID, c.AuthorID, c.Body, c.Review, c.Path, c.Line, c.CommitSHA, now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at,reply_to) VALUES (?,?,?,?,?,?,?,?,?)`,
+		c.IssueID, c.AuthorID, c.Body, c.Review, c.Path, c.Line, c.CommitSHA, now(), orNull(c.ReplyTo))
 	if err != nil {
 		return err
 	}
@@ -410,8 +448,9 @@ func (s *Store) Comment(ctx context.Context, issueID, id int64) (*Comment, error
 
 func (s *Store) comments(ctx context.Context, where string, args ...any) ([]Comment, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at,
-		c.edited_at, CASE WHEN c.edited_at>0 THEN COALESCE(e.name,'deleted') ELSE '' END
-		FROM comments c LEFT JOIN users u ON u.id=c.author_id LEFT JOIN users e ON e.id=c.edited_by WHERE `+where, args...)
+		c.edited_at, CASE WHEN c.edited_at>0 THEN COALESCE(e.name,'deleted') ELSE '' END,
+		COALESCE(c.reply_to,0), c.resolved_at, CASE WHEN c.resolved_at>0 THEN COALESCE(d.name,'deleted') ELSE '' END
+		FROM comments c LEFT JOIN users u ON u.id=c.author_id LEFT JOIN users e ON e.id=c.edited_by LEFT JOIN users d ON d.id=c.resolved_by WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -419,17 +458,31 @@ func (s *Store) comments(ctx context.Context, where string, args ...any) ([]Comm
 	var out []Comment
 	for rows.Next() {
 		var c Comment
-		var ts, edited int64
-		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts, &edited, &c.EditedBy); err != nil {
+		var ts, edited, resolved int64
+		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts, &edited, &c.EditedBy, &c.ReplyTo, &resolved, &c.ResolvedBy); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = time.Unix(ts, 0)
 		if edited > 0 {
 			c.EditedAt = time.Unix(edited, 0)
 		}
+		if resolved > 0 {
+			c.ResolvedAt = time.Unix(resolved, 0)
+		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ResolveThread marks the thread that a comment starts as resolved by a user, or
+// as open. It keeps who resolved it first.
+func (s *Store) ResolveThread(ctx context.Context, id, userID int64, resolved bool) error {
+	q, args := `UPDATE comments SET resolved_at=0, resolved_by=NULL WHERE id=?`, []any{id}
+	if resolved {
+		q, args = `UPDATE comments SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at=0`, []any{now(), userID, id}
+	}
+	_, err := s.db.ExecContext(ctx, q, args...)
+	return err
 }
 
 // DismissPRApprovals invalidates prior approval reviews on issueID (e.g. when

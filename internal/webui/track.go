@@ -49,6 +49,9 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 	if state == "all" {
 		f.State = ""
 	}
+	if err := forge.FilterIssues(p.Me, &f, q["label"], q.Get("assignee")); err != nil {
+		return err
+	}
 	total, err := u.F.Store.CountIssues(r.Context(), p.Repo.ID, f)
 	if err != nil {
 		return err
@@ -69,8 +72,36 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 		List   []*store.Issue
 		Total  int
 
+		Label     string // to filter by, and others that the URL asks for
+		AndLabels []string
+		Labels    []string // to choose from
+		Assignee  string
+		Assignees []string
+		Keep      template.URL // the filters, for links to other states
+
 		Suggest []suggestion
 	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list, Total: total}
+	if len(f.Labels) > 0 {
+		data.Label, data.AndLabels = f.Labels[0], f.Labels[1:]
+	}
+	data.Assignee = strings.TrimSpace(q.Get("assignee"))
+	if data.Labels, err = u.F.Store.IssueLabels(r.Context(), p.Repo.ID, prs); err != nil {
+		return err
+	}
+	if data.Assignees, err = u.F.Store.Assignees(r.Context(), p.Repo.ID, prs); err != nil {
+		return err
+	}
+	keep := url.Values{}
+	if f.Query != "" {
+		keep.Set("q", f.Query)
+	}
+	if len(f.Labels) > 0 {
+		keep["label"] = f.Labels
+	}
+	if data.Assignee != "" {
+		keep.Set("assignee", data.Assignee)
+	}
+	data.Keep = template.URL(keep.Encode())
 	if prs {
 		data.Suggest = u.suggestions(r.Context(), p)
 	}
@@ -82,6 +113,28 @@ type comment struct {
 	HTML template.HTML
 	Edit string // where to edit it, "" if the viewer may not
 	Form *commentForm
+
+	Suggest *forge.Suggestion // HTML is without it
+	Apply   bool              // the viewer may apply it: post it to To, and return to View
+	To      string
+	View    string
+
+	Thread  *threadForm // if it starts one
+	Replies []comment
+}
+
+// threadForm is what the viewer can do with a thread.
+type threadForm struct {
+	To, Repo string
+	View     string // where to return to
+	Reply    bool
+	Resolve  bool
+}
+
+func (c *comment) mayApply(t *threadForm) {
+	if c.Suggest != nil {
+		c.Apply, c.To, c.View = true, t.To, t.View
+	}
 }
 
 // commentForm replaces a comment while it is edited.
@@ -128,7 +181,8 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Issue     *store.Issue
 		View      string
 		Body      template.HTML
-		Comments  []comment
+		Comments  []comment       // replies are in them
+		Count     int             // with the replies
 		Status    *forge.PRStatus // nil if the commits are gone
 		Days      []commitDay
 		Diff      []diffFile
@@ -139,6 +193,8 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Watching  bool                  // the viewer is told of what happens here
 		AskOK     bool                  // may ask for reviews
 		Reviewers []string              // whom to suggest for that
+		MayAssign bool
+		Assign    []string // whom to suggest for that
 		Lanes     []forge.BoardLane
 		Lane      int64 // the column the issue is in
 
@@ -154,22 +210,66 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Resolve bool // the viewer may resolve its conflicts
 	}{page: p, Issue: i, View: view}
 	texts := []string{i.Body}
+	threads := forge.Threads(cs)
+	suggest := map[int64]*forge.Suggestion{}
+	for _, t := range threads {
+		if !isPR || t.Line <= 0 || !t.StartsThread() {
+			continue
+		}
+		for _, c := range append([]store.Comment{t.Comment}, t.Replies...) {
+			if s := forge.ParseSuggestion(c.Body); s != nil {
+				suggest[c.ID] = s
+			}
+		}
+	}
+	mayApply := len(suggest) > 0 && u.F.MayResolve(ctx, p.Me, i)
 	for _, c := range cs {
+		if s := suggest[c.ID]; s != nil {
+			c.Body = s.Rest
+		}
 		texts = append(texts, c.Body)
 	}
 	rendered := comments(u.resolver(r, p.Repo.Repo), texts...)
 	data.Body = rendered[0]
 	at := escapePath(fmt.Sprintf("%s/%s/%d", p.Repo.Path(), tab, i.Number))
 	editing, _ := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64)
+	html := map[int64]template.HTML{}
 	for n, c := range cs {
-		cm := comment{Comment: c, HTML: rendered[n+1]}
+		html[c.ID] = rendered[n+1]
+	}
+	data.Count = len(cs)
+	show := func(c store.Comment) comment {
+		cm := comment{Comment: c, HTML: html[c.ID], Suggest: suggest[c.ID]}
 		if u.F.MayEdit(p.Me, p.Repo.Access, &c) {
 			cm.Edit = fmt.Sprintf("%s?edit=%d#c%d", at, c.ID, c.ID)
 			if c.ID == editing && view == "" {
 				cm.Form = &commentForm{at, p.Repo.FullName()}
 			}
 		}
+		return cm
+	}
+	for _, t := range threads {
+		cm := show(t.Comment)
+		if isPR && t.StartsThread() {
+			cm.Thread = &threadForm{at, p.Repo.FullName(), view, p.Me != nil, u.F.MayResolveThread(p.Me, p.Repo.Access, i, &t.Comment)}
+		}
+		for _, c := range t.Replies {
+			cm.Replies = append(cm.Replies, show(c))
+		}
+		if mayApply && t.ResolvedBy == "" {
+			cm.mayApply(cm.Thread)
+			for n := range cm.Replies {
+				cm.Replies[n].mayApply(cm.Thread)
+			}
+		}
 		data.Comments = append(data.Comments, cm)
+	}
+	if view == "" {
+		if data.MayAssign = u.F.MayAssign(ctx, p.Me, p.Repo.Repo); data.MayAssign {
+			if data.Assign, err = u.F.SuggestedAssignees(ctx, p.Me, p.Repo.Repo, i); err != nil {
+				return err
+			}
+		}
 	}
 	if p.Me != nil {
 		if data.Watching, err = u.F.WatchesIssue(ctx, p.Me, i); err != nil {

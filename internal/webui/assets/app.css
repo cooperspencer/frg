@@ -257,7 +257,8 @@ h2+.facts{margin-top:0}
 .rvs li,.watch{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .watch{font-size:14px}
 .rvs li>span{min-width:0;overflow-wrap:anywhere}
-.ask{margin-top:10px}
+.ask{margin-top:10px}.selfie{margin-top:8px}
+.filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.filters select{width:auto;max-width:170px}
 .pair.ask>input{flex:1;min-width:0;width:100%}.pair.ask>.btn{height:34px}
 .langbar{display:block;width:100%;height:8px;border-radius:4px;overflow:hidden;margin:6px 0 10px;background:var(--bar)}
 .langs{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px}
@@ -374,6 +375,17 @@ mark{background:var(--sel);color:inherit;box-shadow:0 1px 0 var(--accent)}
 .cmedit{margin-left:auto;font-size:13px}
 .cm>.form{padding:14px 18px;border-top:1px solid var(--border)}
 .cm>.md{padding:14px 18px;border-top:1px solid var(--border)}
+.thread{border-left:3px solid var(--accent);padding-left:12px;margin-bottom:16px}
+.thread.done{border-color:var(--border)}
+.thread .cm{margin-bottom:8px}
+.thread summary{cursor:pointer}.thread>details>summary{font-size:14px}.thread>details[open]>summary{margin-bottom:8px}
+.sugg{padding:12px 18px;border-top:1px solid var(--border)}.sugg p{margin:0 0 6px}
+.sugg pre{margin:0 0 8px;overflow-x:auto;font:12.5px/20px var(--mono);tab-size:4;border-left:3px solid var(--green);padding:4px 0}
+.sugg pre span::before{content:"+ ";color:var(--green);user-select:none}.sugg pre span{padding-left:10px}
+.tacts summary{list-style:none}.tacts summary::before{content:none!important}
+.tacts{display:flex;flex-wrap:wrap;gap:8px}.tacts>.edit{margin:0}.tacts>.edit[open]{flex:1 1 100%;order:1}
+.cmrow .thread{margin:0;position:sticky;left:14px;width:min(760px,100cqw - 28px)}.cmrow .thread :is(.card,.form){position:static;width:auto}
+.cmrow .thread .cm{margin-bottom:8px}
 .cm-approve{border-color:var(--green)}.cm-changes{border-color:var(--red)}
 
 /* board */

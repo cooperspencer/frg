@@ -10,7 +10,7 @@
   <div class="acts"><button class="btn primary">Save</button></div>
 </form></details>{{end}}
 {{if $i.IsPR}}<nav class="tabs sub" aria-label="Pull request">
-  <a href="{{$url}}"{{if not .View}} aria-current="page"{{end}}>Conversation{{if .Comments}}<b>{{len .Comments}}</b>{{end}}</a>
+  <a href="{{$url}}"{{if not .View}} aria-current="page"{{end}}>Conversation{{with .Count}}<b>{{.}}</b>{{end}}</a>
   <a href="{{$url}}/commits"{{if eq .View "commits"}} aria-current="page"{{end}}>Commits{{with .Status}}<b>{{len .Commits}}</b>{{end}}</a>
   <a href="{{$url}}/files"{{if eq .View "files"}} aria-current="page"{{end}}>Files{{with .Status}}<b>{{len .Files}}</b>{{end}}</a>
   <a href="{{$url}}/pipelines"{{if eq .View "pipelines"}} aria-current="page"{{end}}>Pipelines</a>
@@ -46,16 +46,16 @@
     <button class="btn primary" name="event" value="comment">Comment</button></div>
   </form></details>
   <template data-line-form><tr class="cmrow"><td colspan="4"><form method="post" action="{{$url}}/comment" class="form" enctype="multipart/form-data">
-    <input type="hidden" name="path"><input type="hidden" name="line">
+    <input type="hidden" name="path"><input type="hidden" name="line"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
     {{template "editor" dict "Repo" .Repo.FullName "Label" "Comment on this line" "Rows" 4 "Required" true "Files" true}}
-    <div class="acts"><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Comment</button></div></form></td></tr></template>{{end}}
+    <div class="acts"><button type="button" class="btn" data-suggest>Suggest a change</button><button type="button" class="btn" data-cancel>Cancel</button><button class="btn primary">Comment</button></div></form></td></tr></template>{{end}}
   {{template "filelist" .Diff}}{{template "diff" .Diff}}{{end}}
 {{else}}
 <div class="cols">
 <div class="maincol">
   <article class="card cm"><header>{{template "avatar" $i.Author}}<b>{{$i.Author}}</b> <span class="meta">{{template "time" $i.CreatedAt}}</span></header>
   <div class="md">{{if $i.Body}}{{.Body}}{{else}}<p class="none">No description.</p>{{end}}</div></article>
-  {{range .Comments}}{{template "comment" .}}{{end}}
+  {{range .Comments}}{{template "thread" .}}{{end}}
   {{if and .Status .Status.Reports}}
   <section class="card pad reports">
     <p><b>Reports</b></p>
@@ -103,6 +103,7 @@
   <h2>Reviews</h2>
   {{if or .Approvals .Changes .Waiting}}<ul class="facts rvs">{{range .Approvals}}<li><span><span class="ok-t">{{.}}</span> approved</span></li>{{end}}{{range .Changes}}<li><span><span class="bad-t">{{.}}</span> requested changes</span>{{if and $.AskOK (ne . $.Me.Name) (not (has $.Status.Waiting .))}}<form method="post" action="{{$url}}/ask-review"><input type="hidden" name="reviewers" value="{{.}}"><button class="btn sm" aria-label="Ask {{.}} again">Ask again</button></form>{{end}}</li>{{end}}
   {{range .Waiting}}<li><span>Waiting for <b>{{.}}</b></span>{{if $.Repo.CanWrite}}<form method="post" action="{{$url}}/withdraw-review"><input type="hidden" name="user" value="{{.}}"><button class="btn sm" aria-label="No longer ask {{.}}">Withdraw</button></form>{{end}}</li>{{end}}</ul>{{else}}<p class="none">None yet.</p>{{end}}
+  {{with .Unresolved}}<p class="meta">{{plural . "open thread"}}</p>{{end}}
   {{if $.AskOK}}<form method="post" action="{{$url}}/ask-review" class="pair ask"><input name="reviewers" required autocomplete="off" autocapitalize="off" list="reviewers" placeholder="Name" aria-label="Who should review this"><button class="btn">Ask for review</button></form>
   {{if $.Reviewers}}<datalist id="reviewers">{{range $.Reviewers}}<option value="{{.}}">{{end}}</datalist>{{end}}{{end}}
   <div id="checks" data-ci="{{.HeadSHA}}"><h2><a href="{{$url}}/pipelines">Checks</a></h2>
@@ -113,8 +114,13 @@
   {{if .Links}}<h2>{{if $i.IsPR}}Issues{{else}}Pull requests{{end}}</h2><ul class="facts">{{range .Links}}<li>{{template "state" .}} <a href="{{path (printf "%s/%s/%d" $.Repo.Path (or (and $i.IsPR "issues") "pulls") .Number)}}">#{{.Number}} {{.Title}}</a>{{with .Note}}<br><span class="meta">{{.}}</span>{{end}}</li>{{end}}</ul>{{end}}
   {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}
   {{if .Lanes}}<h2>Board</h2><form method="post" action="{{$url}}/move" class="pair"><select name="column" aria-label="Column">{{range .Lanes}}<option value="{{.Column.ID}}"{{if eq .Column.ID $.Lane}} selected{{end}}>{{.Column.Name}}</option>{{end}}</select><button class="btn">Move</button></form>{{end}}
+  <h2>Assignees</h2>
+  {{if $i.Assignees}}<ul class="facts rvs">{{range $i.Assignees}}<li><b>{{.}}</b>{{if or $.MayAssign (and $.Me (eq . $.Me.Name))}}<form method="post" action="{{$url}}/assign"><input type="hidden" name="remove" value="{{.}}"><button class="btn sm" aria-label="Unassign {{.}}">Unassign</button></form>{{end}}</li>{{end}}</ul>{{else}}<p class="none">Nobody.</p>{{end}}
+  {{if .MayAssign}}<form method="post" action="{{$url}}/assign" class="pair ask"><input name="add" required autocomplete="off" autocapitalize="off" list="assignees" placeholder="Name" aria-label="Whom to assign"><button class="btn">Assign</button></form>
+  <datalist id="assignees">{{range .Assign}}<option value="{{.}}">{{end}}</datalist>
+  {{if not (has $i.Assignees .Me.Name)}}<form method="post" action="{{$url}}/assign" class="selfie"><button class="btn sm" name="add" value="@me">Assign to me</button></form>{{end}}{{end}}
   <h2>Labels</h2>
-  <p>{{range $i.Labels}}<span class="label {{hue .}}">{{.}}</span>{{else}}<span class="none">None.</span>{{end}}</p>
+  <p>{{range $i.Labels}}<a class="label {{hue .}}" href="{{path $.Repo.Path}}/{{if $i.IsPR}}pulls{{else}}issues{{end}}?label={{.}}">{{.}}</a>{{else}}<span class="none">None.</span>{{end}}</p>
   {{if .Me}}<h2>Notifications</h2>
   <form method="post" action="{{$url}}/watch" class="watch">{{if .Watching}}<span>You're notified of activity here.</span><button class="btn sm">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><span>You're only notified when mentioned.</span><button class="btn sm">Watch</button>{{end}}</form>{{end}}
 </aside>
