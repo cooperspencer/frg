@@ -138,6 +138,7 @@ type issueState struct {
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string
+	watching bool // the user is told of what happens here
 
 	diffCache string
 	diffTheme *Theme
@@ -154,7 +155,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
 	conv.onFocus = s.renderConversationCached
 	s.conv = conv
-	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}}
+	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"w", "watch/unwatch"}}
 	if i.IsPR {
 		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
@@ -252,6 +253,9 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 			}
 			sub += st.Subtle.Render(" · ") + st.Accent.Render(head) + st.Subtle.Render(" → ") + st.Accent.Render(is.PR.BaseBranch)
 		}
+		if s.watching {
+			sub += st.Faint.Render(" · watching")
+		}
 		return line + "\n" + sub
 	}
 	return p
@@ -273,6 +277,7 @@ func (s *issueState) reload() {
 	if i, err := s.ctx.F.Store.IssueByNumber(s.ctx.Ctx, s.repo.ID, s.issue.Number); err == nil {
 		s.issue = i
 	}
+	s.watching, _ = s.ctx.F.WatchesIssue(s.ctx.Ctx, s.ctx.User, s.issue)
 	s.comments, _ = s.ctx.F.Store.Comments(s.ctx.Ctx, s.issue.ID)
 	texts := []string{s.issue.Body}
 	for _, c := range s.comments {
@@ -608,7 +613,7 @@ func (s *issueState) askForReviews() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLACmMvVRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLwACmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -694,6 +699,13 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 				}
 				return tea.Sequence(pop, toast("labels updated")), nil
 			})), true
+	case "w":
+		s.ensureLoaded()
+		on, msg := !s.watching, "watching this"
+		if !on {
+			msg = "unwatched: only notified when mentioned"
+		}
+		return do(func() error { return f.WatchIssue(c, u, r, i, on) }, msg, refreshCmd), true
 	case "x":
 		next := "closed"
 		if i.State == "closed" {

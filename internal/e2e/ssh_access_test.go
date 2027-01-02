@@ -23,7 +23,7 @@ func startSSH(t *testing.T, mutate func(*config.Config)) (*forge.Forge, string) 
 	t.Helper()
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, cfg)
 	mutate(cfg)
 	f, err := forge.New(cfg, zerolog.Nop())
 	if err != nil {
@@ -33,7 +33,7 @@ func startSSH(t *testing.T, mutate func(*config.Config)) (*forge.Forge, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	t.Cleanup(func() { srv.Shutdown(context.Background()); f.Close() })
 	for i := 0; i < 50; i++ {
 		if c, err := net.Dial("tcp", cfg.SSH.Listen); err == nil {

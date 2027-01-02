@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/cooperspencer/frg/internal/refs"
@@ -58,7 +59,7 @@ func (f *Forge) ResolveRefs(ctx context.Context, actor *store.User, r *store.Rep
 // resolveIn is for references to r, which is other than that of the text or not.
 func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, other bool, rs []refs.Ref, out map[refs.Ref]RefTarget) error {
 	var numbers, runs []int64
-	var commits []string
+	var commits, users []string
 	for _, ref := range rs {
 		switch {
 		case ref.Number != 0:
@@ -67,6 +68,8 @@ func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, other bool, rs []r
 			runs = append(runs, ref.Run)
 		case ref.Commit != "":
 			commits = append(commits, ref.Commit)
+		case ref.User != "":
+			users = append(users, ref.User)
 		}
 	}
 	issues, err := f.Store.IssueTitles(ctx, r.ID, numbers)
@@ -78,6 +81,10 @@ func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, other bool, rs []r
 		return err
 	}
 	shas, err := f.Git(r).FindCommits(ctx, commits)
+	if err != nil {
+		return err
+	}
+	names, err := f.Store.UserNames(ctx, users)
 	if err != nil {
 		return err
 	}
@@ -96,6 +103,8 @@ func (f *Forge) resolveIn(ctx context.Context, r *store.Repo, other bool, rs []r
 			out[ref] = RefTarget{Path: fmt.Sprintf("%s/runs/%d", at, ref.Run), Text: strings.TrimSpace(fmt.Sprintf("%s run #%d", repo, ref.Run))}
 		} else if sha := shas[ref.Commit]; sha != "" {
 			out[ref] = RefTarget{Path: at + "/commit/" + sha, Text: strings.TrimPrefix(repo+"@"+shortSHA(sha), "@")}
+		} else if n := slices.IndexFunc(names, func(n string) bool { return strings.EqualFold(n, ref.User) }); n >= 0 {
+			out[ref] = RefTarget{Path: "/" + names[n], Text: "@" + names[n]}
 		} else if ref == (refs.Ref{Repo: ref.Repo}) {
 			out[ref] = RefTarget{Path: at, Text: r.FullName()}
 		}

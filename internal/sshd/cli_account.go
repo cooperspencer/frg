@@ -559,7 +559,7 @@ func (x *userAddKeyCmd) Run(c *CLI) error {
 type userProfileCmd struct {
 	FullName           *string `name:"full-name" help:"Full display name."`
 	Email              *string `help:"Email address."`
-	EmailNotifications string  `name:"email-notifications" enum:"true,false,on,off," default:"" placeholder:"on|off" help:"Receive email notifications for watched repositories and review requests."`
+	EmailNotifications string  `name:"email-notifications" enum:"true,false,on,off," default:"" placeholder:"on|off" help:"Get what is in your inbox by email, too."`
 }
 
 func (x *userProfileCmd) Run(c *CLI) error {
@@ -887,7 +887,11 @@ func (notifListCmd) Run(c *CLI) error {
 		if !e.Read {
 			mark = "*"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", mark, ts(e.CreatedAt), e.Repo, e.Summary)
+		you := ""
+		if e.Reason == store.ReasonMentioned {
+			you = " (mentions you)"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s%s\n", mark, ts(e.CreatedAt), e.Repo, e.Summary, you)
 	}
 	return w.Flush()
 }

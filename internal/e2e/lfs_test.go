@@ -197,12 +197,12 @@ func TestLFS(t *testing.T) {
 	}
 
 	// SSH: git-lfs-authenticate hands out a token for that repo only
-	f.Cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, f.Cfg)
 	srv, err := sshd.New(f)
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	signer, _ := newKey(t, t.TempDir(), "id")
 	if err := f.AddKey(ctx, e.admin, string(gossh.MarshalAuthorizedKey(signer.PublicKey()))); err != nil {

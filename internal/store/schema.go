@@ -1435,4 +1435,16 @@ CREATE TABLE review_requests (
 ) WITHOUT ROWID;
 CREATE INDEX review_requests_user ON review_requests(user_id);
 `,
+	// 62: who watches a single issue or pull request (1: mentioned there, or
+	// asked for it), or doesn't any more (0). Why somebody was notified.
+	`
+CREATE TABLE issue_watches (
+	issue_id INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+	user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	watching INTEGER NOT NULL,
+	PRIMARY KEY (issue_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX issue_watches_user ON issue_watches(user_id);
+ALTER TABLE notifications ADD COLUMN reason TEXT NOT NULL DEFAULT '';
+`,
 }

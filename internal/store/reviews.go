@@ -111,7 +111,7 @@ func (s *Store) RequestReviews(ctx context.Context, i *Issue, actorID int64, use
 		return nil, err
 	}
 	for _, id := range ids {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO notifications(user_id,event_id) VALUES (?,?)`, id, event); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO notifications(user_id,event_id,reason) VALUES (?,?,?)`, id, event, ReasonReview); err != nil {
 			return nil, err
 		}
 	}

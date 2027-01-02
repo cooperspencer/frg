@@ -266,7 +266,8 @@ func (f *Forge) retargetStack(ctx context.Context, r *store.Repo, merged *store.
 	}
 	for _, p := range prs {
 		// the event first: once retargeted, the pull request isn't found here again
-		if err := f.Store.RecordChangeEvent(ctx, c.ID, r.ID, c.ActorID, "pr", fmt.Sprintf("PR #%d now targets %s (#%d, which it was stacked on, was merged)", p.Number, merged.PR.BaseBranch, merged.Number)); err != nil {
+		if err := f.Store.RecordIssueEvent(ctx, store.IssueEvent{ChangeID: c.ID, RepoID: r.ID, ActorID: c.ActorID, IssueID: p.ID, Kind: "pr",
+			Summary: fmt.Sprintf("PR #%d now targets %s (#%d, which it was stacked on, was merged)", p.Number, merged.PR.BaseBranch, merged.Number)}); err != nil {
 			return err
 		}
 		f.step("stack event")

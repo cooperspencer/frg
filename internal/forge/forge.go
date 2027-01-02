@@ -1178,7 +1178,7 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 	if err != nil {
 		return nil, err
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "issue", fmt.Sprintf("%s opened issue #%d: %s", actor.Name, i.Number, i.Title))
+	f.issueEvent(ctx, actor, i, "issue", fmt.Sprintf("%s opened issue #%d: %s", actor.Name, i.Number, i.Title), i.Body)
 	f.issueWebhook(ctx, r, i, "opened", actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issues:%d", r.ID))
 	return i, nil
@@ -1224,7 +1224,7 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 	if err != nil {
 		return nil, err
 	}
-	f.Store.RecordEvent(ctx, base.ID, actor.ID, "pr", fmt.Sprintf("%s opened PR #%d: %s", actor.Name, i.Number, i.Title))
+	f.issueEvent(ctx, actor, i, "pr", fmt.Sprintf("%s opened PR #%d: %s", actor.Name, i.Number, i.Title), i.Body)
 	if err := f.syncPR(ctx, base, i, head, sha, store.RefChange{ActorID: actor.ID}); err != nil {
 		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", i.Number).Msg("new pull request")
 	}
@@ -1304,7 +1304,7 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	if i.IsPR {
 		what = "PR"
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "comment", fmt.Sprintf("%s %s %s #%d", actor.Name, kind, what, i.Number))
+	f.issueEvent(ctx, actor, i, "comment", fmt.Sprintf("%s %s %s #%d", actor.Name, kind, what, i.Number), c.Body)
 	f.commentWebhook(ctx, r, i, c, actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
@@ -1347,7 +1347,7 @@ func (f *Forge) SetIssueState(ctx context.Context, actor *store.User, r *store.R
 	if state == "open" {
 		verb = "reopened"
 	}
-	f.Store.RecordEvent(ctx, r.ID, actor.ID, "issue", fmt.Sprintf("%s %s #%d", actor.Name, verb, i.Number))
+	f.issueEvent(ctx, actor, i, "issue", fmt.Sprintf("%s %s #%d", actor.Name, verb, i.Number), "")
 	f.issueWebhook(ctx, r, i, verb, actor.Name)
 	if i.IsPR && state == "open" {
 		f.refreshPRMergeResult(ctx, r, i, actor.ID)
@@ -1386,6 +1386,7 @@ func (f *Forge) EditIssue(ctx context.Context, actor *store.User, r *store.Repo,
 	if err := f.Store.UpdateIssue(ctx, i, actor.ID); err != nil {
 		return err
 	}
+	f.editedMentions(ctx, actor, i, cur.Body, i.Body)
 	f.Broker.Publish(fmt.Sprintf("issue:%d", i.ID))
 	return nil
 }

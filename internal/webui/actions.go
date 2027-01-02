@@ -230,6 +230,10 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", id)
+	case action == "watch":
+		if err := u.F.WatchIssue(ctx, me, rp, i, r.PostFormValue("on") != ""); err != nil {
+			return err
+		}
 	case action == "move" && !i.IsPR:
 		if err := u.moveCard(r, rp, i); err != nil {
 			return err

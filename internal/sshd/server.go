@@ -205,7 +205,12 @@ func (s *Server) ListenAndServe() error {
 	if err != nil {
 		return err
 	}
-	err = s.srv.Serve(&boundedListener{Listener: ln, maxTotal: maxSSHConns, maxPerIP: maxSSHConnsPerIP, perIP: map[string]int{}})
+	return s.Serve(ln)
+}
+
+// Serve is ListenAndServe on a listener that is open already. It closes it.
+func (s *Server) Serve(ln net.Listener) error {
+	err := s.srv.Serve(&boundedListener{Listener: ln, maxTotal: maxSSHConns, maxPerIP: maxSSHConnsPerIP, perIP: map[string]int{}})
 	if errors.Is(err, ssh.ErrServerClosed) {
 		return nil
 	}

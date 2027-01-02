@@ -8,13 +8,14 @@ import (
 	"strings"
 )
 
-// Ref is a reference to something in a repository. One of Number, Run and
-// Commit is set, or none for the repository itself, which only URLs refer to.
+// Ref is a reference to something in a repository. One of Number, Run,
+// Commit and User is set, or none for the repository itself, which only URLs refer to.
 type Ref struct {
 	Repo   string // owner/name, "" for the repository the text belongs to
 	Number int64  // of an issue or pull request: #12, owner/name#12
 	Run    int64  // of a pipeline run: run #34, pipeline #34
 	Commit string // at least 7 digits of its hash: 1a2b3c4, owner/name@1a2b3c4
+	User   string // or organization: @name
 }
 
 // Match is a reference in a text, at text[Start:End].
@@ -58,6 +59,11 @@ func Find(text, site string) []Match {
 			continue // #0, or a word like "defaced"
 		}
 		out = append(out, Match{Ref: r, Start: m[2], End: m[3]})
+	}
+	for _, m := range findMentions(text) {
+		if !slices.ContainsFunc(urls, func(u []int) bool { return m[0] < u[1] && m[1] > u[0] }) {
+			out = append(out, Match{Ref: Ref{User: text[m[0]+1 : m[1]]}, Start: m[0], End: m[1]})
+		}
 	}
 	slices.SortFunc(out, func(a, b Match) int { return cmp.Compare(a.Start, b.Start) })
 	return out

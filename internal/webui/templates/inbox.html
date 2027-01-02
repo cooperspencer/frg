@@ -6,6 +6,6 @@
 <h2>Notifications</h2>{{end}}
 {{if .Events}}<ul class="list">{{range .Events}}<li class="row{{if not .Read}} unread{{end}}">
   <span class="dot{{if not .Read}} dot-new{{end}}">{{if not .Read}}<span class="sr">unread</span>{{end}}</span>
-  <span class="grow">{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>
-{{else}}<p class="empty">Nothing yet. What happens in the repositories you watch shows up here, and who asks for your review.</p>{{end}}
+  <span class="grow">{{event .}}{{if eq .Reason "mentioned"}} <span class="pill">mentioned you</span>{{end}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>
+{{else}}<p class="empty">Nothing yet. What happens in the repositories you watch and in your conversations shows up here, and who mentions you or asks for your review.</p>{{end}}
 {{end}}

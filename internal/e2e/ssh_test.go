@@ -23,13 +23,17 @@ import (
 	gossh "golang.org/x/crypto/ssh"
 )
 
-func freePort(t *testing.T) string {
+// listenSSH opens the port of the SSH server and configures it. It stays open
+// until the server takes it over, so that nothing else can get it meanwhile.
+func listenSSH(t *testing.T, cfg *config.Config) net.Listener {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	return l.Addr().String()
+	t.Cleanup(func() { l.Close() })
+	cfg.SSH.Listen = l.Addr().String()
+	return l
 }
 
 func newKey(t *testing.T, dir, name string) (gossh.Signer, string) {
@@ -52,7 +56,7 @@ func TestSSH(t *testing.T) {
 	}
 	cfg := config.Default()
 	cfg.DataDir = t.TempDir()
-	cfg.SSH.Listen = freePort(t)
+	sshLn := listenSSH(t, cfg)
 	cfg.SSH.PublicAddr = cfg.SSH.Listen
 	f, err := forge.New(cfg, zerolog.Nop())
 	if err != nil {
@@ -63,7 +67,7 @@ func TestSSH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go srv.ListenAndServe()
+	go srv.Serve(sshLn)
 	defer srv.Shutdown(context.Background())
 
 	keys := t.TempDir()

@@ -136,7 +136,7 @@ Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
@@ -194,6 +194,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   API, branch protection included.
 - Pictures and other files in issues, pull requests and comments: choose them under the text, or paste or drop them
   into it. Comments can be edited, too. See [Files in issues and comments](#files-in-issues-and-comments).
+- Mention people with `@name`, and follow or leave a single conversation. See
+  [Mentions and notifications](#mentions-and-notifications).
 - Ask people to review a pull request, and see in your inbox which ones wait for you. See
   [Asking for reviews](#asking-for-reviews).
 - Conflicts of a pull request can be resolved on its page, without JavaScript too. See
@@ -229,6 +231,7 @@ ssh -p 23231 host 'issue move acme/api 12 "In progress"'
 ssh -p 23231 host 'issue edit -t "Crash on first start" acme/api 12'    # also: pr edit
 ssh -p 23231 host issue upload acme/api shot.png < shot.png      # prints the Markdown that shows it, for a comment
 ssh -p 23231 host 'issue edit-comment -b "Better text" acme/api 12 345'   # issue view shows the IDs of the comments
+ssh -p 23231 host issue watch acme/api 12 off                    # no more notifications of it, except when mentioned
 ssh -p 23231 host 'board view acme/api'
 ssh -p 23231 host repo branch acme/api hotfix v1.2.0              # new branch from a tag (or branch/commit)
 ssh -p 23231 host 'repo tag -m "Stable" acme/api v1.3.0 main'    # annotated tag; without -m lightweight
@@ -1330,6 +1333,21 @@ everything; the comment then says that it was edited, and by whom.
   limit). People without write access can upload 100 files or 100 MB to a repository. `attachments.enabled: false` stops
   uploads; files that are there stay.
 
+### Mentions and notifications
+
+Your inbox, and your email [if you turned that on](#email-notifications), has
+
+- what happens in the issues and pull requests you take part in: because you wrote them or a comment, were asked for a
+  review, or were mentioned. You hear of comments, reviews, closing, reopening and merging, but not of every push.
+- who mentions you. Write `@name` in a description or comment to tell somebody. That works for those who can read the
+  repository. Names in code and quotes don't count, and a text notifies at most 20 people. If you add a name by editing,
+  that person is told once.
+- who asks you for a review, and everything in the repositories you watch.
+
+Each event is there once, even if several reasons apply. *Unwatch* an issue or pull request to only hear of it when
+somebody mentions you, and *Watch* one that you don't take part in: beside it in the web UI, `w` in the TUI,
+`issue watch acme/api 12 [off]` (or `pr watch`) over SSH and `PUT`/`DELETE …/issues/{n}/watch` in the API.
+
 ### Asking for reviews
 
 The author of an open pull request and everyone with write access can ask people to review it. Those need write
@@ -1509,7 +1527,7 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
 Optional and **disabled by default** (`smtp.enabled: false`). When disabled, frg starts no SMTP
 workers and uses no extra resources.
 
-To enable outbound email notifications for watched repositories and review requests, configure `smtp:` in `frg.yaml`
+To send what is in people's [inboxes](#mentions-and-notifications) by email, too, configure `smtp:` in `frg.yaml`
 (or the `FRG_SMTP_*` environment variables):
 
 ```yaml
@@ -1525,7 +1543,7 @@ smtp:
 
 Users opt in per account (off by default) once they have an email address configured:
 
-- **Web UI**: *Settings → Profile* → **Email notifications for watched repositories and review requests**
+- **Web UI**: *Settings → Profile* → **Send what is in my inbox by email, too**
 - **TUI**: *Home → Account* → `e` (Edit profile) → **Email notifications**
 - **SSH CLI**: `ssh host user profile --email you@example.com --email-notifications on` or
   `ssh host notifications email on|off`

@@ -105,6 +105,8 @@
   {{if .Lanes}}<h2>Board</h2><form method="post" action="{{$url}}/move" class="pair"><select name="column" aria-label="Column">{{range .Lanes}}<option value="{{.Column.ID}}"{{if eq .Column.ID $.Lane}} selected{{end}}>{{.Column.Name}}</option>{{end}}</select><button class="btn">Move</button></form>{{end}}
   <h2>Labels</h2>
   <p>{{range $i.Labels}}<span class="label {{hue .}}">{{.}}</span>{{else}}<span class="none">None.</span>{{end}}</p>
+  {{if .Me}}<h2>Notifications</h2>
+  <form method="post" action="{{$url}}/watch" class="watch">{{if .Watching}}<span>You're notified of activity here.</span><button class="btn sm">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><span>You're only notified when mentioned.</span><button class="btn sm">Watch</button>{{end}}</form>{{end}}
 </aside>
 </div>
 {{end}}

@@ -75,7 +75,7 @@ func NewHome(ctx *Ctx) Page {
 
 	if ctx.User != nil {
 		notif := &Tab{Name: "Inbox", List: NewList(st, Column{Title: "", Width: 1}, Column{Title: "REPOSITORY", Width: 24}, Column{Title: "EVENT", Flex: 1}, Column{Title: "WHEN", Width: 10, Right: true})}
-		notif.List.Empty = "No notifications. Watch a repository (w) to get notified about its activity."
+		notif.List.Empty = "No notifications. You get them for your conversations and mentions, and for repositories you watch (w)."
 		notif.Load = func() []Row {
 			evs, _ := f.Notifications(c, ctx.User, 200)
 			var rows []Row
@@ -84,7 +84,11 @@ func NewHome(ctx *Ctx) Page {
 				if !e.Read {
 					dot = st.Label.Render("●")
 				}
-				rows = append(rows, Row{Cols: []string{dot, st.Accent.Render(e.Repo), SanitizeLine(e.Summary), st.Faint.Render(ago(e.CreatedAt))}, Data: e})
+				what := SanitizeLine(e.Summary)
+				if e.Reason == store.ReasonMentioned {
+					what = st.Label.Render("@you ") + what
+				}
+				rows = append(rows, Row{Cols: []string{dot, st.Accent.Render(e.Repo), what, st.Faint.Render(ago(e.CreatedAt))}, Data: e})
 			}
 			return rows
 		}
@@ -376,7 +380,7 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(NewForm(ctx, "Edit profile", []*Field{
 				{Label: "Full name", Value: u.FullName},
 				{Label: "Email", Value: u.Email, Hint: "used for merge commits, SSH signature verification and email notifications"},
-				{Label: "Email notifications", Checkbox: true, Value: fmt.Sprint(u.EmailNotifications), Placeholder: "Send email for watched repositories and review requests", Hint: "requires an email address above"},
+				{Label: "Email notifications", Checkbox: true, Value: fmt.Sprint(u.EmailNotifications), Placeholder: "Send what is in my inbox by email, too", Hint: "requires an email address above"},
 			}, func(v map[string]string) (tea.Cmd, error) {
 				on := v["Email notifications"] == "true"
 				if err := f.UpdateAccount(c, u, u, v["Full name"], v["Email"], &on); err != nil {

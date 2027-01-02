@@ -26,6 +26,7 @@ type issueCmds struct {
 	Close  issueStateCmd `cmd:"" help:"Close an issue or pull request."`
 	Reopen issueStateCmd `cmd:"" help:"Reopen an issue or pull request."`
 	Label  issueLabelCmd `cmd:"" help:"Set labels."`
+	Watch  issueWatchCmd `cmd:"" help:"Be notified of what happens in an issue or pull request (or no longer: off)."`
 	Move   issueMoveCmd  `cmd:"" help:"Move an issue on the board (column name or 1-based position)."`
 }
 
@@ -35,6 +36,7 @@ type prCmds struct {
 	View          issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
 	Edit          issueEditCmd       `cmd:"" help:"Change the title or description."`
 	Diff          prDiffCmd          `cmd:"" help:"Print the diff."`
+	Watch         issueWatchCmd      `cmd:"" help:"Be notified of what happens in a pull request (or no longer: off)."`
 	Approve       issueCommentCmd    `cmd:"" help:"Approve."`
 	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
 	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
@@ -361,6 +363,23 @@ func (x *issueStateCmd) Run(c *CLI) error {
 	}
 	fmt.Fprintf(c.Out, "#%d %s\n", i.Number, x.state)
 	return nil
+}
+
+type issueWatchCmd struct {
+	Repo   string `arg:"" help:"owner/name"`
+	Number string `arg:""`
+	Off    string `arg:"" optional:"" enum:"off," default:"" help:"off: only hear of it when mentioned."`
+}
+
+func (x *issueWatchCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	return c.F.WatchIssue(c.Ctx, c.User, r, i, x.Off != "off")
 }
 
 type issueLabelCmd struct {
