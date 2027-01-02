@@ -198,13 +198,8 @@ func (p *boardPane) key(k string) (tea.Cmd, bool) {
 			return toastErr(fmt.Errorf("new issues start open: pick another column")), true
 		}
 		col := lane.Column
-		return push(NewForm(p.ctx, fmt.Sprintf("New issue in %s › %s", r.FullName(), col.Name),
-			[]*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}},
-			func(v map[string]string) (tea.Cmd, error) {
-				i, err := f.CreateIssue(c, u, r, v["Title"], v["Description"])
-				if err != nil {
-					return nil, err
-				}
+		return push(newIssueForm(p.ctx, r, fmt.Sprintf("New issue in %s › %s", r.FullName(), col.Name),
+			func(i *store.Issue) (tea.Cmd, error) {
 				// place it at the top of the chosen column (the first
 				// column already shows new issues on top)
 				if err := f.MoveCard(c, u, r, i, col.ID, 0); err != nil && !errors.Is(err, forge.ErrForbidden) {
@@ -468,6 +463,9 @@ func (p *boardPane) renderCard(i *store.Issue, w int, selected bool, color theme
 		who = st.Faint.Render("closed " + ago(i.UpdatedAt))
 	}
 	meta = append(meta, who)
+	if len(i.Assignees) > 0 {
+		meta = append(meta, st.Accent.Render("→ "+strings.Join(i.Assignees, ", ")))
+	}
 	if i.Comments > 0 {
 		meta = append(meta, st.Faint.Render(fmt.Sprintf("💬%d", i.Comments)))
 	}

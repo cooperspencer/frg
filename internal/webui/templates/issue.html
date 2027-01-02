@@ -114,8 +114,13 @@
   {{if .Links}}<h2>{{if $i.IsPR}}Issues{{else}}Pull requests{{end}}</h2><ul class="facts">{{range .Links}}<li>{{template "state" .}} <a href="{{path (printf "%s/%s/%d" $.Repo.Path (or (and $i.IsPR "issues") "pulls") .Number)}}">#{{.Number}} {{.Title}}</a>{{with .Note}}<br><span class="meta">{{.}}</span>{{end}}</li>{{end}}</ul>{{end}}
   {{if or .Below .Above}}<h2>Stack</h2><ul class="facts">{{range .Below}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}<li><b>#{{$i.Number}} this one</b></li>{{range .Above}}<li><a href="{{path (printf "%s/pulls/%d" $.Repo.Path .Number)}}">#{{.Number}} {{.Title}}</a></li>{{end}}</ul>{{if .Below}}<p class="meta">Merge them from the top.</p>{{end}}{{end}}
   {{if .Lanes}}<h2>Board</h2><form method="post" action="{{$url}}/move" class="pair"><select name="column" aria-label="Column">{{range .Lanes}}<option value="{{.Column.ID}}"{{if eq .Column.ID $.Lane}} selected{{end}}>{{.Column.Name}}</option>{{end}}</select><button class="btn">Move</button></form>{{end}}
+  <h2>Assignees</h2>
+  {{if $i.Assignees}}<ul class="facts rvs">{{range $i.Assignees}}<li><b>{{.}}</b>{{if or $.MayAssign (and $.Me (eq . $.Me.Name))}}<form method="post" action="{{$url}}/assign"><input type="hidden" name="remove" value="{{.}}"><button class="btn sm" aria-label="Unassign {{.}}">Unassign</button></form>{{end}}</li>{{end}}</ul>{{else}}<p class="none">Nobody.</p>{{end}}
+  {{if .MayAssign}}<form method="post" action="{{$url}}/assign" class="pair ask"><input name="add" required autocomplete="off" autocapitalize="off" list="assignees" placeholder="Name" aria-label="Whom to assign"><button class="btn">Assign</button></form>
+  <datalist id="assignees">{{range .Assign}}<option value="{{.}}">{{end}}</datalist>
+  {{if not (has $i.Assignees .Me.Name)}}<form method="post" action="{{$url}}/assign" class="selfie"><button class="btn sm" name="add" value="@me">Assign to me</button></form>{{end}}{{end}}
   <h2>Labels</h2>
-  <p>{{range $i.Labels}}<span class="label {{hue .}}">{{.}}</span>{{else}}<span class="none">None.</span>{{end}}</p>
+  <p>{{range $i.Labels}}<a class="label {{hue .}}" href="{{path $.Repo.Path}}/{{if $i.IsPR}}pulls{{else}}issues{{end}}?label={{.}}">{{.}}</a>{{else}}<span class="none">None.</span>{{end}}</p>
   {{if .Me}}<h2>Notifications</h2>
   <form method="post" action="{{$url}}/watch" class="watch">{{if .Watching}}<span>You're notified of activity here.</span><button class="btn sm">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><span>You're only notified when mentioned.</span><button class="btn sm">Watch</button>{{end}}</form>{{end}}
 </aside>

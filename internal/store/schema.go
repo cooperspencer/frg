@@ -1477,4 +1477,16 @@ ALTER TABLE comments ADD COLUMN resolved_by INTEGER REFERENCES users(id) ON DELE
 CREATE INDEX comments_reply ON comments(reply_to) WHERE reply_to IS NOT NULL;
 ALTER TABLE branch_protections ADD COLUMN block_threads INTEGER NOT NULL DEFAULT 0;
 `,
+	// 66: who is responsible for an issue or pull request
+	`
+CREATE TABLE issue_assignees (
+	issue_id    INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	created_at  INTEGER NOT NULL,
+	PRIMARY KEY (issue_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX issue_assignees_user ON issue_assignees(user_id);
+CREATE INDEX issue_assignees_by ON issue_assignees(assigned_by);
+`,
 }

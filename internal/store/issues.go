@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +23,7 @@ type Issue struct {
 	State     string // open | closed | merged
 	IsPR      bool
 	Labels    []string
+	Assignees []string // names of who is responsible for it
 	Comments  int
 	CreatedAt time.Time
 	// BoardColumn is the board column id (0 = none yet) and BoardPos the
@@ -56,7 +59,8 @@ func (i *Issue) Status() string {
 const issueSelect = `SELECT i.id, i.repo_id, i.number, COALESCE(i.author_id,0), COALESCE(u.name,'deleted'), i.title, i.body, i.state, i.is_pr, i.labels,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.id), i.created_at, i.updated_at,
 	COALESCE(p.head_repo_id,0), COALESCE(hu.name || '/' || hr.name,''), COALESCE(p.head_branch,''), COALESCE(p.base_branch,''),
-	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), COALESCE(p.draft,0)=1, i.board_column, i.board_pos
+	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), COALESCE(p.draft,0)=1, i.board_column, i.board_pos,
+	(SELECT COALESCE(group_concat(x.name),'') FROM issue_assignees a JOIN users x ON x.id=a.user_id WHERE a.issue_id=i.id)
 	FROM issues i LEFT JOIN users u ON u.id=i.author_id
 	LEFT JOIN pull_requests p ON p.issue_id=i.id
 	LEFT JOIN repos hr ON hr.id=p.head_repo_id LEFT JOIN users hu ON hu.id=hr.owner_id
@@ -64,21 +68,32 @@ const issueSelect = `SELECT i.id, i.repo_id, i.number, COALESCE(i.author_id,0), 
 
 func scanIssue(sc interface{ Scan(...any) error }) (*Issue, error) {
 	var i Issue
-	var labels string
+	var labels, assignees string
 	var c, u int64
 	var pr PullRequest
 	if err := sc.Scan(&i.ID, &i.RepoID, &i.Number, &i.AuthorID, &i.Author, &i.Title, &i.Body, &i.State, &i.IsPR, &labels,
-		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &pr.Draft, &i.BoardColumn, &i.BoardPos); err != nil {
+		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &pr.Draft, &i.BoardColumn, &i.BoardPos, &assignees); err != nil {
 		return nil, notFound(err)
 	}
 	if labels != "" {
 		i.Labels = strings.Split(labels, ",")
+	}
+	if assignees != "" {
+		i.Assignees = sortedNames(strings.Split(assignees, ","))
 	}
 	i.CreatedAt, i.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
 	if i.IsPR {
 		i.PR = &pr
 	}
 	return &i, nil
+}
+
+// sortedNames sorts names without regard to case, and drops duplicates.
+func sortedNames(names []string) []string {
+	slices.SortFunc(names, func(a, b string) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
+	})
+	return slices.Compact(names)
 }
 
 func nextNumber(ctx context.Context, tx *sql.Tx, repoID int64) (int64, error) {
@@ -142,12 +157,18 @@ func (s *Store) IssueByNumber(ctx context.Context, repoID, number int64) (*Issue
 	return scanIssue(s.read.QueryRowContext(ctx, issueSelect+` WHERE i.repo_id=? AND i.number=?`, repoID, number))
 }
 
+// likeText escapes text for a pattern of LIKE … ESCAPE '\'.
+var likeText = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
 type IssueFilter struct {
 	Limit, Offset int
 	PRs           bool   // list pull requests instead of issues
 	State         string // "" = all, open, closed (closed includes merged)
 	Query         string
-	NoBody        bool // leave Issue.Body empty: lists don't show it, and it can be large
+	Labels        []string // all of them
+	Assignee      string   // name
+	Unassigned    bool     // nobody is assigned
+	NoBody        bool     // leave Issue.Body empty: lists don't show it, and it can be large
 }
 
 func (f IssueFilter) where(repoID int64) (string, []any) {
@@ -164,10 +185,20 @@ func (f IssueFilter) where(repoID int64) (string, []any) {
 		if len(query) > 256 {
 			query = query[:256]
 		}
-		esc := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(query)
 		q += ` AND (i.title LIKE ? ESCAPE '\' OR i.body LIKE ? ESCAPE '\')`
-		like := "%" + esc + "%"
+		like := "%" + likeText.Replace(query) + "%"
 		args = append(args, like, like)
+	}
+	for _, l := range f.Labels {
+		q += ` AND ',' || i.labels || ',' LIKE ? ESCAPE '\'`
+		args = append(args, "%,"+likeText.Replace(l)+",%")
+	}
+	if f.Assignee != "" {
+		q += ` AND i.id IN (SELECT a.issue_id FROM issue_assignees a JOIN users x ON x.id=a.user_id WHERE x.name=?)`
+		args = append(args, f.Assignee)
+	}
+	if f.Unassigned {
+		q += ` AND NOT EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id=i.id)`
 	}
 	return q, args
 }

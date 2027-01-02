@@ -49,6 +49,9 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 	if state == "all" {
 		f.State = ""
 	}
+	if err := forge.FilterIssues(p.Me, &f, q["label"], q.Get("assignee")); err != nil {
+		return err
+	}
 	total, err := u.F.Store.CountIssues(r.Context(), p.Repo.ID, f)
 	if err != nil {
 		return err
@@ -69,8 +72,36 @@ func (u *UI) issues(w http.ResponseWriter, r *http.Request) error {
 		List   []*store.Issue
 		Total  int
 
+		Label     string // to filter by, and others that the URL asks for
+		AndLabels []string
+		Labels    []string // to choose from
+		Assignee  string
+		Assignees []string
+		Keep      template.URL // the filters, for links to other states
+
 		Suggest []suggestion
 	}{page: p, pager: pg, PRs: prs, State: state, States: []string{"open", "closed", "all"}, Filter: f.Query, List: list, Total: total}
+	if len(f.Labels) > 0 {
+		data.Label, data.AndLabels = f.Labels[0], f.Labels[1:]
+	}
+	data.Assignee = strings.TrimSpace(q.Get("assignee"))
+	if data.Labels, err = u.F.Store.IssueLabels(r.Context(), p.Repo.ID, prs); err != nil {
+		return err
+	}
+	if data.Assignees, err = u.F.Store.Assignees(r.Context(), p.Repo.ID, prs); err != nil {
+		return err
+	}
+	keep := url.Values{}
+	if f.Query != "" {
+		keep.Set("q", f.Query)
+	}
+	if len(f.Labels) > 0 {
+		keep["label"] = f.Labels
+	}
+	if data.Assignee != "" {
+		keep.Set("assignee", data.Assignee)
+	}
+	data.Keep = template.URL(keep.Encode())
 	if prs {
 		data.Suggest = u.suggestions(r.Context(), p)
 	}
@@ -162,6 +193,8 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Watching  bool                  // the viewer is told of what happens here
 		AskOK     bool                  // may ask for reviews
 		Reviewers []string              // whom to suggest for that
+		MayAssign bool
+		Assign    []string // whom to suggest for that
 		Lanes     []forge.BoardLane
 		Lane      int64 // the column the issue is in
 
@@ -230,6 +263,13 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 			}
 		}
 		data.Comments = append(data.Comments, cm)
+	}
+	if view == "" {
+		if data.MayAssign = u.F.MayAssign(ctx, p.Me, p.Repo.Repo); data.MayAssign {
+			if data.Assign, err = u.F.SuggestedAssignees(ctx, p.Me, p.Repo.Repo, i); err != nil {
+				return err
+			}
+		}
 	}
 	if p.Me != nil {
 		if data.Watching, err = u.F.WatchesIssue(ctx, p.Me, i); err != nil {

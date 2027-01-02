@@ -157,7 +157,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	conv := newViewPane(ctx.St, convTitle, s.renderConversation)
 	conv.onFocus = s.renderConversationCached
 	s.conv = conv
-	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"w", "watch/unwatch"}}
+	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"a", "assign"}, {"w", "watch/unwatch"}}
 	if i.IsPR {
 		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"T", "reply/resolve"}, Key{"D", "draft/ready"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
@@ -254,6 +254,9 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 				head = is.PR.HeadRepo + ":" + head
 			}
 			sub += st.Subtle.Render(" · ") + st.Accent.Render(head) + st.Subtle.Render(" → ") + st.Accent.Render(is.PR.BaseBranch)
+		}
+		if len(is.Assignees) > 0 {
+			sub += st.Subtle.Render(" · assigned to ") + st.Accent.Render(strings.Join(is.Assignees, ", "))
 		}
 		if s.watching {
 			sub += st.Faint.Render(" · watching")
@@ -696,6 +699,57 @@ func (s *issueState) threads() tea.Cmd {
 	}))
 }
 
+// assign changes who is responsible for it.
+func (s *issueState) assign() tea.Cmd {
+	s.ensureLoaded()
+	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
+	was := i.Assignees
+	if !f.MayAssign(c, u, r) {
+		if !slices.Contains(was, u.Name) {
+			return toastErr(fmt.Errorf("only people with write access can assign somebody"))
+		}
+		return push(NewConfirm(s.ctx, fmt.Sprintf("You are assigned to #%d. Unassign yourself?", i.Number), func() tea.Cmd {
+			return do(func() error { _, err := f.Assign(c, u, r, i, nil, []string{forge.AssigneeMe}); return err }, "unassigned", refreshCmd)
+		}))
+	}
+	can, err := f.SuggestedAssignees(c, u, r, i)
+	if err != nil {
+		return toastErr(err)
+	}
+	hint := "separate names with commas; @me is you"
+	if len(can) > 0 {
+		hint += ". Also: " + strings.Join(can, ", ")
+	}
+	return push(NewForm(s.ctx, fmt.Sprintf("Assignees of #%d", i.Number), []*Field{{Label: "Assignees", Value: strings.Join(was, ", "), Hint: hint}}, func(v map[string]string) (tea.Cmd, error) {
+		add, remove := forge.ChangedNames(was, forge.SplitNames(v["Assignees"]))
+		if len(add)+len(remove) > 0 {
+			if _, err := f.Assign(c, u, r, i, add, remove); err != nil {
+				return nil, err
+			}
+		}
+		return tea.Sequence(pop, toast("saved"), refreshCmd), nil
+	}))
+}
+
+// newIssueForm opens an issue; then does something with it, and may return nil.
+func newIssueForm(ctx *Ctx, r *store.Repo, title string, then func(*store.Issue) (tea.Cmd, error)) Page {
+	f, c := ctx.F, ctx.Ctx
+	fields := []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}}
+	if f.MayAssign(c, ctx.User, r) {
+		fields = append(fields, &Field{Label: "Assignees", Hint: "optional; separate names with commas, @me is you"})
+	}
+	return NewForm(ctx, title, fields, func(v map[string]string) (tea.Cmd, error) {
+		i, err := f.OpenIssue(c, ctx.User, r, forge.NewIssue{Title: v["Title"], Body: v["Description"], Assignees: forge.SplitNames(v["Assignees"])})
+		if err != nil && i != nil { // it is open: sending the form again would open another one
+			return tea.Sequence(pop, toastErr(err), push(NewIssuePage(ctx, r, i))), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return then(i)
+	})
+}
+
 // askForReviews asks people to review the pull request, or not to any more.
 func (s *issueState) askForReviews() tea.Cmd {
 	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
@@ -742,7 +796,7 @@ func (s *issueState) askForReviews() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLwACDTmMvVRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLwaACDTmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -828,6 +882,8 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 				}
 				return tea.Sequence(pop, toast("labels updated")), nil
 			})), true
+	case "a":
+		return s.assign(), true
 	case "w":
 		s.ensureLoaded()
 		on, msg := !s.watching, "watching this"

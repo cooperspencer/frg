@@ -128,16 +128,17 @@ func pageBounds(w http.ResponseWriter, r *http.Request, n int) (from, to int, er
 }
 
 type issueDTO struct {
-	Number   int64     `json:"number"`
-	Title    string    `json:"title"`
-	Body     string    `json:"body"`
-	State    string    `json:"state"`
-	Author   string    `json:"author"`
-	Labels   []string  `json:"labels"`
-	Comments int       `json:"comments"`
-	Created  time.Time `json:"created_at"`
-	Updated  time.Time `json:"updated_at"`
-	PR       *prDTO    `json:"pull_request,omitempty"`
+	Number    int64     `json:"number"`
+	Title     string    `json:"title"`
+	Body      string    `json:"body"`
+	State     string    `json:"state"`
+	Author    string    `json:"author"`
+	Labels    []string  `json:"labels"`
+	Assignees []string  `json:"assignees"`
+	Comments  int       `json:"comments"`
+	Created   time.Time `json:"created_at"`
+	Updated   time.Time `json:"updated_at"`
+	PR        *prDTO    `json:"pull_request,omitempty"`
 }
 
 type prDTO struct {
@@ -155,6 +156,9 @@ func toIssue(i *store.Issue) issueDTO {
 		Comments: i.Comments, Created: i.CreatedAt, Updated: i.UpdatedAt}
 	if d.Labels == nil {
 		d.Labels = []string{}
+	}
+	if d.Assignees = i.Assignees; d.Assignees == nil {
+		d.Assignees = []string{}
 	}
 	if i.PR != nil {
 		d.PR = &prDTO{i.PR.HeadRepo, i.PR.HeadBranch, i.PR.BaseBranch, i.PR.HeadSHA, i.PR.MergeSHA, i.PR.MergedBy, i.PR.Draft}
@@ -439,6 +443,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/issues/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/issues/{n}/comments", "issues:write", s.createComment)
 	h("PATCH "+R+"/issues/{n}/comments/{id}", "issues:write", s.patchComment)
+	h("PUT "+R+"/issues/{n}/assignees/{user}", "issues:write", s.assign)
+	h("DELETE "+R+"/issues/{n}/assignees/{user}", "issues:write", s.assign)
 	h("POST "+R+"/issues/{n}/move", "issues:write", s.moveIssue)
 	h("POST "+R+"/attachments", "issues:write", s.createAttachment)
 	h("GET "+R+"/attachments/{uid}", "issues:read", s.getAttachment)
@@ -462,6 +468,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/pulls/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
 	h("PATCH "+R+"/pulls/{n}/comments/{id}", "issues:write", s.patchComment)
+	h("PUT "+R+"/pulls/{n}/assignees/{user}", "issues:write", s.assign)
+	h("DELETE "+R+"/pulls/{n}/assignees/{user}", "issues:write", s.assign)
 	h("POST "+R+"/pulls/{n}/comments/{id}/apply", "issues:write code:write", s.applySuggestion)
 	h("PUT "+R+"/pulls/{n}/comments/{id}/resolved", "issues:write", s.resolveThread)
 	h("DELETE "+R+"/pulls/{n}/comments/{id}/resolved", "issues:write", s.resolveThread)
@@ -1202,7 +1210,7 @@ type eventDTO struct {
 	Summary string    `json:"summary"`
 	Created time.Time `json:"created_at"`
 	Read    *bool     `json:"read,omitempty"`
-	Reason  string    `json:"reason,omitempty"` // of a notification: watching | takes_part | mentioned | review | auto_merge
+	Reason  string    `json:"reason,omitempty"` // of a notification: watching | takes_part | mentioned | review | assigned | auto_merge
 }
 
 func (s *Server) listEvents(w http.ResponseWriter, r *http.Request, u *store.User) error {
@@ -1256,6 +1264,9 @@ func (s *Server) listIssues(prs bool) apiFunc {
 		}
 		q := r.URL.Query()
 		filter := store.IssueFilter{PRs: prs, State: st, Query: q.Get("q")}
+		if err := forge.FilterIssues(u, &filter, q["label"], q.Get("assignee")); err != nil {
+			return err
+		}
 		if q.Get("limit") != "" || q.Get("page") != "" {
 			n, err := s.F.Store.CountIssues(r.Context(), rp.ID, filter)
 			if err != nil {
@@ -1315,15 +1326,35 @@ func (s *Server) createIssue(w http.ResponseWriter, r *http.Request, u *store.Us
 	if err != nil {
 		return err
 	}
-	var req struct{ Title, Body string }
+	var req struct {
+		Title, Body string
+		Assignees   []string
+	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	i, err := s.F.CreateIssue(r.Context(), u, rp, req.Title, req.Body)
+	i, err := s.F.OpenIssue(r.Context(), u, rp, forge.NewIssue{Title: req.Title, Body: req.Body, Assignees: req.Assignees})
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 201, toIssue(i))
+	return nil
+}
+
+// assign adds or removes an assignee, and returns who is assigned then.
+func (s *Server) assign(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	add, remove := []string{r.PathValue("user")}, []string(nil)
+	if r.Method == http.MethodDelete {
+		add, remove = nil, add
+	}
+	if _, err := s.F.Assign(r.Context(), u, rp, i, add, remove); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"assignees": append([]string{}, i.Assignees...)})
 	return nil
 }
 

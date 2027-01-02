@@ -367,6 +367,8 @@ type webhookIssue struct {
 	State  string `json:"state"`
 	Author string `json:"author"`
 	URL    string `json:"url,omitempty"`
+
+	Assignees []string `json:"assignees,omitempty"`
 	// pull requests
 	HeadRepo   string `json:"head_repo,omitempty"`
 	HeadBranch string `json:"head_branch,omitempty"`
@@ -448,7 +450,7 @@ func cut(s string, n int) string {
 }
 
 func (f *Forge) webhookIssue(r *store.Repo, i *store.Issue) *webhookIssue {
-	out := &webhookIssue{Number: i.Number, Title: cut(i.Title, maxWebhookText), State: i.State, Author: i.Author}
+	out := &webhookIssue{Number: i.Number, Title: cut(i.Title, maxWebhookText), State: i.State, Author: i.Author, Assignees: i.Assignees}
 	kind := "issues"
 	if i.PR != nil {
 		kind = "pulls"

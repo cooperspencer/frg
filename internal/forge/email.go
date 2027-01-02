@@ -272,7 +272,7 @@ func eventWebLink(publicURL string, ev store.Event) string {
 			return repoURL + "/issues/" + m[1]
 		}
 		return repoURL + "/issues"
-	case "comment", "mention":
+	case "comment", "mention", "assign":
 		if m := eventNumRe.FindStringSubmatch(ev.Summary); len(m) == 2 {
 			if strings.Contains(ev.Summary, "PR #") {
 				return repoURL + "/pulls/" + m[1]
@@ -320,6 +320,8 @@ func (f *Forge) buildNotificationEmail(ev store.Event, rcpt store.EmailRecipient
 	switch rcpt.Reason {
 	case store.ReasonReview:
 		why = ev.Actor + " asked you for a review in " + ev.Repo
+	case store.ReasonAssigned:
+		why = ev.Actor + " changed what you are assigned to in " + ev.Repo
 	case store.ReasonAutoMerge:
 		why = "you asked to merge this in " + ev.Repo + " when its checks pass"
 	case store.ReasonMentioned:

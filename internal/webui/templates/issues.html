@@ -1,17 +1,21 @@
 {{define "content"}}
 {{$what := "issues"}}{{if .PRs}}{{$what = "pull requests"}}{{template "suggest" .}}{{end}}
 <div class="bar">
-  <nav class="seg" aria-label="State">{{range $s := .States}}<a href="?state={{$s}}{{with $.Filter}}&amp;q={{.}}{{end}}"{{if eq $s $.State}} aria-current="page"{{end}}>{{$s}}</a>{{end}}</nav>
+  <nav class="seg" aria-label="State">{{range $s := .States}}<a href="?state={{$s}}{{with $.Keep}}&amp;{{.}}{{end}}"{{if eq $s $.State}} aria-current="page"{{end}}>{{$s}}</a>{{end}}</nav>
   <span class="grow"></span>
-  <form><input type="hidden" name="state" value="{{.State}}"><input type="search" class="filter" name="q" value="{{.Filter}}" placeholder="Search {{$what}}" aria-label="Search {{$what}}"></form>
+  <form class="filters"><input type="hidden" name="state" value="{{.State}}">{{range .AndLabels}}<input type="hidden" name="label" value="{{.}}">{{end}}
+  {{if or .Labels .Label}}<select name="label" aria-label="Label"><option value="">Any label</option>{{if and .Label (not (has .Labels .Label))}}<option selected>{{.Label}}</option>{{end}}{{range .Labels}}<option{{if eq . $.Label}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+  {{if or .Assignees .Assignee}}<select name="assignee" aria-label="Assignee"><option value="">Anyone</option>{{if .Me}}<option value="@me"{{if eq .Assignee "@me"}} selected{{end}}>Me</option>{{end}}<option value="@none"{{if eq .Assignee "@none"}} selected{{end}}>Nobody</option>
+  {{if and .Assignee (ne .Assignee "@me") (ne .Assignee "@none") (not (has .Assignees .Assignee))}}<option selected>{{.Assignee}}</option>{{end}}{{range .Assignees}}<option{{if eq . $.Assignee}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
+  <input type="search" class="filter" name="q" value="{{.Filter}}" placeholder="Search {{$what}}" aria-label="Search {{$what}}"><button class="btn">Filter</button>{{if .Keep}}<a class="btn" href="?state={{.State}}">Clear</a>{{end}}</form>
   <a class="btn primary" href="{{path (printf "%s/%s/new" .Repo.Path .Repo.Tab)}}">New {{if .PRs}}pull request{{else}}issue{{end}}</a>
 </div>
 {{if .List}}<ul class="list">{{range .List}}
 <li><a class="row" href="{{path (printf "%s/%s/%d" $.Repo.Path $.Repo.Tab .Number)}}">
   <span class="dot dot-{{.Status}}" title="{{.Status}}"></span>
   <span class="grow"><span class="ti">{{.Title}}</span>{{if eq .Status "draft"}}<span class="pill">draft</span>{{end}}{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}
-  <span class="meta">#{{.Number}} opened {{template "time" .CreatedAt}} by {{.Author}}{{with .PR}} · <code>{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</span></span>
+  <span class="meta">#{{.Number}} opened {{template "time" .CreatedAt}} by {{.Author}}{{with .Assignees}} · assigned to {{join . ", "}}{{end}}{{with .PR}} · <code>{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</span></span>
   {{if .Comments}}<span class="when">{{plural .Comments "comment"}}</span>{{end}}
 </a></li>{{end}}</ul>{{template "pager" .}}
-{{else}}<p class="empty">No {{if ne .State "all"}}{{.State}} {{end}}{{$what}}{{with .Filter}} match “{{.}}”{{end}}.</p>{{end}}
+{{else}}<p class="empty">No {{if ne .State "all"}}{{.State}} {{end}}{{$what}}{{if .Keep}} match this filter{{end}}.</p>{{end}}
 {{end}}

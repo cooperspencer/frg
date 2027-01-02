@@ -1171,19 +1171,37 @@ func sortUpdates(ups []RefUpdate) {
 // ------------------------------------------------------------------ issues & PRs
 
 func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Repo, title, body string) (*store.Issue, error) {
+	return f.OpenIssue(ctx, actor, r, NewIssue{Title: title, Body: body})
+}
+
+// OpenIssue creates an issue. It returns it together with an error if it is
+// there, but nobody could be assigned.
+func (f *Forge) OpenIssue(ctx context.Context, actor *store.User, r *store.Repo, n NewIssue) (*store.Issue, error) {
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
-	if err := checkIssueText(title, body); err != nil {
+	if err := checkIssueText(n.Title, n.Body); err != nil {
 		return nil, err
 	}
-	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, title, body)
+	if len(n.Assignees) > 0 && !f.MayAssign(ctx, actor, r) {
+		return nil, fmt.Errorf("%w: assigning somebody takes write access", ErrForbidden)
+	}
+	assignees, err := f.assignable(ctx, actor, r, nil, n.Assignees)
+	if err != nil {
+		return nil, err
+	}
+	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, n.Title, n.Body)
 	if err != nil {
 		return nil, err
 	}
 	f.issueEvent(ctx, actor, i, "issue", fmt.Sprintf("%s opened issue #%d: %s", actor.Name, i.Number, i.Title), i.Body)
 	f.issueWebhook(ctx, r, i, "opened", actor.Name)
 	f.Broker.Publish(fmt.Sprintf("issues:%d", r.ID))
+	if len(assignees) > 0 {
+		if _, err := f.assign(ctx, actor, r, i, assignees, nil); err != nil {
+			return i, fmt.Errorf("issue #%d is open, but nobody is assigned: %w", i.Number, err)
+		}
+	}
 	return i, nil
 }
 
