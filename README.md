@@ -1962,6 +1962,14 @@ auth:
     auto_register: false                             # opt in for directory provisioning
 ```
 
+For Active Directory, these settings find people by their login name, and skip disabled accounts:
+
+```yaml
+    user_filter: "(&(sAMAccountName=%s)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))"
+    username_attr: "sAMAccountName"
+    name_attr: "displayName"
+```
+
 - Rejects empty usernames and empty passwords (never performs anonymous user binds) and escapes
   usernames per RFC 4515 before substituting into `user_filter`.
 - Requires an exact single directory match before binding as the user's DN.
