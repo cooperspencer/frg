@@ -263,6 +263,10 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.WithdrawReviewRequest(ctx, me, rp, i, r.PostFormValue("user")); err != nil {
 			return err
 		}
+	case action == "draft" && i.IsPR:
+		if err := u.F.SetDraft(ctx, me, rp, i, r.PostFormValue("on") != ""); err != nil {
+			return err
+		}
 	case action == "merge" && i.IsPR:
 		m := r.PostFormValue("method")
 		if m != "merge" && m != "squash" && m != "ff" {
@@ -400,7 +404,7 @@ func (u *UI) newPull(w http.ResponseWriter, r *http.Request) error {
 	if r.Method == http.MethodPost {
 		var i *store.Issue
 		if d.Body, err = u.addFiles(r, rp, d.Body); err == nil {
-			i, err = u.F.OpenPR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body)
+			i, err = u.F.CreatePR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body, r.PostFormValue("draft") != "")
 		}
 		if err == nil {
 			return see(w, r, fmt.Sprintf("%s/pulls/%d", p.Repo.Path(), i.Number))

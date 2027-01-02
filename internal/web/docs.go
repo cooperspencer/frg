@@ -75,6 +75,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RequestReviews | POST .../pulls/{n}/review-requests | issues:write | yes | yes | yes |
 | WithdrawReviewRequest | DELETE .../pulls/{n}/review-requests/{user} | issues:write | yes | yes | yes |
 | ReviewsWanted | GET /api/v1/user/review-requests | issues:read | yes | yes | yes |
+| SetDraft | PATCH .../pulls/{n} | issues:write | yes | yes | yes |
 | MergeWhenReady | PUT .../pulls/{n}/auto-merge | issues:write code:write | yes | yes | yes |
 | CancelAutoMerge | DELETE .../pulls/{n}/auto-merge | issues:write | yes | yes | yes |
 | MergeBlockers | GET .../pulls/{n} | issues:read | yes | yes | yes |
@@ -254,7 +255,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 
 ## Pull requests
     GET    .../pulls?state=
-    POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
+    POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?, draft?}
+    PATCH  .../pulls/{n}                        {title?, body?, state?, labels?, draft?}  a draft can't be merged;
+                                                false marks it as ready for review
     GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports, merge_blockers,
                                                 merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale,
                                                 closes_issues (from "Closes #12" in the body)

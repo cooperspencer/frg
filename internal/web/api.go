@@ -147,6 +147,7 @@ type prDTO struct {
 	HeadSHA    string `json:"head_sha"`
 	MergeSHA   string `json:"merge_sha,omitempty"`
 	MergedBy   string `json:"merged_by,omitempty"`
+	Draft      bool   `json:"draft"` // open, but can't be merged
 }
 
 func toIssue(i *store.Issue) issueDTO {
@@ -156,7 +157,7 @@ func toIssue(i *store.Issue) issueDTO {
 		d.Labels = []string{}
 	}
 	if i.PR != nil {
-		d.PR = &prDTO{i.PR.HeadRepo, i.PR.HeadBranch, i.PR.BaseBranch, i.PR.HeadSHA, i.PR.MergeSHA, i.PR.MergedBy}
+		d.PR = &prDTO{i.PR.HeadRepo, i.PR.HeadBranch, i.PR.BaseBranch, i.PR.HeadSHA, i.PR.MergeSHA, i.PR.MergedBy, i.PR.Draft}
 	}
 	return d
 }
@@ -1379,6 +1380,7 @@ func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, u *store.Use
 		Body   *string   `json:"body"`
 		State  *string   `json:"state"`
 		Labels *[]string `json:"labels"`
+		Draft  *bool     `json:"draft"` // pull requests
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -1402,6 +1404,11 @@ func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, u *store.Use
 			return fmt.Errorf("state must be open or closed")
 		}
 		if err := s.F.SetIssueState(r.Context(), u, rp, i, *req.State); err != nil {
+			return err
+		}
+	}
+	if req.Draft != nil && (i.PR == nil || *req.Draft != i.PR.Draft) {
+		if err := s.F.SetDraft(r.Context(), u, rp, i, *req.Draft); err != nil {
 			return err
 		}
 	}
@@ -1567,6 +1574,7 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request, u *store.User)
 		Title, Body string
 		Head        string `json:"head"` // branch, or owner/repo:branch for forks
 		Base        string `json:"base"` // base branch
+		Draft       bool   `json:"draft"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -1578,7 +1586,7 @@ func (s *Server) createPR(w http.ResponseWriter, r *http.Request, u *store.User)
 		}
 		branch = hb
 	}
-	i, err := s.F.OpenPR(r.Context(), u, base, req.Base, head, branch, req.Title, req.Body)
+	i, err := s.F.CreatePR(r.Context(), u, base, req.Base, head, branch, req.Title, req.Body, req.Draft)
 	if err != nil {
 		return err
 	}

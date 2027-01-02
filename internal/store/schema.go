@@ -1464,4 +1464,8 @@ CREATE TABLE auto_merges (
 CREATE INDEX auto_merges_user ON auto_merges(user_id);
 CREATE INDEX auto_merges_head ON auto_merges(head_sha);
 `,
+	// 64: pull requests that aren't ready to be merged
+	`
+ALTER TABLE pull_requests ADD COLUMN draft INTEGER NOT NULL DEFAULT 0;
+`,
 }

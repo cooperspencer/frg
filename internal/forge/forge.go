@@ -1189,6 +1189,11 @@ func (f *Forge) CreateIssue(ctx context.Context, actor *store.User, r *store.Rep
 
 // OpenPR creates a pull request from headRepo:headBranch into base:baseBranch.
 func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo, baseBranch string, head *store.Repo, headBranch, title, body string) (*store.Issue, error) {
+	return f.CreatePR(ctx, actor, base, baseBranch, head, headBranch, title, body, false)
+}
+
+// CreatePR is OpenPR, where the pull request can be a draft.
+func (f *Forge) CreatePR(ctx context.Context, actor *store.User, base *store.Repo, baseBranch string, head *store.Repo, headBranch, title, body string, draft bool) (*store.Issue, error) {
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(base.Owner, base.Name) || f.AccessLevel(ctx, actor, base) < store.AccessRead || f.AccessLevel(ctx, actor, head) < store.AccessRead {
 		return nil, ErrForbidden
 	}
@@ -1223,11 +1228,15 @@ func (f *Forge) OpenPR(ctx context.Context, actor *store.User, base *store.Repo,
 		return nil, err
 	}
 	i, err := f.Store.CreatePullRequest(ctx, base.ID, actor.ID, title, body, store.PullRequest{
-		HeadRepoID: head.ID, HeadBranch: headBranch, BaseBranch: baseBranch})
+		HeadRepoID: head.ID, HeadBranch: headBranch, BaseBranch: baseBranch, Draft: draft})
 	if err != nil {
 		return nil, err
 	}
-	f.issueEvent(ctx, actor, i, "pr", fmt.Sprintf("%s opened PR #%d: %s", actor.Name, i.Number, i.Title), i.Body)
+	what := "PR"
+	if draft {
+		what = "draft PR"
+	}
+	f.issueEvent(ctx, actor, i, "pr", fmt.Sprintf("%s opened %s #%d: %s", actor.Name, what, i.Number, i.Title), i.Body)
 	if err := f.syncPR(ctx, base, i, head, sha, store.RefChange{ActorID: actor.ID}); err != nil {
 		f.Log.Error().Err(err).Str("repo", base.FullName()).Int64("pr", i.Number).Msg("new pull request")
 	}
@@ -1704,6 +1713,9 @@ func (f *Forge) mergePR(ctx context.Context, actor *store.User, r *store.Repo, i
 	}
 	if !i.IsPR || i.State != "open" {
 		return "", fmt.Errorf("pull request is not open")
+	}
+	if i.PR.Draft {
+		return "", ErrDraft
 	}
 	rule, protected, rerr := f.BranchRule(ctx, r, i.PR.BaseBranch)
 	if rerr != nil {

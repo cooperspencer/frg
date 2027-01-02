@@ -41,6 +41,7 @@ type prCmds struct {
 	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
 	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
 	ToReview      prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
+	Ready         prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
 	Merge         prMergeCmd         `cmd:"" help:"Merge."`
 	Revert        prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
 	Pick          prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
@@ -87,7 +88,7 @@ func (x *issueListCmd) Run(c *CLI) error {
 	}
 	for _, i := range is {
 		if x.prs {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\n", i.Number, i.State, i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, ts(i.UpdatedAt))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\n", i.Number, i.Status(), i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, ts(i.UpdatedAt))
 		} else {
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", i.Number, i.State, i.Title, i.Author, ts(i.UpdatedAt))
 		}
@@ -128,7 +129,7 @@ func (x *issueViewCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Out, "#%d %s [%s]\nby %s on %s\n", i.Number, i.Title, i.State, i.Author, ts(i.CreatedAt))
+	fmt.Fprintf(c.Out, "#%d %s [%s]\nby %s on %s\n", i.Number, i.Title, i.Status(), i.Author, ts(i.CreatedAt))
 	if len(i.Labels) > 0 {
 		fmt.Fprintf(c.Out, "labels: %s\n", strings.Join(i.Labels, ", "))
 	}
@@ -413,6 +414,7 @@ type prCreateCmd struct {
 	Base   string `help:"Base branch (default: the target's default branch)."`
 	Title  string `short:"t" help:"Title (default: the first commit's subject)."`
 	Body   string `short:"b" help:"Description (- reads stdin)."`
+	Draft  bool   `help:"Open it as a draft, which can't be merged yet."`
 	Into   string `placeholder:"owner/name" help:"Target repository (default: the parent of a fork, else the same repository)."`
 	Repo   string `arg:"" help:"owner/name of the head branch"`
 	Branch string `arg:"" name:"head-branch"`
@@ -437,11 +439,33 @@ func (x *prCreateCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	i, err := c.F.OpenPR(c.Ctx, c.User, target, x.Base, head, x.Branch, x.Title, b)
+	i, err := c.F.CreatePR(c.Ctx, c.User, target, x.Base, head, x.Branch, x.Title, b, x.Draft)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "opened %s PR #%d: %s\n", target.FullName(), i.Number, i.Title)
+	return nil
+}
+
+type prReadyCmd struct {
+	Undo   bool   `help:"Turn it into a draft."`
+	Repo   string `arg:"" help:"owner/name"`
+	Number string `arg:""`
+}
+
+func (x *prReadyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if err := c.F.SetDraft(c.Ctx, c.User, r, i, x.Undo); err != nil {
+		return err
+	}
+	if x.Undo {
+		fmt.Fprintf(c.Out, "#%d is a draft\n", i.Number)
+	} else {
+		fmt.Fprintf(c.Out, "#%d is ready for review\n", i.Number)
+	}
 	return nil
 }
 

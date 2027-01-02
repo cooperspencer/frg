@@ -220,9 +220,13 @@ func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Re
 
 // MergeBlockers lists what keeps actor from merging pull request i under the
 // base branch's protection (nothing if the branch isn't protected, or the
-// actor is an admin and the rule lets admins bypass it).
+// actor is an admin and the rule lets admins bypass it), and because it is a draft.
 func (f *Forge) MergeBlockers(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, st *PRStatus) []string {
-	return f.mergeBlockers(ctx, actor, r, i, st, true)
+	out := f.mergeBlockers(ctx, actor, r, i, st, true)
+	if i.PR != nil && i.PR.Draft {
+		out = append([]string{"it is a draft"}, out...)
+	}
+	return out
 }
 
 // mergeBlockers is MergeBlockers, where admins can only bypass the rule with bypass.
