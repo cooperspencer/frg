@@ -115,12 +115,12 @@ type runnerCmd struct {
 	CacheMaxEntryMB  int           `env:"FRG_RUNNER_CACHE_MAX_ENTRY_MB" default:"256" help:"Maximum compressed size of one dependency cache archive in MiB. The server has its own limit for shared caches (ci.max_cache_entry_mb)."`
 	Executor         string        `env:"FRG_RUNNER_EXECUTOR" default:"docker" enum:"docker,podman,shell,kubernetes" help:"docker | podman | shell | kubernetes; shell runs steps on the host, no isolation."`
 	Docker           string        `env:"FRG_RUNNER_DOCKER" help:"Container CLI to use: docker or podman (auto-detected)."`
-	SELinuxRelabel   bool          `env:"FRG_RUNNER_SELINUX_RELABEL" help:"Append :Z SELinux relabel flag to container workspace mounts (Podman/SELinux hosts)."`
+	SELinuxRelabel   bool          `name:"selinux-relabel" aliases:"se-linux-relabel" env:"FRG_RUNNER_SELINUX_RELABEL" help:"Append :Z SELinux relabel flag to container workspace mounts (Podman/SELinux hosts)."`
 	Registry         string        `env:"FRG_RUNNER_REGISTRY" placeholder:"HOST[:PORT]" help:"Registry jobs push to, if not the --server host."`
 	DockerSocket     string        `env:"FRG_RUNNER_DOCKER_SOCKET" placeholder:"PATH" help:"Mount this Docker socket for jobs requesting docker-socket. Requires a list of repositories on the server (runner repos) and gives jobs root on this host."`
 	Network          string        `env:"FRG_RUNNER_NETWORK" help:"Docker/Podman network for job containers."`
 	Memory           string        `env:"FRG_RUNNER_MEMORY" placeholder:"SIZE" help:"Memory limit per job container (e.g. 2g, 512m)."`
-	CPUs             string        `env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
+	CPUs             string        `name:"cpus" aliases:"cp-us" env:"FRG_RUNNER_CPUS" placeholder:"N" help:"CPU limit per job container (e.g. 2, 1.5)."`
 	PidsLimit        int           `env:"FRG_RUNNER_PIDS_LIMIT" default:"512" help:"Maximum PIDs per job container (-1 disables)."`
 	StorageLimitMB   int           `env:"FRG_RUNNER_STORAGE_LIMIT_MB" default:"0" help:"Optional workspace storage cap in MiB (0 = unlimited)."`
 	Pull             string        `env:"FRG_RUNNER_PULL" default:"always" enum:"always,missing" help:"always: ask the registry for a newer image before each job; missing: only for images that aren't here."`
@@ -130,8 +130,8 @@ type runnerCmd struct {
 	MaxDownloadFiles int           `env:"FRG_RUNNER_MAX_DOWNLOAD_FILES" default:"100000" help:"Most files and directories that the artifacts a job downloads may unpack to."`
 	WorkspaceCleanup string        `env:"FRG_RUNNER_WORKSPACE_CLEANUP" default:"always" enum:"always,on_success,never" help:"When to delete job workspaces: always | on_success | never."`
 	DrainTimeout     time.Duration `env:"FRG_RUNNER_DRAIN_TIMEOUT" default:"10m" help:"Maximum time to wait for running jobs to finish on SIGTERM/SIGINT before cancelling them."`
-	K8sNamespace     string        `env:"FRG_RUNNER_K8S_NAMESPACE" help:"Kubernetes namespace for ephemeral job pods (kubernetes executor)."`
-	K8sServiceAcct   string        `env:"FRG_RUNNER_K8S_SERVICE_ACCOUNT" help:"Kubernetes ServiceAccount for job pods (kubernetes executor)."`
+	K8sNamespace     string        `name:"k8s-namespace" aliases:"k-8-s-namespace" env:"FRG_RUNNER_K8S_NAMESPACE" help:"Kubernetes namespace for ephemeral job pods (kubernetes executor)."`
+	K8sServiceAcct   string        `name:"k8s-service-account" aliases:"k-8-s-service-acct" env:"FRG_RUNNER_K8S_SERVICE_ACCOUNT" help:"Kubernetes ServiceAccount for job pods (kubernetes executor)."`
 	Debug            bool          `help:"Debug logging (same as --log-level debug)."`
 	LogFormat        string        `env:"FRG_LOG_FORMAT" default:"pretty" help:"pretty | json."`
 	LogLevel         string        `env:"FRG_LOG_LEVEL" default:"info" help:"debug | info | warn | error."`
