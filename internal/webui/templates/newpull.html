@@ -13,7 +13,7 @@
   <label>Title<input name="title" value="{{.Subject}}" required autocomplete="off"></label>
   {{template "editor" dict "Repo" .Repo.FullName "Text" .Body "Label" "Describe the change" "Files" true}}
   <p class="meta">“Closes #12” closes that issue when this is merged into <code>{{.Repo.DefaultBranch}}</code>.</p>
-  <div class="acts">{{/* first, as that is the one that enter in the title presses */}}<button class="btn primary last">Create pull request</button><button class="btn" name="draft" value="1">Create draft</button></div>
+  <div class="acts">{{/* first, as that is the one that enter in the title presses */}}<button class="btn primary at-end">Create pull request</button><button class="btn" name="draft" value="1">Create draft</button></div>
 </form>
 {{if .Days}}{{template "commits" .}}{{template "filelist" .Diff}}{{template "diff" .Diff}}{{end}}
 {{else if not .Note}}<p class="empty">Choose the branch with your changes to compare it with <code>{{.Base}}</code>.</p>{{end}}
