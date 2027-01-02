@@ -1,0 +1,15 @@
+{{define "content"}}
+{{$repo := .Repo.Path}}
+<div class="bar">{{template "refmenu" .}}{{template "crumbs" .}}</div>
+<div class="card">
+  <header class="fh"><span class="meta">{{if .Rows}}{{plural (len .Rows) "line"}} from {{plural .Commits "commit"}}{{end}}</span><span class="grow"></span>
+    <a class="btn" href="{{path (printf "%s/blob/%s/%s" $repo .Ref.Name .Ref.Path)}}">File</a>
+    <a class="btn" href="{{path (printf "%s/commits/%s/%s" $repo .Ref.Name .Ref.Path)}}">History</a>
+    <a class="btn" href="{{path (printf "%s/raw/%s/%s" $repo .Ref.Name .Ref.Path)}}">Raw</a></header>
+  {{if .No}}<p class="empty">There is {{.No}}.</p>
+  {{else if not .Rows}}<p class="empty">This file is empty.</p>
+  {{else}}<div class="scroll"><table class="code blame">
+  {{range .Rows}}<tr id="L{{.N}}"{{if .By}} class="new"{{end}}>{{with .By}}<td class="by" rowspan="{{len .Text}}"><div><a class="what" href="{{path (printf "%s/commit/%s" $repo .Commit.SHA)}}" title="{{.Commit.Subject}}">{{or .Commit.Subject .Commit.Short}}</a><span class="author" title="{{.Commit.Author}}">{{.Commit.Who}}</span><a class="ago" href="{{path (printf "%s/commit/%s" $repo .Commit.SHA)}}">{{template "time" .Commit.When}}</a>{{if .Before}}<a class="before" rel="nofollow" href="{{path (printf "%s/blame/%s/%s" $repo .Before .BeforePath)}}#L{{.Orig}}" title="Blame before this change" aria-label="Blame before this change">↰</a>{{end}}</div></td>{{end}}<td class="ln"><a href="#L{{.N}}" data-n="{{.N}}" aria-label="Line {{.N}}"></a></td><td class="src">{{.Code}}</td></tr>
+  {{end}}</table></div>{{end}}
+</div>
+{{end}}

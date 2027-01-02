@@ -428,6 +428,8 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/commits/{sha}/cherry-pick", "code:write", s.applyChange(false, true))
 	h("GET "+R+"/tree", "code:read", s.getTree)
 	h("GET "+R+"/raw", "code:read", s.getRaw)
+	h("GET "+R+"/blame", "code:read", s.getBlame)
+	h("GET "+R+"/archive", "code:read", s.getArchive)
 	h("PUT "+R+"/contents/{path...}", "code:write", s.putFile)
 	h("DELETE "+R+"/contents/{path...}", "code:write", s.deleteFileAPI)
 	h("GET "+R+"/languages", "code:read", s.getLanguages)
@@ -1146,6 +1148,68 @@ func (s *Server) getRaw(w http.ResponseWriter, r *http.Request, u *store.User) e
 		w.WriteHeader(http.StatusOK)
 	}
 	return nil
+}
+
+func (s *Server) getBlame(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	from, to, err := forge.ParseLines(q.Get("lines"))
+	if err != nil {
+		return err
+	}
+	b, err := s.F.Blame(r.Context(), u, rp, q.Get("ref"), q.Get("path"), from, to)
+	if err != nil {
+		return err
+	}
+	type commit struct {
+		SHA     string    `json:"sha"`
+		Author  string    `json:"author"`
+		Email   string    `json:"email"`
+		Account string    `json:"account,omitempty"`
+		Date    time.Time `json:"date"`
+		Subject string    `json:"subject"`
+	}
+	type before struct {
+		SHA  string `json:"sha"`
+		Path string `json:"path"`
+	}
+	type hunk struct {
+		SHA      string   `json:"sha"`
+		Line     int      `json:"line"`
+		Lines    []string `json:"lines"`
+		Path     string   `json:"path"`
+		OrigLine int      `json:"original_line"`
+		Before   *before  `json:"before"`
+	}
+	out := struct {
+		SHA     string   `json:"sha"`
+		Commits []commit `json:"commits"`
+		Hunks   []hunk   `json:"hunks"`
+	}{b.SHA, []commit{}, []hunk{}}
+	for _, c := range b.Commits {
+		out.Commits = append(out.Commits, commit{c.SHA, c.Author, c.AuthorEmail, c.Account, c.When, c.Subject})
+	}
+	for _, x := range b.Hunks {
+		h := hunk{SHA: x.Commit.SHA, Line: x.Line, Lines: x.Text, Path: x.Path, OrigLine: x.Orig}
+		if x.Before != "" {
+			h.Before = &before{x.Before, x.BeforePath}
+		}
+		out.Hunks = append(out.Hunks, h)
+	}
+	writeJSON(w, 200, out)
+	return nil
+}
+
+func (s *Server) getArchive(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	q := r.URL.Query()
+	return webui.SendArchive(w, r, s.F, u, rp, q.Get("ref"), cmp.Or(q.Get("format"), "zip"))
 }
 
 func (s *Server) listCollabs(w http.ResponseWriter, r *http.Request, u *store.User) error {
