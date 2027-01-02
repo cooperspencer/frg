@@ -93,9 +93,9 @@ input::placeholder{color:var(--subtle);opacity:1}
 .c0{--c:var(--accent)}.c1{--c:var(--blue)}.c2{--c:var(--green)}.c3{--c:var(--yellow)}.c4{--c:var(--pink)}.c5{--c:var(--teal)}.c-bug{--c:var(--red)}
 .av{flex:none;display:inline-grid;place-items:center;width:26px;height:26px;border-radius:7px;background:var(--c);color:var(--on-color);font:700 13px var(--mono)}
 .state{margin:0 6px 0 0;color:var(--on-color);border:0;line-height:22px;padding:0 10px;font-weight:600}
-.state-open{background:var(--green)}.state-closed{background:var(--red)}.state-merged{background:var(--accent);color:var(--on-accent)}
+.state-open{background:var(--green)}.state-draft{background:var(--subtle)}.state-closed{background:var(--red)}.state-merged{background:var(--accent);color:var(--on-accent)}
 .dot{flex:none;width:10px;height:10px;border-radius:50%}
-.dot-open{background:var(--green)}.dot-closed{background:var(--red)}.dot-merged{background:var(--accent)}
+.dot-open{background:var(--green)}.dot-draft{background:var(--subtle)}.dot-closed{background:var(--red)}.dot-merged{background:var(--accent)}
 .st{display:inline-flex;align-items:center;gap:7px;font-size:13px;color:var(--s,var(--subtle))}
 .st i{width:9px;height:9px;border-radius:50%;background:currentColor}
 .st-success{--s:var(--green)}.st-failure,.st-error,.st-rejected{--s:var(--red)}.st-running,.st-approval,.st-review{--s:var(--yellow)}.st-queued,.st-pending,.st-manual,.st-delayed,.st-waiting{--s:var(--blue)}
@@ -156,6 +156,7 @@ img.av{object-fit:cover;background:var(--raised)}
 .check{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
 .check input{width:16px;height:16px;padding:0;margin:0;flex:0 0 auto;accent-color:var(--accent)}
 .acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.acts .last{order:1}
 .signas{display:flex;align-items:center;gap:10px}
 textarea{display:block;width:100%;font:14px/1.5 var(--mono);color:var(--text);background:var(--bg);border:1px solid var(--border);border-radius:var(--r);padding:10px 12px;resize:vertical}
 textarea.codeed{font:13px/1.55 var(--mono);tab-size:4;min-height:360px;white-space:pre;overflow-wrap:normal;overflow-x:auto}

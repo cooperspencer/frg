@@ -129,7 +129,7 @@ func (f *Forge) AutoMergeState(ctx context.Context, viewer *store.User, r *store
 		s.Set, s.Waits = a, f.autoMergeWaits(ctx, u, r, i, st)
 		return s, nil
 	}
-	if st.Mergeable && !r.Mirror && f.mayMerge(ctx, viewer, r) && f.autoMergeRefused(ctx, viewer, r, i.PR.BaseBranch, "ff") == nil {
+	if st.Mergeable && !i.PR.Draft && !r.Mirror && f.mayMerge(ctx, viewer, r) && f.autoMergeRefused(ctx, viewer, r, i.PR.BaseBranch, "ff") == nil {
 		s.Waits = f.autoMergeWaits(ctx, viewer, r, i, st)
 		s.Offer = len(s.Waits) > 0
 	}
@@ -167,6 +167,9 @@ func (f *Forge) MergeWhenReady(ctx context.Context, actor *store.User, r *store.
 	}
 	if !i.IsPR || i.State != "open" {
 		return "", nil, errors.New("pull request is not open")
+	}
+	if i.PR.Draft {
+		return "", nil, ErrDraft
 	}
 	if err := o.check(r, i); err != nil {
 		return "", nil, err

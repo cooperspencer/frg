@@ -159,7 +159,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	s.conv = conv
 	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"w", "watch/unwatch"}}
 	if i.IsPR {
-		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"D", "draft/ready"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
@@ -246,7 +246,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	p.top = func() string {
 		st := ctx.St
 		is := s.issue
-		line := " " + st.StatusText(is.State) + "  " + st.Title.Render(is.Title) + labelsView(st, is.Labels)
+		line := " " + st.StatusText(is.Status()) + "  " + st.Title.Render(is.Title) + labelsView(st, is.Labels)
 		sub := " " + st.Subtle.Render(fmt.Sprintf("#%d opened by %s %s", is.Number, is.Author, ago(is.CreatedAt)))
 		if is.IsPR {
 			head := is.PR.HeadBranch
@@ -515,7 +515,11 @@ func (s *issueState) mergeBox(w int) string {
 		if len(p.Conflicts) > 0 {
 			hint = ", M to resolve the conflicts"
 		}
-		b.WriteString("\n" + st.Faint.Render("press m to merge"+hint))
+		if i.PR.Draft {
+			b.WriteString("\n" + st.StatusRun.Render("○ this is a draft and can't be merged") + "\n" + st.Faint.Render("press D when it is ready for review"+strings.TrimPrefix(hint, " now or cancel that")))
+		} else {
+			b.WriteString("\n" + st.Faint.Render("press m to merge"+hint))
+		}
 	}
 	box := st.Box
 	if s.conv == nil || s.conv.focused {
@@ -625,7 +629,7 @@ func (s *issueState) askForReviews() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLwACmMvVRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLwACDmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -724,6 +728,15 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 			next = "open"
 		}
 		return do(func() error { return f.SetIssueState(c, u, r, i, next) }, "issue "+next, refreshCmd), true
+	case "D":
+		if !i.IsPR {
+			return nil, false
+		}
+		draft, msg := !i.PR.Draft, "it is a draft now"
+		if !draft {
+			msg = "marked as ready for review"
+		}
+		return do(func() error { return f.SetDraft(c, u, r, i, draft) }, msg, refreshCmd), true
 	case "M":
 		if !i.IsPR {
 			return nil, false
@@ -762,6 +775,9 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		}
 		if i.State != "open" {
 			return toastErr(fmt.Errorf("pull request is %s", i.State)), true
+		}
+		if i.PR.Draft {
+			return toastErr(forge.ErrDraft), true
 		}
 		if head == "" {
 			return noHead(), true

@@ -240,7 +240,7 @@ ssh -p 23231 host repo revert acme/api 3f2a9c1                   # undo a commit
 ssh -p 23231 host pr revert --pr acme/api 4                     # undo a merged PR through a new PR
 ssh -p 23231 host repo pick --branch release/1.x acme/api 3f2a9c1   # cherry-pick a commit (keeps its author)
 ssh -p 23231 host pr pick --pr --branch release/1.x acme/api 4      # backport a merged PR through a new PR
-ssh -p 23231 host pr create acme/api my-branch           # from a fork: targets the parent
+ssh -p 23231 host pr create acme/api my-branch           # from a fork: targets the parent; --draft if it isn't finished
 ssh -p 23231 host pr view acme/api 4
 ssh -p 23231 host pr revisions acme/api 4                       # every push, incl. force pushes / jj rewrites
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
@@ -1350,6 +1350,20 @@ Each event is there once, even if several reasons apply. *Unwatch* an issue or p
 somebody mentions you, and *Watch* one that you don't take part in: beside it in the web UI, `w` in the TUI,
 `issue watch acme/api 12 [off]` (or `pr watch`) over SSH and `PUT`/`DELETE …/issues/{n}/watch` in the API.
 
+### Draft pull requests
+
+Open a pull request as a draft to show work that isn't finished. Its pipelines run and people can comment and review
+as usual, but nobody can merge it, not even admins who may bypass the branch protection. Lists show it as *draft*.
+
+- **Web UI**: *Create draft* on the page for a new pull request, *Ready for review* on its page, and *Turn into a draft*
+  beside an open one.
+- **TUI**: the *Draft* box when opening one, `D` to change it.
+- **SSH**: `pr create --draft acme/api my-branch`, `pr ready [--undo] acme/api 4`.
+- **API**: `draft` in `POST …/pulls` and `PATCH …/pulls/{n}`.
+
+The author and everyone with write access can change it. Who takes part is notified when it is ready. Turning a pull
+request into a draft cancels a request to [merge it when its checks pass](#merging-when-checks-pass).
+
 ### Asking for reviews
 
 The author of an open pull request and everyone with write access can ask people to review it. Those need write
@@ -1481,7 +1495,8 @@ ssh -p 23231 host webhook deliveries acme/api 1
 ssh -p 23231 host webhook redeliver acme/api 1 42
 ```
 
-- **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`),
+- **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`,
+  `ready_for_review`, `converted_to_draft`),
   `issue` (`opened`, `closed`, `reopened`), `comment` (`created`, on issues and pull requests,
   including reviews) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
   demand to verify connectivity.

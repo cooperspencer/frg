@@ -373,6 +373,7 @@ type webhookIssue struct {
 	HeadSHA    string `json:"head_sha,omitempty"`
 	BaseBranch string `json:"base_branch,omitempty"`
 	MergeSHA   string `json:"merge_sha,omitempty"`
+	Draft      bool   `json:"draft,omitempty"`
 }
 
 type webhookComment struct {
@@ -447,6 +448,7 @@ func (f *Forge) webhookIssue(r *store.Repo, i *store.Issue) *webhookIssue {
 	kind := "issues"
 	if i.PR != nil {
 		kind = "pulls"
+		out.Draft = i.PR.Draft
 		out.HeadRepo, out.HeadBranch, out.HeadSHA, out.BaseBranch, out.MergeSHA = i.PR.HeadRepo, i.PR.HeadBranch, i.PR.HeadSHA, i.PR.BaseBranch, i.PR.MergeSHA
 	}
 	out.URL = f.webURL(r.Owner, r.Name, kind, strconv.FormatInt(i.Number, 10))
