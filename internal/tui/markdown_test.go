@@ -45,6 +45,23 @@ func TestMarkdown(t *testing.T) {
 	}
 }
 
+// Tags that only lay out what is between them aren't shown, but code and other
+// HTML are.
+func TestMarkdownLayoutTags(t *testing.T) {
+	t.Parallel()
+
+	src := "<div align=\"center\">\n\n![Logo](logo.svg)\n\n[docu](https://example.com)\n\n</div>\n\n<p>\nText\n</p>\n\nUse <div> here\n\n```\n<div>\n```\n"
+	got := ansi.Strip(stylesFor(colorprofile.TrueColor).Markdown(src, 60))
+	if strings.Contains(got, "center") || strings.Contains(got, "</") || strings.Contains(got, "<p>") {
+		t.Errorf("layout tags are shown:\n%s", got)
+	}
+	for _, want := range []string{"Logo", "docu (https://example.com)", "\nText\n", "Use <div> here", "│ <div>"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
 func TestWikiLinks(t *testing.T) {
 	t.Parallel()
 

@@ -15,7 +15,8 @@ import (
 // (nested, numbered, task lists), block quotes, fenced code with syntax
 // highlighting, tables, rules, and inline bold / italic / strike / code /
 // links, including [[wiki links]]. It covers what people write in wikis and
-// issues; anything it doesn't understand is shown as written.
+// issues; anything it doesn't understand is shown as written, except for lines
+// with nothing but a tag for the layout, such as <div align="center">.
 
 var (
 	mdHeading  = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
@@ -23,6 +24,7 @@ var (
 	mdFence    = regexp.MustCompile("^\\s*(```+|~~~+)\\s*([\\w+#.-]*)")
 	mdItem     = regexp.MustCompile(`^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$`)
 	mdQuote    = regexp.MustCompile(`^\s{0,3}>\s?(.*)$`)
+	mdLayout   = regexp.MustCompile(`(?i)^\s*</?(div|p|center)(\s[^<>]*)?>\s*$`)
 	mdTableSep = regexp.MustCompile(`^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$`)
 )
 
@@ -48,7 +50,7 @@ func (s *Styles) mdBlocks(lines []string, w int) string {
 		l := lines[i]
 		t := strings.TrimSpace(l)
 		switch {
-		case t == "":
+		case t == "" || mdLayout.MatchString(l):
 			i++
 
 		case mdFence.MatchString(l):
@@ -132,7 +134,7 @@ func (s *Styles) mdBlocks(lines []string, w int) string {
 }
 
 func (s *Styles) mdBlockStart(l string) bool {
-	return mdFence.MatchString(l) || mdHeading.MatchString(l) || mdRule.MatchString(l) || mdQuote.MatchString(l) || mdItem.MatchString(l)
+	return mdLayout.MatchString(l) || mdFence.MatchString(l) || mdHeading.MatchString(l) || mdRule.MatchString(l) || mdQuote.MatchString(l) || mdItem.MatchString(l)
 }
 
 func (s *Styles) mdHeading(level int, text string, w int) string {
