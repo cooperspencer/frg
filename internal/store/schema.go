@@ -1421,4 +1421,18 @@ CREATE INDEX attachment_uses_attachment ON attachment_uses(attachment_id);
 ALTER TABLE comments ADD COLUMN edited_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE comments ADD COLUMN edited_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
 `,
+	// 61: who was asked to review a pull request: at which version, and after
+	// which comment, so that a later review is the answer.
+	`
+CREATE TABLE review_requests (
+	issue_id      INTEGER NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+	user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	requested_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+	head_sha      TEXT NOT NULL,
+	after_comment INTEGER NOT NULL,
+	created_at    INTEGER NOT NULL,
+	PRIMARY KEY (issue_id, user_id)
+) WITHOUT ROWID;
+CREATE INDEX review_requests_user ON review_requests(user_id);
+`,
 }

@@ -110,6 +110,10 @@ func TestNoTableScans(t *testing.T) {
 		"edit comment": func() {
 			s.UpdateComment(ctx, &Comment{ID: 1, IssueID: 1, Body: "x"}, 1)
 		},
+		"review requests":       func() { s.ReviewRequests(ctx, 1) },
+		"reviews wanted":        func() { s.ReviewsWanted(ctx, 1, 10) },
+		"withdraw a request":    func() { s.WithdrawReviewRequest(ctx, 1, 1) },
+		"suggested reviewers":   func() { s.SuggestedReviewers(ctx, &Repo{ID: 1, OwnerID: 1}, 1, 10) },
 		"runs":                  func() { s.Runs(ctx, 1, 10) },
 		"runs of a commit":      func() { s.RunsForSHA(ctx, 1, "x") },
 		"merge-result runs":     func() { s.RunsForPRMerge(ctx, 1, 1, "x", "y") },

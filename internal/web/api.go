@@ -458,6 +458,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
 	h("PATCH "+R+"/pulls/{n}/comments/{id}", "issues:write", s.patchComment)
 	h("POST "+R+"/pulls/{n}/reviews", "issues:write", s.createReview)
+	h("POST "+R+"/pulls/{n}/review-requests", "issues:write", s.requestReviews)
+	h("DELETE "+R+"/pulls/{n}/review-requests/{user}", "issues:write", s.withdrawReviewRequest)
+	h("GET /api/v1/user/review-requests", "issues:read", s.reviewsWanted)
 	h("POST "+R+"/pulls/{n}/merge", "issues:write code:write", s.mergePR)
 	h("GET "+R+"/pulls/{n}/conflicts", "issues:read code:read", s.getConflicts)
 	h("POST "+R+"/pulls/{n}/conflicts", "code:write", s.resolveConflicts)
@@ -1603,7 +1606,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 	}
 	resp := map[string]any{
 		"pull": toIssue(i), "mergeable": st.Mergeable, "conflicts": st.Conflicts, "commits": len(st.Commits), "files": files,
-		"approvals": st.Approvals, "changes_requested": st.Changes, "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
+		"approvals": st.Approvals, "changes_requested": st.Changes, "review_requests": toReviewRequests(st.Requests), "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
 		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
 		"merge_result_pipelines": st.MergeResult, "closes_issues": closes,

@@ -559,7 +559,7 @@ func (x *userAddKeyCmd) Run(c *CLI) error {
 type userProfileCmd struct {
 	FullName           *string `name:"full-name" help:"Full display name."`
 	Email              *string `help:"Email address."`
-	EmailNotifications string  `name:"email-notifications" enum:"true,false,on,off," default:"" placeholder:"on|off" help:"Receive email notifications for watched repositories."`
+	EmailNotifications string  `name:"email-notifications" enum:"true,false,on,off," default:"" placeholder:"on|off" help:"Receive email notifications for watched repositories and review requests."`
 }
 
 func (x *userProfileCmd) Run(c *CLI) error {

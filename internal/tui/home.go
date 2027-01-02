@@ -96,7 +96,7 @@ func NewHome(ctx *Ctx) Page {
 			}
 			return openRepo(k, row)
 		}
-		tabs = append(tabs, notif)
+		tabs = append(tabs, notif, toReviewTab(ctx))
 		tabs = append(tabs, orgsTab(ctx), accountTab(ctx))
 	}
 	if ctx.User != nil && ctx.User.IsAdmin {
@@ -135,6 +135,32 @@ func NewHome(ctx *Ctx) Page {
 		p.top = nil
 	}
 	return p
+}
+
+// toReviewTab lists the pull requests that wait for the user's review.
+func toReviewTab(ctx *Ctx) *Tab {
+	st := ctx.St
+	t := &Tab{Name: "To review", List: NewList(st, Column{Title: "REPOSITORY", Width: 24}, Column{Title: "PULL REQUEST", Flex: 1}, Column{Title: "ASKED BY", Width: 16}, Column{Title: "WHEN", Width: 10, Right: true})}
+	t.List.Empty = "Nobody is waiting for your review."
+	t.Load = func() []Row {
+		ws, _ := ctx.F.ReviewsWanted(ctx.Ctx, ctx.User)
+		var rows []Row
+		for _, w := range ws {
+			title := fmt.Sprintf("#%d %s", w.Issue.Number, SanitizeLine(w.Issue.Title))
+			rows = append(rows, Row{Cols: []string{st.Accent.Render(w.Repo.FullName()), title, st.Subtle.Render(w.By), st.Faint.Render(ago(w.At))},
+				Filter: w.Repo.FullName() + " " + title, Data: w})
+		}
+		return rows
+	}
+	t.Keys = []Key{{"enter", "open"}}
+	t.Handle = func(k string, row *Row) (tea.Cmd, bool) {
+		if k != "enter" || row == nil {
+			return nil, false
+		}
+		w := row.Data.(forge.WantedReview)
+		return push(NewIssuePage(ctx, w.Repo, w.Issue)), true
+	}
+	return t
 }
 
 func refreshCmd() tea.Msg { return refreshMsg{"local"} }
@@ -350,7 +376,7 @@ func accountTab(ctx *Ctx) *Tab {
 			return push(NewForm(ctx, "Edit profile", []*Field{
 				{Label: "Full name", Value: u.FullName},
 				{Label: "Email", Value: u.Email, Hint: "used for merge commits, SSH signature verification and email notifications"},
-				{Label: "Email notifications", Checkbox: true, Value: fmt.Sprint(u.EmailNotifications), Placeholder: "Send email for watched repository notifications", Hint: "requires an email address above"},
+				{Label: "Email notifications", Checkbox: true, Value: fmt.Sprint(u.EmailNotifications), Placeholder: "Send email for watched repositories and review requests", Hint: "requires an email address above"},
 			}, func(v map[string]string) (tea.Cmd, error) {
 				on := v["Email notifications"] == "true"
 				if err := f.UpdateAccount(c, u, u, v["Full name"], v["Email"], &on); err != nil {

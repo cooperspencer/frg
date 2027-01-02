@@ -66,6 +66,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | AddKeyWithAccess | POST /api/v1/user/ssh-keys | * | yes | yes | yes |
 | SetKeyAccess | PATCH /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
 | DeleteKey | DELETE /api/v1/user/ssh-keys/{id} | * | yes | yes | yes |
+| RequestReviews | POST .../pulls/{n}/review-requests | issues:write | yes | yes | yes |
+| WithdrawReviewRequest | DELETE .../pulls/{n}/review-requests/{user} | issues:write | yes | yes | yes |
+| ReviewsWanted | GET /api/v1/user/review-requests | issues:read | yes | yes | yes |
 | MergeBlockers | GET .../pulls/{n} | issues:read | yes | yes | yes |
 | Webhooks | GET .../hooks | admin | yes | yes | yes |
 | AddWebhook | POST .../hooks | admin | yes | yes | yes |
@@ -250,6 +253,10 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     POST   .../pulls/{n}/comments               {body, path?, line?}
     PATCH  .../pulls/{n}/comments/{id}          {body}
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body, head_sha?}
+    POST   .../pulls/{n}/review-requests        {reviewers: ["bob"]}  ask for reviews; returns asked: those who
+                                                hadn't been asked about, or approved, this version yet
+    DELETE .../pulls/{n}/review-requests/{user} needs write access
+    GET    /api/v1/user/review-requests         open pull requests that wait for your review
     POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?}
                                                 head_sha = the head you looked at: 409 if there is a
                                                 newer one. Files with "truncated": true aren't shown in full

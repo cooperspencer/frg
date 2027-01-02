@@ -1,7 +1,11 @@
 {{define "content"}}
 <div class="bar"><h1>Inbox</h1><span class="grow"></span>{{if .Unread}}<form method="post" action="/-/inbox/read"><button class="btn">Mark all as read</button></form>{{end}}</div>
+{{if .Wanted}}<h2>Waiting for your review</h2>
+<ul class="list">{{range .Wanted}}<li><a class="row" href="{{path (printf "%s/pulls/%d" .Path .Issue.Number)}}"><span class="dot dot-open" title="open"></span>
+  <span class="grow"><span class="ti">{{.Issue.Title}}</span><span class="meta">{{.Repo.FullName}} #{{.Issue.Number}} by {{.Issue.Author}}</span></span><span class="when">{{.By}} asked {{template "time" .At}}</span></a></li>{{end}}</ul>
+<h2>Notifications</h2>{{end}}
 {{if .Events}}<ul class="list">{{range .Events}}<li class="row{{if not .Read}} unread{{end}}">
   <span class="dot{{if not .Read}} dot-new{{end}}">{{if not .Read}}<span class="sr">unread</span>{{end}}</span>
   <span class="grow">{{event .}}<span class="meta"><a href="{{path (printf "/%s" .Repo)}}">{{.Repo}}</a></span></span><span class="when">{{template "time" .CreatedAt}}</span></li>{{end}}</ul>
-{{else}}<p class="empty">Nothing yet. What happens in the repositories you watch shows up here.</p>{{end}}
+{{else}}<p class="empty">Nothing yet. What happens in the repositories you watch shows up here, and who asks for your review.</p>{{end}}
 {{end}}

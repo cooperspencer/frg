@@ -251,6 +251,14 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", c.ID)
+	case action == "ask-review" && i.IsPR:
+		if _, err := u.F.RequestReviews(ctx, me, rp, i, forge.SplitNames(r.PostFormValue("reviewers"))); err != nil {
+			return err
+		}
+	case action == "withdraw-review" && i.IsPR:
+		if err := u.F.WithdrawReviewRequest(ctx, me, rp, i, r.PostFormValue("user")); err != nil {
+			return err
+		}
 	case action == "merge" && i.IsPR:
 		m := r.PostFormValue("method")
 		if m != "merge" && m != "squash" && m != "ff" {
@@ -732,10 +740,15 @@ func (u *UI) inbox(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	wanted, err := u.F.ReviewsWanted(r.Context(), viewer(r))
+	if err != nil {
+		return err
+	}
 	return u.render(w, 200, "inbox", struct {
 		page
 		Events []store.Event
-	}{u.page(r, "Inbox"), evs})
+		Wanted []forge.WantedReview
+	}{u.page(r, "Inbox"), evs, wanted})
 }
 
 func (u *UI) inboxRead(w http.ResponseWriter, r *http.Request) error {
