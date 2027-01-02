@@ -754,7 +754,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 	if prs {
 		cols = append(cols, Column{Title: "BRANCH", Flex: 1}, Column{Title: "CI", Width: 2})
 	}
-	cols = append(cols, Column{Title: "AUTHOR", Width: 12}, Column{Title: "💬", Width: 3, Right: true}, Column{Title: "UPDATED", Width: 10, Right: true})
+	cols = append(cols, Column{Title: "AUTHOR", Width: 12}, Column{Title: "ASSIGNED", Width: 14, HideBelow: 110}, Column{Title: "💬", Width: 3, Right: true}, Column{Title: "UPDATED", Width: 10, Right: true})
 	t := &Tab{Name: name, List: NewList(st, cols...)}
 	var suggest string // a branch just pushed, for a pull request
 	t.Header = func() string {
@@ -798,8 +798,8 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 				}
 				cols = append(cols, st.Accent.Render(br), ci)
 			}
-			cols = append(cols, st.Subtle.Render(i.Author), st.Faint.Render(fmt.Sprint(i.Comments)), st.Faint.Render(ago(i.UpdatedAt)))
-			rows = append(rows, Row{Cols: cols, Filter: fmt.Sprintf("#%d %s %s %s", i.Number, i.Title, i.Author, strings.Join(i.Labels, " ")), Data: i})
+			cols = append(cols, st.Subtle.Render(i.Author), st.Accent.Render(strings.Join(i.Assignees, ", ")), st.Faint.Render(fmt.Sprint(i.Comments)), st.Faint.Render(ago(i.UpdatedAt)))
+			rows = append(rows, Row{Cols: cols, Filter: fmt.Sprintf("#%d %s %s %s %s", i.Number, i.Title, i.Author, strings.Join(i.Labels, " "), strings.Join(i.Assignees, " ")), Data: i})
 		}
 		if prs {
 			t.List.Empty = "No pull requests. Press n to open one, or p on a branch in Branches."
@@ -829,14 +829,9 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 			if prs {
 				return push(s.newPRForm(suggest)), true
 			}
-			return push(NewForm(s.ctx, "New issue in "+s.repo.FullName(), []*Field{{Label: "Title"}, {Label: "Description", Multiline: true, Placeholder: "Markdown welcome"}},
-				func(v map[string]string) (tea.Cmd, error) {
-					i, err := f.CreateIssue(c, s.ctx.User, s.repo, v["Title"], v["Description"])
-					if err != nil {
-						return nil, err
-					}
-					return tea.Sequence(pop, toast(fmt.Sprintf("opened #%d", i.Number)), push(NewIssuePage(s.ctx, s.repo, i))), nil
-				})), true
+			return push(newIssueForm(s.ctx, s.repo, "New issue in "+s.repo.FullName(), func(i *store.Issue) (tea.Cmd, error) {
+				return tea.Sequence(pop, toast(fmt.Sprintf("opened #%d", i.Number)), push(NewIssuePage(s.ctx, s.repo, i))), nil
+			})), true
 		case "enter":
 			if row != nil {
 				return push(NewIssuePage(s.ctx, s.repo, row.Data.(*store.Issue))), true

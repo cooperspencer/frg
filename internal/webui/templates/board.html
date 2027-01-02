@@ -10,7 +10,7 @@
   <button class="btn danger" name="do" value="delete">Delete column</button></form>
   <p class="meta">{{if eq $n $last}}Closed issues are in the last column.{{else}}When a column is deleted, its issues go to the first one.{{end}}</p></div>{{end}}</header>
 {{range .Cards}}<a class="card pad kc" data-card="{{.Number}}" href="{{path (printf "%s/issues/%d" $.Repo.Path .Number)}}"><span class="ti">{{.Title}}</span>
-<span class="meta">#{{.Number}} · {{.Author}}</span>{{if .Labels}}<span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}</span>{{end}}</a>{{else}}<p class="none">Nothing here.</p>{{end}}
+<span class="meta">#{{.Number}} · {{.Author}}</span>{{with .Assignees}}<span class="meta">Assigned to {{join . ", "}}</span>{{end}}{{if .Labels}}<span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}</span>{{end}}</a>{{else}}<p class="none">Nothing here.</p>{{end}}
 {{if .Hidden}}<a class="meta" href="{{path $.Repo.Path}}/issues?state=closed">{{.Hidden}} older</a>{{end}}</section>
 {{end}}
 {{if .Repo.CanWrite}}<details class="edit addcol"><summary class="btn">New column</summary><form method="post" action="{{$to}}" class="form card pad"><input type="hidden" name="do" value="add"><label>Name<input name="name" required autocomplete="off"></label><button class="btn primary">Add</button></form></details>{{end}}</div>

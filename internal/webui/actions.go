@@ -111,6 +111,9 @@ type newIssuePage struct {
 	page
 	Subject, Body, Err string
 	Column             string // of the board, for writers
+	Assignees          string
+	MayAssign          bool
+	Assign             []string // whom to suggest for that
 }
 
 func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
@@ -118,7 +121,12 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column")}
+	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column"), Assignees: r.FormValue("assignees")}
+	if d.MayAssign = u.F.MayAssign(r.Context(), p.Me, p.Repo.Repo); d.MayAssign {
+		if d.Assign, err = u.F.SuggestedAssignees(r.Context(), p.Me, p.Repo.Repo, nil); err != nil {
+			return err
+		}
+	}
 	if r.Method != http.MethodPost {
 		return u.render(w, 200, "newissue", d)
 	}
@@ -130,7 +138,10 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	}
 	var i *store.Issue
 	if d.Body, err = u.addFiles(r, p.Repo.Repo, d.Body); err == nil {
-		i, err = u.F.CreateIssue(r.Context(), viewer(r), p.Repo.Repo, d.Subject, d.Body)
+		i, err = u.F.OpenIssue(r.Context(), viewer(r), p.Repo.Repo, forge.NewIssue{Title: d.Subject, Body: d.Body, Assignees: forge.SplitNames(d.Assignees)})
+	}
+	if err != nil && i != nil {
+		return err // it is open: don't offer to do that again
 	}
 	if err != nil {
 		d.Err = err.Error()
@@ -292,6 +303,10 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", c.ID)
+	case action == "assign":
+		if _, err := u.F.Assign(ctx, me, rp, i, forge.SplitNames(r.PostFormValue("add")), forge.SplitNames(r.PostFormValue("remove"))); err != nil {
+			return err
+		}
 	case action == "ask-review" && i.IsPR:
 		if _, err := u.F.RequestReviews(ctx, me, rp, i, forge.SplitNames(r.PostFormValue("reviewers"))); err != nil {
 			return err

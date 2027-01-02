@@ -136,7 +136,7 @@ Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `a` assignees, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
@@ -1351,6 +1351,22 @@ Each event is there once, even if several reasons apply. *Unwatch* an issue or p
 somebody mentions you, and *Watch* one that you don't take part in: beside it in the web UI, `w` in the TUI,
 `issue watch acme/api 12 [off]` (or `pr watch`) over SSH and `PUT`/`DELETE …/issues/{n}/watch` in the API.
 
+### Assignees and filters
+
+Assign an issue or pull request to whoever is responsible for it. That takes write access; people can always remove
+themselves. Everyone with write access can be assigned, and who takes part in the conversation, such as the author.
+Who is assigned, or not any more, is notified, and hears of what happens there from then on.
+
+- **Web UI**: *Assignees* beside an issue or pull request, with *Assign to me*, and a field for new issues.
+- **TUI**: `a` in an issue or pull request, and a field for new issues.
+- **SSH**: `issue assign [--remove] acme/api 12 bob @me` (or `pr assign`), `issue create --assign bob …`. `@me` is you.
+- **API**: `PUT`/`DELETE …/issues/{n}/assignees/{user}`, `assignees` in `POST …/issues`.
+
+Lists of issues and pull requests can be filtered by label and assignee: with the menus above the list in the web UI
+(or a click on a label of an issue), `issue list --label bug,ui --assignee @me` over SSH, and `?label=bug&assignee=@none`
+in the API. `@none` finds what nobody is assigned to, and several labels must all match. In the TUI, `/` searches
+titles, authors, labels and assignees.
+
 ### Draft pull requests
 
 Open a pull request as a draft to show work that isn't finished. Its pipelines run and people can comment and review
@@ -1532,8 +1548,8 @@ ssh -p 23231 host webhook redeliver acme/api 1 42
 ```
 
 - **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`,
-  `ready_for_review`, `converted_to_draft`),
-  `issue` (`opened`, `closed`, `reopened`), `comment` (`created`, on issues and pull requests,
+  `ready_for_review`, `converted_to_draft`, `assigned`, `unassigned`),
+  `issue` (`opened`, `closed`, `reopened`, `assigned`, `unassigned`), `comment` (`created`, on issues and pull requests,
   including reviews; with `path`, `line` and `reply_to` for those in threads) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
   demand to verify connectivity.
 - **Signature verification**: every webhook has a secret (encrypted at rest using the same key as
