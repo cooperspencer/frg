@@ -125,18 +125,20 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 	p.Title = fmt.Sprintf("%s · #%d · %s", i.Title, i.Number, p.Title)
 	data := struct {
 		page
-		Issue    *store.Issue
-		View     string
-		Body     template.HTML
-		Comments []comment
-		Status   *forge.PRStatus // nil if the commits are gone
-		Days     []commitDay
-		Diff     []diffFile
-		CanEdit  bool // the author, or someone with write access
-		Reviewer bool // may approve or request changes
-		Blockers []string
-		Lanes    []forge.BoardLane
-		Lane     int64 // the column the issue is in
+		Issue     *store.Issue
+		View      string
+		Body      template.HTML
+		Comments  []comment
+		Status    *forge.PRStatus // nil if the commits are gone
+		Days      []commitDay
+		Diff      []diffFile
+		CanEdit   bool // the author, or someone with write access
+		Reviewer  bool // may approve or request changes
+		Blockers  []string
+		AskOK     bool     // may ask for reviews
+		Reviewers []string // whom to suggest for that
+		Lanes     []forge.BoardLane
+		Lane      int64 // the column the issue is in
 
 		Revisions    []store.PRRevision
 		Inter        *interdiff
@@ -216,6 +218,13 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		}
 		if st, err := u.F.PRStatus(ctx, p.Repo.Repo, i); err == nil {
 			data.Status = st
+			if view == "" {
+				if data.AskOK = u.F.MayRequestReviews(ctx, p.Me, p.Repo.Repo, i); data.AskOK {
+					if data.Reviewers, err = u.F.SuggestedReviewers(ctx, p.Me, p.Repo.Repo, i); err != nil {
+						return err
+					}
+				}
+			}
 			data.Resolve = len(st.Conflicts) > 0 && u.F.MayResolve(ctx, p.Me, i)
 			if i.State == "open" && p.Repo.CanWrite() {
 				data.Blockers = u.F.MergeBlockers(ctx, p.Me, p.Repo.Repo, i, st)

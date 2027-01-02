@@ -134,8 +134,8 @@ too (with 256 or true colours; on 16-colour terminals the terminal's background 
 
 Screens and their main actions:
 
-- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
 - **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
@@ -194,6 +194,8 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   API, branch protection included.
 - Pictures and other files in issues, pull requests and comments: choose them under the text, or paste or drop them
   into it. Comments can be edited, too. See [Files in issues and comments](#files-in-issues-and-comments).
+- Ask people to review a pull request, and see in your inbox which ones wait for you. See
+  [Asking for reviews](#asking-for-reviews).
 - Conflicts of a pull request can be resolved on its page, without JavaScript too. See
   [Resolving merge conflicts](#resolving-merge-conflicts).
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
@@ -240,6 +242,8 @@ ssh -p 23231 host pr revisions acme/api 4                       # every push, in
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
 ssh -p 23231 host pr conflicts acme/api 4                       # what both branches changed
 ssh -p 23231 host pr resolve --keep-head a.go --keep-base go.sum acme/api 4   # merge the base branch, choosing versions
+ssh -p 23231 host pr request-review acme/api 4 bob carol        # ask them to review it (again, after new commits)
+ssh -p 23231 host pr to-review                                  # pull requests that wait for your review
 ssh -p 23231 host pr merge --method squash acme/api 4
 ssh -p 23231 host pr merge --head <full SHA> acme/api 4         # only the commit you looked at (also: pr approve)
 ssh -p 23231 host ci runs acme/api                       # --pr 4: those of pull request #4
@@ -1326,6 +1330,25 @@ everything; the comment then says that it was edited, and by whom.
   limit). People without write access can upload 100 files or 100 MB to a repository. `attachments.enabled: false` stops
   uploads; files that are there stay.
 
+### Asking for reviews
+
+The author of an open pull request and everyone with write access can ask people to review it. Those need write
+access too, as their approval wouldn't count otherwise. They find the request in their inbox even if they don't
+watch the repository, and get an email if they [turned that on](#email-notifications).
+
+- **Web UI**: *Reviews* beside the pull request. Your inbox starts with what waits for your review.
+- **TUI**: `V` in a pull request; *Home → To review* lists what waits for you.
+- **SSH**: `pr request-review [--withdraw] acme/api 4 bob carol`, `pr to-review`.
+- **API**: `POST …/pulls/{n}/review-requests`, `DELETE …/review-requests/{user}`, `GET /api/v1/user/review-requests`.
+
+The pull request shows who is still awaited, who approved and who requested changes. New commits void an approval,
+so that person is awaited again. Ask again to notify them, or to have another look after they requested changes.
+Nobody is notified twice about the same version. Taking a request back needs write access.
+
+A request doesn't block merging. To require reviews, set the number of approvals in the
+[branch protection](#branch-protection). Authors without write access, as with a fork, aren't shown whom they can
+ask: they have to know the name.
+
 ### Resolving merge conflicts
 
 If a pull request conflicts with its base branch, *Resolve conflicts* on its page shows the places that both changed.
@@ -1486,7 +1509,7 @@ git add .gitattributes art.psd && git commit -m "add art" && git push
 Optional and **disabled by default** (`smtp.enabled: false`). When disabled, frg starts no SMTP
 workers and uses no extra resources.
 
-To enable outbound email notifications for watched repositories, configure `smtp:` in `frg.yaml`
+To enable outbound email notifications for watched repositories and review requests, configure `smtp:` in `frg.yaml`
 (or the `FRG_SMTP_*` environment variables):
 
 ```yaml
@@ -1502,7 +1525,7 @@ smtp:
 
 Users opt in per account (off by default) once they have an email address configured:
 
-- **Web UI**: *Settings → Profile* → **Email notifications for watched repositories**
+- **Web UI**: *Settings → Profile* → **Email notifications for watched repositories and review requests**
 - **TUI**: *Home → Account* → `e` (Edit profile) → **Email notifications**
 - **SSH CLI**: `ssh host user profile --email you@example.com --email-notifications on` or
   `ssh host notifications email on|off`

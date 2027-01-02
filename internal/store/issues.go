@@ -521,12 +521,18 @@ func (s *Store) RecordChangeEvent(ctx context.Context, changeID, repoID, actorID
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if s.OnNotify != nil {
-		if ev, rcpts, err := s.notificationEmailData(ctx, id); err == nil && len(rcpts) > 0 {
-			s.OnNotify(ev, rcpts)
-		}
-	}
+	s.emailNotifications(ctx, id)
 	return nil
+}
+
+// emailNotifications hands a new event to OnNotify, if somebody wants emails.
+func (s *Store) emailNotifications(ctx context.Context, eventID int64) {
+	if s.OnNotify == nil {
+		return
+	}
+	if ev, rcpts, err := s.notificationEmailData(ctx, eventID); err == nil && len(rcpts) > 0 {
+		s.OnNotify(ev, rcpts)
+	}
 }
 
 // notificationEmailData loads the opted-in email recipients and event metadata

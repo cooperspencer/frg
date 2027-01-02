@@ -262,7 +262,7 @@ func eventWebLink(publicURL string, ev store.Event) string {
 	}
 	repoURL := base + "/" + ev.Repo
 	switch ev.Kind {
-	case "pr":
+	case "pr", "review":
 		if m := eventNumRe.FindStringSubmatch(ev.Summary); len(m) == 2 {
 			return repoURL + "/pulls/" + m[1]
 		}
@@ -315,7 +315,11 @@ func (f *Forge) buildNotificationEmail(ev store.Event, rcpt store.EmailRecipient
 	if link := eventWebLink(f.Cfg.HTTP.PublicURL, ev); link != "" {
 		fmt.Fprintf(&body, "\nView: %s\n", link)
 	}
-	fmt.Fprintf(&body, "\n--\nYou received this email because you are watching %s on %s.\n", ev.Repo, site)
+	why := "you are watching " + ev.Repo
+	if ev.Kind == "review" { // these go to nobody else
+		why = ev.Actor + " asked you for a review in " + ev.Repo
+	}
+	fmt.Fprintf(&body, "\n--\nYou received this email because %s on %s.\n", why, site)
 
 	return emailMessage{
 		to:      rcpt.Email,

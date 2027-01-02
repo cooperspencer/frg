@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ var funcs = template.FuncMap{
 	"plural64": func(n int64, what string) string { return plural(int(n), what) },
 	"event":    eventHTML,
 	"join":     strings.Join,
+	"has":      slices.Contains[[]string],
 	"ago":      ago,
 	"iso":      func(t time.Time) string { return t.UTC().Format(time.RFC3339) },
 	"date":     func(t time.Time) string { return t.UTC().Format("Jan 2, 2006 15:04 UTC") },

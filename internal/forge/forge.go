@@ -1406,7 +1406,9 @@ type PRStatus struct {
 	Conflicts  []string
 	Mergeable  bool
 	Approvals  []string
-	Changes    []string // users whose latest review requests changes
+	Changes    []string              // users whose latest review requests changes
+	Requests   []store.ReviewRequest // who was asked for a review, of those who may give one
+	Waiting    []string              // those of them who still have to, if the pull request is open
 	Checks     []*store.Run
 	ChecksOK   bool
 	ChecksDone bool
@@ -1508,19 +1510,22 @@ afterGit:
 	latest := map[string]string{}
 	seenAuthor := map[string]bool{}
 	var order []string
-	canReview := map[int64]bool{}
+	known := map[int64]bool{}
+	canReview := func(id int64) bool {
+		ok, checked := known[id]
+		if !checked {
+			if u, err := f.Store.UserByID(ctx, id); err == nil {
+				ok = f.Store.AccessLevel(ctx, u, r) >= store.AccessWrite
+			}
+			known[id] = ok
+		}
+		return ok
+	}
 	for _, c := range comments {
 		if c.Review != "approve" && c.Review != "changes" {
 			continue
 		}
-		ok, checked := canReview[c.AuthorID]
-		if !checked {
-			if u, err := f.Store.UserByID(ctx, c.AuthorID); err == nil {
-				ok = f.Store.AccessLevel(ctx, u, r) >= store.AccessWrite
-			}
-			canReview[c.AuthorID] = ok
-		}
-		if !ok {
+		if !canReview(c.AuthorID) {
 			continue
 		}
 		if !seenAuthor[c.Author] {
@@ -1540,6 +1545,18 @@ afterGit:
 			st.Approvals = append(st.Approvals, u)
 		case "changes":
 			st.Changes = append(st.Changes, u)
+		}
+	}
+	asked, err := f.Store.ReviewRequests(ctx, i.ID)
+	if err != nil {
+		return st, err
+	}
+	for _, a := range asked {
+		if canReview(a.UserID) {
+			st.Requests = append(st.Requests, a)
+			if a.Answer == "" && i.State == "open" {
+				st.Waiting = append(st.Waiting, a.User)
+			}
 		}
 	}
 	var runs []*store.Run

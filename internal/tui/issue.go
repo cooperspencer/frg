@@ -156,7 +156,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	s.conv = conv
 	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}}
 	if i.IsPR {
-		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
@@ -480,6 +480,9 @@ func (s *issueState) mergeBox(w int) string {
 	if len(p.Changes) > 0 {
 		b.WriteString("\n" + st.StatusFail.Render("✗ changes requested by "+strings.Join(p.Changes, ", ")))
 	}
+	if len(p.Waiting) > 0 {
+		b.WriteString("\n" + st.StatusRun.Render("• waiting for a review by "+strings.Join(p.Waiting, ", ")))
+	}
 	if i.State == "open" {
 		if s.hasRule {
 			b.WriteString("\n" + st.StatusRun.Render("🔒 "+i.PR.BaseBranch+" is protected") + st.Faint.Render(" · "+s.rule.Summary()))
@@ -559,9 +562,53 @@ func (s *issueState) editComment() tea.Cmd {
 	}))
 }
 
+// askForReviews asks people to review the pull request, or not to any more.
+func (s *issueState) askForReviews() tea.Cmd {
+	c, f, u, r, i := s.ctx.Ctx, s.ctx.F, s.ctx.User, s.repo, s.issue
+	if !f.MayRequestReviews(c, u, r, i) {
+		return toastErr(fmt.Errorf("only the author and people with write access can ask for reviews of an open pull request"))
+	}
+	can, err := f.SuggestedReviewers(c, u, r, i)
+	if err != nil {
+		return toastErr(err)
+	}
+	hint := "separate names with commas; they need write access"
+	if len(can) > 0 {
+		hint = "separate names with commas: " + strings.Join(can, ", ")
+	}
+	fields := []*Field{{Label: "Ask", Hint: hint}}
+	if s.prs != nil && len(s.prs.Requests) > 0 && f.AccessLevel(c, u, r) >= store.AccessWrite {
+		var asked []string
+		for _, a := range s.prs.Requests {
+			asked = append(asked, a.User)
+		}
+		fields = append(fields, &Field{Label: "No longer ask", Hint: "asked so far: " + strings.Join(asked, ", ")})
+	}
+	return push(NewForm(s.ctx, fmt.Sprintf("Reviewers of #%d", i.Number), fields, func(v map[string]string) (tea.Cmd, error) {
+		ask, drop := forge.SplitNames(v["Ask"]), forge.SplitNames(v["No longer ask"])
+		if len(ask)+len(drop) == 0 {
+			return nil, fmt.Errorf("name somebody")
+		}
+		for _, name := range drop {
+			if err := f.WithdrawReviewRequest(c, u, r, i, name); err != nil {
+				return nil, err
+			}
+		}
+		done := "saved"
+		if len(ask) > 0 {
+			asked, err := f.RequestReviews(c, u, r, i, ask)
+			if err != nil {
+				return nil, err
+			}
+			done = "asked " + strings.Join(asked, ", ")
+		}
+		return tea.Sequence(pop, toast(done)), nil
+	}))
+}
+
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLACmMvRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLACmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -596,6 +643,11 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 			return nil, false
 		}
 		return commentForm("Request changes", "changes"), true
+	case "V":
+		if !i.IsPR {
+			return nil, false
+		}
+		return s.askForReviews(), true
 	case "v":
 		if !i.IsPR || s.prs == nil {
 			return nil, false

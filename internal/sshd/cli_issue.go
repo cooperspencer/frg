@@ -30,20 +30,22 @@ type issueCmds struct {
 }
 
 type prCmds struct {
-	List      issueListCmd    `cmd:"" help:"List pull requests."`
-	Create    prCreateCmd     `cmd:"" help:"Open a pull request."`
-	View      issueViewCmd    `cmd:"" help:"Show a pull request, its checks and comments."`
-	Edit      issueEditCmd    `cmd:"" help:"Change the title or description."`
-	Diff      prDiffCmd       `cmd:"" help:"Print the diff."`
-	Approve   issueCommentCmd `cmd:"" help:"Approve."`
-	Reject    issueCommentCmd `cmd:"" help:"Request changes."`
-	Merge     prMergeCmd      `cmd:"" help:"Merge."`
-	Revert    prRevertCmd     `cmd:"" help:"Undo a merged pull request on its base branch."`
-	Pick      prPickCmd       `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
-	Conflicts prConflictsCmd  `cmd:"" help:"Show the conflicts with the base branch."`
-	Resolve   prResolveCmd    `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
-	Revisions prRevisionsCmd  `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
-	Interdiff prInterdiffCmd  `cmd:"" help:"What changed between two revisions (default: the last push)."`
+	List          issueListCmd       `cmd:"" help:"List pull requests."`
+	Create        prCreateCmd        `cmd:"" help:"Open a pull request."`
+	View          issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
+	Edit          issueEditCmd       `cmd:"" help:"Change the title or description."`
+	Diff          prDiffCmd          `cmd:"" help:"Print the diff."`
+	Approve       issueCommentCmd    `cmd:"" help:"Approve."`
+	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
+	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
+	ToReview      prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
+	Merge         prMergeCmd         `cmd:"" help:"Merge."`
+	Revert        prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
+	Pick          prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
+	Conflicts     prConflictsCmd     `cmd:"" help:"Show the conflicts with the base branch."`
+	Resolve       prResolveCmd       `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
+	Revisions     prRevisionsCmd     `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
+	Interdiff     prInterdiffCmd     `cmd:"" help:"What changed between two revisions (default: the last push)."`
 }
 
 type releaseCmds struct {
@@ -156,6 +158,9 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 			if len(st.Changes) > 0 {
 				fmt.Fprintf(c.Out, "  changes requested by: %s\n", strings.Join(st.Changes, ", "))
+			}
+			if len(st.Waiting) > 0 {
+				fmt.Fprintf(c.Out, "  waiting for a review by: %s\n", strings.Join(st.Waiting, ", "))
 			}
 			if i.State == "open" {
 				for _, b := range c.F.MergeBlockers(c.Ctx, c.User, r, i, st) {
@@ -436,6 +441,53 @@ func (x *prDiffCmd) Run(c *CLI) error {
 	fmt.Fprintf(c.Out, "pull request #%d at %s\n", i.Number, st.HeadSHA)
 	printDiffs(c.Out, st.Files)
 	return nil
+}
+
+type prRequestReviewCmd struct {
+	Withdraw bool     `help:"Take the request back instead (needs write access)."`
+	Repo     string   `arg:"" help:"owner/name"`
+	Number   string   `arg:""`
+	Users    []string `arg:"" name:"user" help:"Who should review it: people with write access."`
+}
+
+func (x *prRequestReviewCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if x.Withdraw {
+		for _, u := range x.Users {
+			if err := c.F.WithdrawReviewRequest(c.Ctx, c.User, r, i, u); err != nil {
+				return err
+			}
+			fmt.Fprintf(c.Out, "%s isn't asked any more\n", u)
+		}
+		return nil
+	}
+	asked, err := c.F.RequestReviews(c.Ctx, c.User, r, i, x.Users)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "asked %s to review #%d\n", strings.Join(asked, ", "), i.Number)
+	return nil
+}
+
+type prToReviewCmd struct{}
+
+func (prToReviewCmd) Run(c *CLI) error {
+	if err := c.needUser(); err != nil {
+		return err
+	}
+	ws, err := c.F.ReviewsWanted(c.Ctx, c.User)
+	if err != nil {
+		return err
+	}
+	w := c.table()
+	fmt.Fprintln(w, "REPOSITORY\t#\tTITLE\tAUTHOR\tASKED BY\tASKED")
+	for _, x := range ws {
+		fmt.Fprintf(w, "%s\t%d\t%s\t%s\t%s\t%s\n", x.Repo.FullName(), x.Issue.Number, x.Issue.Title, x.Issue.Author, x.By, ts(x.At))
+	}
+	return w.Flush()
 }
 
 type prMergeCmd struct {
