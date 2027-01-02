@@ -18,12 +18,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/cooperspencer/frg/internal/auth/ldap"
+	ber "github.com/go-asn1-ber/asn1-ber"
+
 	"github.com/cooperspencer/frg/internal/config"
 )
 
@@ -535,6 +537,7 @@ type mockLDAPServer struct {
 	users              []mockLDAPUser
 	sawEmptyUserBind   bool
 	lastSearchValue    string
+	lastRules          []string
 	forceMultipleMatch bool
 	failGroupSearch    bool
 }
@@ -569,76 +572,55 @@ func (s *mockLDAPServer) serve() {
 	}
 }
 
-func berIntBytes(v int64) []byte {
-	if v == 0 {
-		return []byte{0}
+func mockSeq(children ...*ber.Packet) *ber.Packet {
+	return mockGroup(ber.ClassUniversal, ber.TagSequence, children)
+}
+
+func mockSet(children ...*ber.Packet) *ber.Packet {
+	return mockGroup(ber.ClassUniversal, ber.TagSet, children)
+}
+
+func mockApp(tag ber.Tag, children ...*ber.Packet) *ber.Packet {
+	return mockGroup(ber.ClassApplication, tag, children)
+}
+
+func mockGroup(class ber.Class, tag ber.Tag, children []*ber.Packet) *ber.Packet {
+	p := ber.Encode(class, ber.TypeConstructed, tag, nil, "")
+	for _, c := range children {
+		p.AppendChild(c)
 	}
-	var tmp [8]byte
-	i := len(tmp)
-	for {
-		i--
-		tmp[i] = byte(v & 0xff)
-		next := v >> 8
-		if (next == 0 && tmp[i]&0x80 == 0) || (next == -1 && tmp[i]&0x80 != 0) {
-			break
-		}
-		v = next
-	}
-	return append([]byte(nil), tmp[i:]...)
+	return p
 }
 
-func berIntVal(b []byte) int64 {
-	var v int64
-	if len(b) > 0 && b[0]&0x80 != 0 {
-		v = -1
-	}
-	for _, c := range b {
-		v = (v << 8) | int64(c)
-	}
-	return v
+func mockStr(s string) *ber.Packet {
+	return ber.NewString(ber.ClassUniversal, ber.TypePrimitive, ber.TagOctetString, s, "")
 }
 
-func mockSeq(children ...*ldap.Packet) *ldap.Packet {
-	return &ldap.Packet{Class: 0x00, Constructed: true, Tag: 0x10, Children: children}
+func mockInt(v int64) *ber.Packet {
+	return ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagInteger, v, "")
 }
 
-func mockSet(children ...*ldap.Packet) *ldap.Packet {
-	return &ldap.Packet{Class: 0x00, Constructed: true, Tag: 0x11, Children: children}
-}
-
-func mockStr(s string) *ldap.Packet {
-	return &ldap.Packet{Class: 0x00, Tag: 0x04, Value: []byte(s)}
-}
-
-func mockInt(v int64) *ldap.Packet {
-	return &ldap.Packet{Class: 0x00, Tag: 0x02, Value: berIntBytes(v)}
-}
-
-func mockEnum(v int64) *ldap.Packet {
-	return &ldap.Packet{Class: 0x00, Tag: 0x0a, Value: berIntBytes(v)}
-}
-
-func mockApp(tag byte, children ...*ldap.Packet) *ldap.Packet {
-	return &ldap.Packet{Class: 0x40, Constructed: true, Tag: tag, Children: children}
+func mockEnum(v int64) *ber.Packet {
+	return ber.NewInteger(ber.ClassUniversal, ber.TypePrimitive, ber.TagEnumerated, v, "")
 }
 
 func (s *mockLDAPServer) handleConn(c net.Conn) {
 	defer c.Close()
 	r := bufio.NewReader(c)
 	for {
-		msg, err := ldap.ReadPacket(r)
+		msg, err := ber.ReadPacket(r)
 		if err != nil {
 			return
 		}
 		if len(msg.Children) < 2 {
 			return
 		}
-		msgID := berIntVal(msg.Children[0].Value)
+		msgID, _ := msg.Children[0].Value.(int64)
 		op := msg.Children[1]
 		switch op.Tag {
 		case 0: // BindRequest
-			dn := string(op.Children[1].Value)
-			pw := string(op.Children[2].Value)
+			dn := op.Children[1].Data.String()
+			pw := op.Children[2].Data.String()
 			s.mu.Lock()
 			if dn != s.serviceDN && pw == "" {
 				s.sawEmptyUserBind = true
@@ -653,10 +635,10 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 				}
 			}
 			s.mu.Unlock()
-			code := int64(ldap.ResultInvalidCredentials)
+			code := int64(49)
 			diag := "invalid credentials"
 			if ok {
-				code, diag = ldap.ResultSuccess, ""
+				code, diag = 0, ""
 			}
 			resp := mockSeq(mockInt(msgID), mockApp(1, mockEnum(code), mockStr(""), mockStr(diag)))
 			c.Write(resp.Bytes())
@@ -670,7 +652,7 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 				s.mu.Unlock()
 				return
 			}
-			s.lastSearchValue = uidVal
+			s.lastSearchValue, s.lastRules = uidVal, matchingRules(flt)
 			multi := s.forceMultipleMatch
 			var matched []mockLDAPUser
 			for _, u := range s.users {
@@ -680,13 +662,13 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 			}
 			s.mu.Unlock()
 			for _, u := range matched {
-				attrs := []*ldap.Packet{
+				attrs := []*ber.Packet{
 					mockSeq(mockStr("uid"), mockSet(mockStr(u.UID))),
 					mockSeq(mockStr("mail"), mockSet(mockStr(u.Mail))),
 					mockSeq(mockStr("cn"), mockSet(mockStr(u.CN))),
 				}
 				if len(u.MemberOf) > 0 {
-					var mvals []*ldap.Packet
+					var mvals []*ber.Packet
 					for _, g := range u.MemberOf {
 						mvals = append(mvals, mockStr(g))
 					}
@@ -695,7 +677,7 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 				entry := mockSeq(mockInt(msgID), mockApp(4, mockStr(u.DN), mockSeq(attrs...)))
 				c.Write(entry.Bytes())
 			}
-			done := mockSeq(mockInt(msgID), mockApp(5, mockEnum(ldap.ResultSuccess), mockStr(""), mockStr("")))
+			done := mockSeq(mockInt(msgID), mockApp(5, mockEnum(0), mockStr(""), mockStr("")))
 			c.Write(done.Bytes())
 
 		case 2: // UnbindRequest
@@ -704,13 +686,16 @@ func (s *mockLDAPServer) handleConn(c net.Conn) {
 	}
 }
 
-func extractEqFilter(flt *ldap.Packet, wantAttr string) string {
-	if flt.Class == 0x80 && flt.Tag == 3 && len(flt.Children) == 2 {
-		if strings.EqualFold(string(flt.Children[0].Value), wantAttr) {
-			return string(flt.Children[1].Value)
-		}
+func extractEqFilter(flt *ber.Packet, wantAttr string) string {
+	if flt.ClassType != ber.ClassContext {
+		return ""
 	}
-	if flt.Class == 0x80 && (flt.Tag == 0 || flt.Tag == 1) {
+	switch flt.Tag {
+	case 3: // equalityMatch
+		if len(flt.Children) == 2 && strings.EqualFold(flt.Children[0].Data.String(), wantAttr) {
+			return flt.Children[1].Data.String()
+		}
+	case 0, 1: // and, or
 		for _, c := range flt.Children {
 			if v := extractEqFilter(c, wantAttr); v != "" {
 				return v
@@ -718,6 +703,62 @@ func extractEqFilter(flt *ldap.Packet, wantAttr string) string {
 		}
 	}
 	return ""
+}
+
+// matchingRules lists the extensibleMatch parts of a filter as attribute:rule:=value.
+func matchingRules(flt *ber.Packet) (rules []string) {
+	if flt.ClassType != ber.ClassContext {
+		return nil
+	}
+	switch flt.Tag {
+	case 9:
+		part := map[ber.Tag]string{}
+		for _, c := range flt.Children {
+			part[c.Tag] = c.Data.String()
+		}
+		return []string{part[2] + ":" + part[1] + ":=" + part[3]}
+	case 0, 1, 2: // and, or, not
+		for _, c := range flt.Children {
+			rules = append(rules, matchingRules(c)...)
+		}
+	}
+	return rules
+}
+
+// TestWebLDAPActiveDirectory: filters with matching rules, as Active Directory
+// needs for nested groups and disabled accounts, and names with a comma, which
+// servers escape in different ways.
+func TestWebLDAPActiveDirectory(t *testing.T) {
+	t.Parallel()
+	dir := newMockLDAPServer(t, "cn=bind,dc=example,dc=com", "bind-secret", []mockLDAPUser{{
+		DN: `CN=Doe\2C Jane,OU=People,DC=example,DC=com`, UID: "jane", Mail: "jane@example.com", CN: "Doe, Jane", Password: "jane-password",
+		MemberOf: []string{"CN=devs,DC=example,DC=com", `CN=Admins\2C frg,OU=Groups,DC=example,DC=com`},
+	}})
+	e := webEnv(t, func(c *config.Config) {
+		c.Auth.LDAP = config.LDAPConfig{
+			Enabled: true, URL: dir.url(), AutoRegister: new(true), BindDN: "cn=bind,dc=example,dc=com", BindPassword: "bind-secret",
+			UserBaseDN:   "dc=example,dc=com",
+			UserFilter:   "(&(uid=%s)(memberOf:1.2.840.113556.1.4.1941:=cn=devs,dc=example,dc=com)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))",
+			AdminGroupDN: `cn=admins\, frg, ou=groups, dc=example, dc=com`,
+		}
+	})
+	if code, _, _ := e.browser(t).post("/-/login", "do", "ldap", "username", "jane", "password", "jane-password"); code != 200 {
+		t.Fatalf("login: %d", code)
+	}
+	dir.mu.Lock()
+	rules := dir.lastRules
+	dir.mu.Unlock()
+	if want := []string{"memberOf:1.2.840.113556.1.4.1941:=cn=devs,dc=example,dc=com", "userAccountControl:1.2.840.113556.1.4.803:=2"}; !slices.Equal(rules, want) {
+		t.Errorf("the directory got the rules %q, want %q", rules, want)
+	}
+	jane, err := e.f.Store.UserByName(context.Background(), "jane")
+	if err != nil || !jane.IsAdmin {
+		t.Fatalf("jane isn't an admin: %+v %v", jane, err)
+	}
+	// the name of the account in the directory is kept as the server wrote it
+	if ids, _ := e.f.Store.ExternalIdentities(context.Background(), jane.ID); len(ids) != 1 || ids[0].Subject != `CN=Doe\2C Jane,OU=People,DC=example,DC=com` {
+		t.Errorf("identity: %+v", ids)
+	}
 }
 
 func TestWebLDAPLogin(t *testing.T) {

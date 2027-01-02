@@ -4,14 +4,91 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/cooperspencer/frg/internal/auth/ldap"
+	"github.com/go-ldap/ldap/v3"
+
 	"github.com/cooperspencer/frg/internal/store"
 )
 
-const ldapTimeout = 10 * time.Second
+const (
+	ldapTimeout  = 10 * time.Second // for a whole login
+	ldapMaxBytes = 1 << 20          // that a directory may send for one
+)
+
+// ldapConn ends a connection that sends more than a login needs.
+type ldapConn struct {
+	net.Conn
+	left int
+}
+
+func (c *ldapConn) Read(b []byte) (int, error) {
+	if c.left <= 0 {
+		return 0, errors.New("ldap: the directory sent too much data")
+	}
+	n, err := c.Conn.Read(b[:min(len(b), c.left)])
+	c.left -= n
+	return n, err
+}
+
+// dialLDAP connects to an ldap:// or ldaps:// URL. Everything on the connection
+// has to be done by the deadline of ctx.
+func dialLDAP(ctx context.Context, rawURL string, startTLS bool, tlsCfg *tls.Config) (*ldap.Conn, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	port := u.Port()
+	if port == "" {
+		port = ldap.DefaultLdapPort
+		if u.Scheme == "ldaps" {
+			port = ldap.DefaultLdapsPort
+		}
+	}
+	tlsCfg = tlsCfg.Clone()
+	tlsCfg.ServerName, tlsCfg.MinVersion = u.Hostname(), tls.VersionTLS12
+
+	nc, err := new(net.Dialer).DialContext(ctx, "tcp", net.JoinHostPort(u.Hostname(), port))
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := ctx.Deadline(); ok {
+		nc.SetDeadline(d)
+	}
+	nc = &ldapConn{nc, ldapMaxBytes}
+	if u.Scheme == "ldaps" {
+		tc := tls.Client(nc, tlsCfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			nc.Close()
+			return nil, fmt.Errorf("ldaps: %w", err)
+		}
+		nc = tc
+	}
+	conn := ldap.NewConn(nc, u.Scheme == "ldaps")
+	conn.Start()
+	if startTLS {
+		if err := conn.StartTLS(tlsCfg); err != nil {
+			conn.Close()
+			return nil, fmt.Errorf("ldap starttls: %w", err)
+		}
+	}
+	return conn, nil
+}
+
+// ldapSearch asks for at most limit entries at or below base.
+func ldapSearch(conn *ldap.Conn, base string, scope, limit int, filter string, attrs ...string) ([]*ldap.Entry, error) {
+	req := ldap.NewSearchRequest(base, scope, ldap.NeverDerefAliases, limit, int(ldapTimeout/time.Second), false, filter, attrs, nil)
+	req.EnforceSizeLimit = true
+	res, err := conn.Search(req)
+	if err != nil {
+		return nil, err
+	}
+	return res.Entries, nil
+}
 
 // AuthenticateLDAP verifies username and password against the configured LDAPv3
 // directory and returns the provisioned or matched FRG user and external identity.
@@ -30,11 +107,7 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 	ctx, cancel := context.WithTimeout(ctx, ldapTimeout)
 	defer cancel()
 
-	var tlsCfg *tls.Config
-	if cfg.InsecureSkipVerify {
-		tlsCfg = &tls.Config{InsecureSkipVerify: true}
-	}
-	conn, err := ldap.Dial(ctx, cfg.URL, cfg.StartTLS, tlsCfg)
+	conn, err := dialLDAP(ctx, cfg.URL, cfg.StartTLS, &tls.Config{InsecureSkipVerify: cfg.InsecureSkipVerify})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,10 +131,9 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 		attrs = append(attrs, "memberOf")
 	}
 
-	entries, err := conn.Search(cfg.UserBaseDN, filter, attrs, 2, int(ldapTimeout/time.Second))
+	entries, err := ldapSearch(conn, cfg.UserBaseDN, ldap.ScopeWholeSubtree, 2, filter, attrs...)
 	if err != nil {
-		var rerr *ldap.ResultError
-		if errors.As(err, &rerr) && rerr.Code == ldap.ResultSizeLimitExceeded {
+		if errors.Is(err, ldap.ErrSizeLimitExceeded) || ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
 			f.Log.Warn().Str("username", username).Msg("ldap: search matched multiple entries")
 			return nil, nil, ErrInvalidCredentials
 		}
@@ -80,23 +152,21 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 
 	// Authenticate by binding as the matched user DN with the supplied password.
 	if err := conn.Bind(entry.DN, password); err != nil {
-		var rerr *ldap.ResultError
-		if errors.As(err, &rerr) && rerr.Code == ldap.ResultInvalidCredentials {
-			return nil, nil, ErrInvalidCredentials
-		}
 		// Treat any user bind refusal as invalid credentials rather than an internal error.
-		if errors.As(err, &rerr) {
+		// The library's own errors, such as a lost connection, start at ErrorNetwork.
+		var lerr *ldap.Error
+		if errors.As(err, &lerr) && lerr.ResultCode < ldap.ErrorNetwork {
 			return nil, nil, ErrInvalidCredentials
 		}
 		return nil, nil, err
 	}
 
-	uidVal := strings.TrimSpace(entry.First(userAttr))
+	uidVal := strings.TrimSpace(entry.GetEqualFoldAttributeValue(userAttr))
 	if uidVal == "" {
 		uidVal = username
 	}
-	email := strings.TrimSpace(entry.First(emailAttr))
-	fullName := strings.TrimSpace(entry.First(nameAttr))
+	email := strings.TrimSpace(entry.GetEqualFoldAttributeValue(emailAttr))
+	fullName := strings.TrimSpace(entry.GetEqualFoldAttributeValue(nameAttr))
 
 	isAdminGroup := false
 	adminKnown := false
@@ -146,8 +216,8 @@ func (f *Forge) AuthenticateLDAP(ctx context.Context, username, password string)
 	return usr, ext, nil
 }
 
-func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGroupDN string, userEntry ldap.Entry, uid string) (isMember bool, ok bool) {
-	if groups := userEntry.Values("memberOf"); len(groups) > 0 {
+func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGroupDN string, userEntry *ldap.Entry, uid string) (isMember bool, ok bool) {
+	if groups := userEntry.GetEqualFoldAttributeValues("memberOf"); len(groups) > 0 {
 		for _, g := range groups {
 			if sameLDAPDN(g, adminGroupDN) {
 				return true, true
@@ -164,7 +234,7 @@ func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGr
 		}
 	}
 	flt := "(|(member=" + ldap.EscapeFilter(userEntry.DN) + ")(uniqueMember=" + ldap.EscapeFilter(userEntry.DN) + ")(memberUid=" + ldap.EscapeFilter(uid) + "))"
-	entries, err := conn.SearchBase(adminGroupDN, flt, []string{"dn"}, 1, int(ldapTimeout/time.Second))
+	entries, err := ldapSearch(conn, adminGroupDN, ldap.ScopeBaseObject, 1, flt, "dn")
 	if err != nil {
 		f.Log.Warn().Err(err).Msg("ldap: admin group base search failed; preserving existing admin role")
 		return false, false
@@ -172,48 +242,13 @@ func (f *Forge) ldapIsAdminMember(conn *ldap.Conn, bindDN, bindPassword, adminGr
 	return len(entries) > 0, true
 }
 
+// sameLDAPDN compares two names. Case and spaces around the parts don't matter,
+// nor does how a character is escaped: a comma can be \, or \2C.
 func sameLDAPDN(a, b string) bool {
-	return normalizeDN(a) == normalizeDN(b)
-}
-
-// normalizeDN normalizes an RFC 4514 Distinguished Name while respecting
-// backslash-escaped commas (\,) and trimming whitespace around RDN separators.
-func normalizeDN(dn string) string {
-	var parts []string
-	var cur strings.Builder
-	escaped := false
-	for i := 0; i < len(dn); i++ {
-		c := dn[i]
-		if escaped {
-			cur.WriteByte('\\')
-			cur.WriteByte(c)
-			escaped = false
-			continue
-		}
-		if c == '\\' {
-			escaped = true
-			continue
-		}
-		if c == ',' {
-			parts = append(parts, normalizeRDN(cur.String()))
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(c)
+	x, err := ldap.ParseDN(a)
+	y, err2 := ldap.ParseDN(b)
+	if err != nil || err2 != nil {
+		return strings.EqualFold(a, b)
 	}
-	if escaped {
-		cur.WriteByte('\\')
-	}
-	if cur.Len() > 0 {
-		parts = append(parts, normalizeRDN(cur.String()))
-	}
-	return strings.Join(parts, ",")
-}
-
-func normalizeRDN(rdn string) string {
-	rdn = strings.TrimSpace(rdn)
-	if k, v, ok := strings.Cut(rdn, "="); ok {
-		return strings.ToLower(strings.TrimSpace(k)) + "=" + strings.ToLower(strings.TrimSpace(v))
-	}
-	return strings.ToLower(rdn)
+	return x.EqualFold(y)
 }
