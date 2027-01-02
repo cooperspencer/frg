@@ -33,6 +33,7 @@ var funcs = template.FuncMap{
 	"plural":   plural,
 	"bytes":    byteSize,
 	"sha":      shortSHA,
+	"version":  shortVersion,
 	"ref":      shortRef,
 	"path":     escapePath,
 	"hue":      hue,
