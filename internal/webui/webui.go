@@ -459,6 +459,8 @@ type repoHead struct {
 	Access      store.Access
 	Watching    bool
 	SignedIn    bool
+	Role        store.Access  // Access, or what it would be if the repository weren't archived
+	Manages     bool          // may change the settings, also of an archived repository
 	Pull        *store.Mirror // what it follows, if it is a mirror
 	Packages    bool
 	Active      activeRuns
@@ -470,7 +472,13 @@ type activeRuns struct {
 	Running, Queued int
 }
 
-func (h *repoHead) IsAdmin() bool { return h.SignedIn && h.Access >= store.AccessAdmin }
+func (h *repoHead) IsAdmin() bool { return h.SignedIn && h.Manages }
+
+// CanCancel: pipelines can be stopped in an archived repository too.
+func (h *repoHead) CanCancel() bool { return h.SignedIn && h.Role >= store.AccessWrite }
+
+// CanDiscuss: everybody who signed in may open issues and comment.
+func (h *repoHead) CanDiscuss() bool { return h.SignedIn && !h.Archived }
 
 // CanPush: mirrors only change with the repository they follow.
 func (h *repoHead) CanPush() bool { return h.CanWrite() && !h.Mirror }
@@ -560,6 +568,7 @@ func (u *UI) repo(r *http.Request, tab, title string) (page, *gitx.Repo, error) 
 		HTTPURL: u.F.Cfg.HTTPCloneURL(full), Pull: u.mirrorOf(ctx, &rpCopy), Packages: u.F.Cfg.Packages.Enabled}
 	if p.Me != nil {
 		p.Repo.SSHURL = u.F.Cfg.SSHCloneURL(full)
+		p.Repo.Role, p.Repo.Manages = u.F.RoleIn(ctx, p.Me, rp), u.F.CanManageRepo(ctx, p.Me, rp)
 		p.Repo.Watching = u.F.Store.IsWatching(ctx, p.Me.ID, rp.ID)
 	}
 	if p.Repo.Active, err = u.activeRuns(ctx, &rpCopy); err != nil {

@@ -137,7 +137,7 @@ func (f *Forge) MoveCard(ctx context.Context, actor *store.User, r *store.Repo, 
 		return fmt.Errorf("pull requests are not on the board")
 	}
 	if !f.canTriage(ctx, actor, r, i) {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	b, err := f.Board(ctx, actor, r)
 	if err != nil {
@@ -177,7 +177,7 @@ func (f *Forge) MoveCard(ctx context.Context, actor *store.User, r *store.Repo, 
 
 func (f *Forge) canEditBoard(ctx context.Context, actor *store.User, r *store.Repo) error {
 	if !actor.CanWriteScope(store.ScopeIssues) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	return nil
 }

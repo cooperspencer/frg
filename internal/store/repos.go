@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -27,6 +28,7 @@ type Repo struct {
 	MaxArtifactBytes, MaxCacheBytes int64
 
 	Mirror     bool // read-only pull mirror of a remote
+	Archived   bool // read-only for everyone
 	OwnerIsOrg bool // the owner is an organization
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
@@ -37,14 +39,14 @@ func (r *Repo) FullName() string { return r.Owner + "/" + r.Name }
 const repoSelect = `SELECT r.id, r.owner_id, u.name, r.name, r.description, r.private, r.default_branch,
 	COALESCE(r.fork_of,0), COALESCE(pu.name || '/' || p.name, ''), r.created_at, r.updated_at, r.lfs, r.keep_log_days, r.keep_artifact_days,
 	r.max_artifact_bytes, r.max_cache_bytes,
-	EXISTS(SELECT 1 FROM mirrors mi WHERE mi.repo_id=r.id AND mi.direction='pull'), u.is_org
+	EXISTS(SELECT 1 FROM mirrors mi WHERE mi.repo_id=r.id AND mi.direction='pull'), u.is_org, r.archived
 	FROM repos r JOIN users u ON u.id=r.owner_id
 	LEFT JOIN repos p ON p.id=r.fork_of LEFT JOIN users pu ON pu.id=p.owner_id`
 
 func scanRepo(sc interface{ Scan(...any) error }) (*Repo, error) {
 	var r Repo
 	var c, u int64
-	if err := sc.Scan(&r.ID, &r.OwnerID, &r.Owner, &r.Name, &r.Description, &r.Private, &r.DefaultBranch, &r.ForkOf, &r.ForkOfName, &c, &u, &r.LFS, &r.KeepLogDays, &r.KeepArtifactDays, &r.MaxArtifactBytes, &r.MaxCacheBytes, &r.Mirror, &r.OwnerIsOrg); err != nil {
+	if err := sc.Scan(&r.ID, &r.OwnerID, &r.Owner, &r.Name, &r.Description, &r.Private, &r.DefaultBranch, &r.ForkOf, &r.ForkOfName, &c, &u, &r.LFS, &r.KeepLogDays, &r.KeepArtifactDays, &r.MaxArtifactBytes, &r.MaxCacheBytes, &r.Mirror, &r.OwnerIsOrg, &r.Archived); err != nil {
 		return nil, notFound(err)
 	}
 	r.CreatedAt, r.UpdatedAt = time.Unix(c, 0), time.Unix(u, 0)
@@ -121,6 +123,52 @@ func (s *Store) RenameRepo(ctx context.Context, id int64, name string) error {
 	return err
 }
 
+// SetRepoArchived reports whether that is a change.
+func (s *Store) SetRepoArchived(ctx context.Context, id int64, on bool) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE repos SET archived=?, updated_at=? WHERE id=? AND archived<>?`, b2i(on), now(), id, b2i(on))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// TransferRepo changes the owner of r. move moves its files, and returns how to
+// take that back if the change can't be saved.
+func (s *Store) TransferRepo(ctx context.Context, r *Repo, ownerID int64, move func() (undo func(), err error)) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE repos SET owner_id=?, updated_at=? WHERE id=? AND owner_id=?`, ownerID, now(), r.ID, r.OwnerID)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return fmt.Errorf("the new owner already has a repository %q", r.Name)
+		}
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return cmp.Or(err, ErrNotFound)
+	}
+	// owners need no role, and packages can only be linked to a repository of theirs
+	for _, q := range []string{`DELETE FROM collaborators WHERE repo_id=? AND user_id=(SELECT owner_id FROM repos WHERE id=repo_id)`,
+		`UPDATE packages SET repo_id=NULL WHERE repo_id=?`} {
+		if _, err := tx.ExecContext(ctx, q, r.ID); err != nil {
+			return err
+		}
+	}
+	undo, err := move()
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		undo()
+		return err
+	}
+	return s.PruneWatches(ctx, r.ID, 0)
+}
+
 func (s *Store) DeleteRepo(ctx context.Context, id int64) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM repos WHERE id=?`, id)
 	return err
@@ -188,7 +236,15 @@ func ParseAccess(s string) (Access, error) {
 }
 
 // AccessLevel resolves the effective permission of u (nil = anonymous) on r.
+// Nobody has more than read access to an archived repository.
 func (s *Store) AccessLevel(ctx context.Context, u *User, r *Repo) Access {
+	if r.Archived {
+		return min(s.role(ctx, u, r), AccessRead)
+	}
+	return s.role(ctx, u, r)
+}
+
+func (s *Store) role(ctx context.Context, u *User, r *Repo) Access {
 	if u != nil && u.Suspended {
 		return AccessNone
 	}

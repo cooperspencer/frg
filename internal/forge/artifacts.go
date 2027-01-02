@@ -326,7 +326,7 @@ func (f *Forge) artifactOfRepo(ctx context.Context, r *store.Repo, id int64) (*s
 // automatic expiration. Requires write access to the repository.
 func (f *Forge) SetArtifactKept(ctx context.Context, actor *store.User, r *store.Repo, id int64, kept bool) (*store.Artifact, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	a, _, _, err := f.artifactOfRepo(ctx, r, id)
 	if err != nil {
@@ -343,7 +343,7 @@ func (f *Forge) SetArtifactKept(ctx context.Context, actor *store.User, r *store
 // Requires write access to the repository.
 func (f *Forge) DeleteArtifact(ctx context.Context, actor *store.User, r *store.Repo, id int64) error {
 	if f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	f.expireMu.Lock()
 	defer f.expireMu.Unlock()

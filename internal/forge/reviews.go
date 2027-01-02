@@ -27,7 +27,7 @@ func SplitNames(s string) []string {
 // MayRequestReviews: the author of an open pull request and people with write
 // access ask for reviews.
 func (f *Forge) MayRequestReviews(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue) bool {
-	if i == nil || i.RepoID != r.ID || !i.IsPR || i.State != "open" || !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
+	if i == nil || i.RepoID != r.ID || !i.IsPR || i.State != "open" || !f.mayDiscuss(actor, r) {
 		return false
 	}
 	acc := f.AccessLevel(ctx, actor, r)
@@ -99,8 +99,8 @@ func (f *Forge) RequestReviews(ctx context.Context, actor *store.User, r *store.
 // WithdrawReviewRequest no longer asks somebody for a review. That takes write
 // access: authors without it could otherwise ask, and notify, over and over.
 func (f *Forge) WithdrawReviewRequest(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, name string) error {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound

@@ -2,7 +2,7 @@
 {{$to := printf "%s/board" (path .Repo.Path)}}{{$last := add (len .Board.Lanes) -1}}
 <div class="lanes"{{if .Repo.CanWrite}} data-board="{{path .Repo.Path}}/issues"{{end}}>{{range $n, $l := .Board.Lanes}}
 <section class="lane" data-column="{{.Column.ID}}"><header><h2>{{.Column.Name}} <span class="no">{{add (len .Cards) .Hidden}}</span></h2>
-{{if and $.Me (ne $n $last)}}<a class="btn sm" href="{{path $.Repo.Path}}/issues/new?column={{.Column.ID}}" aria-label="New issue in {{.Column.Name}}" title="New issue">+</a>{{end}}
+{{if and $.Repo.CanDiscuss (ne $n $last)}}<a class="btn sm" href="{{path $.Repo.Path}}/issues/new?column={{.Column.ID}}" aria-label="New issue in {{.Column.Name}}" title="New issue">+</a>{{end}}
 {{if $.Repo.CanWrite}}<button type="button" class="btn sm" popovertarget="col{{.Column.ID}}" aria-label="Change {{.Column.Name}}">⋯</button>
 <div class="pop form" id="col{{.Column.ID}}" popover><h2>{{.Column.Name}}</h2>
   <form method="post" action="{{$to}}" class="pair"><input type="hidden" name="do" value="rename"><input type="hidden" name="id" value="{{.Column.ID}}"><label class="grow">Name<input name="name" value="{{.Column.Name}}" required autocomplete="off"></label><button class="btn">Rename</button></form>

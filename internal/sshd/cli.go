@@ -189,8 +189,6 @@ func (c *CLI) Run(args []string) (code int) {
 		case errors.Is(err, errUsage):
 			ctx.Stdout = c.Err
 			ctx.PrintUsage(true)
-		case errors.Is(err, forge.ErrForbidden):
-			fmt.Fprintln(c.Err, "error: permission denied")
 		case errors.Is(err, store.ErrNotFound):
 			fmt.Fprintln(c.Err, "error: not found")
 		default:

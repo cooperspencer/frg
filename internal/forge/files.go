@@ -119,7 +119,7 @@ func slugForBranch(p string) string {
 // normal post-push hooks (CI pipelines, webhooks, PR updates).
 func (f *Forge) EditFile(ctx context.Context, actor *store.User, r *store.Repo, e FileEdit) (*FileEditResult, error) {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return nil, f.ReadOnlyError(ctx, r)
@@ -220,7 +220,7 @@ func (f *Forge) EditFile(ctx context.Context, actor *store.User, r *store.Repo, 
 // branch protection, and firing post-push hooks.
 func (f *Forge) DeleteFile(ctx context.Context, actor *store.User, r *store.Repo, d FileDelete) (*FileEditResult, error) {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return nil, f.ReadOnlyError(ctx, r)

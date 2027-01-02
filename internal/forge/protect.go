@@ -33,7 +33,7 @@ func (f *Forge) Protections(ctx context.Context, actor *store.User, r *store.Rep
 
 // SetProtection creates or replaces a rule (repository admins).
 func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.Repo, rule protect.Rule) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	if err := rule.Validate(); err != nil {
@@ -62,7 +62,7 @@ func (f *Forge) SetProtection(ctx context.Context, actor *store.User, r *store.R
 }
 
 func (f *Forge) RemoveProtection(ctx context.Context, actor *store.User, r *store.Repo, pattern string) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	mu := &f.mergeMu[uint64(r.ID)%uint64(len(f.mergeMu))]
@@ -186,7 +186,7 @@ func (f *Forge) protectNew(ctx context.Context, r *store.Repo) error {
 // DeleteBranch deletes a branch unless it is the default or protected.
 func (f *Forge) DeleteBranch(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	caseFold := f.caseFold(r)
 	if name == r.DefaultBranch || (caseFold && strings.EqualFold(name, r.DefaultBranch)) {

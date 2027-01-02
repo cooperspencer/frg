@@ -2,10 +2,11 @@
 <div class="rhead">
   <div class="wrap">
     <div class="rhead-top"><h1><a class="own" href="{{path (printf "/%s" .Owner)}}">{{.Owner}}</a><span class="sl">/</span><a href="{{path .Path}}">{{.Name}}</a>
-      {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}</h1>
+      {{if .Private}}<span class="pill">private</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}{{if .Archived}}<span class="pill">archived</span>{{end}}</h1>
     <div class="ract">{{if .SignedIn}}<form method="post" action="{{path .Path}}/watch">{{if .Watching}}<button class="btn">Unwatch</button>{{else}}<input type="hidden" name="on" value="1"><button class="btn">Watch</button>{{end}}</form>
       <a class="btn" href="{{path .Path}}/fork">Fork</a>{{end}}</div></div>
     {{if .ForkOfName}}<p class="fork">fork of <a href="{{path (printf "/%s" .ForkOfName)}}">{{.ForkOfName}}</a></p>{{end}}
+    {{if .Archived}}<p class="fork">This repository is archived: it is read-only.</p>{{end}}
     {{with .Pull}}<p class="fork">mirror of {{.URL}} · read-only · {{if .LastError}}<span class="bad-t">last sync failed</span>{{else if gt .LastSync.Unix 0}}synced {{template "time" .LastSync}}{{else}}first sync is running{{end}}</p>{{end}}
     <nav class="tabs" aria-label="Repository">
       <a href="{{path .Path}}"{{if eq .Tab "code"}} aria-current="page"{{end}}>Code</a>
@@ -48,7 +49,7 @@
     <a class="row" href="{{path (printf "/%s" .FullName)}}">
       <span class="grow">
         <span class="rn"><span class="own">{{.Owner}}/</span>{{.Name}}</span>
-        {{if .ForkOf}}<span class="pill">fork</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}
+        {{if .ForkOf}}<span class="pill">fork</span>{{end}}{{if .Mirror}}<span class="pill">mirror</span>{{end}}{{if .Archived}}<span class="pill">archived</span>{{end}}
         {{with .Description}}<span class="desc">{{.}}</span>{{end}}
       </span>
       <span class="when">{{template "time" .UpdatedAt}}</span>

@@ -329,7 +329,7 @@ func (f *Forge) newDeployKey(m *store.Mirror) error {
 }
 
 func (f *Forge) mirrorAdmin(ctx context.Context, actor *store.User, r *store.Repo) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	return nil
@@ -486,6 +486,9 @@ func (f *Forge) SyncMirrorNow(ctx context.Context, actor *store.User, r *store.R
 	m, err := f.repoMirror(ctx, actor, r, id)
 	if err != nil {
 		return err
+	}
+	if r.Archived {
+		return errMirrorArchived
 	}
 	m.NextSync = time.Now()
 	if err := f.Store.UpdateMirror(ctx, m); err != nil {
@@ -644,6 +647,9 @@ func (f *Forge) SyncMirror(ctx context.Context, id int64) error {
 	r, err := f.Store.RepoByID(syncCtx, m.RepoID)
 	if err != nil {
 		return err
+	}
+	if r.Archived {
+		return errMirrorArchived
 	}
 	start := time.Now()
 	if m.Direction == MirrorPull {

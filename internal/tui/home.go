@@ -34,6 +34,9 @@ func NewHome(ctx *Ctx) Page {
 			if r.Mirror {
 				name += st.Accent.Render(" ⇣")
 			}
+			if r.Archived {
+				name += st.Faint.Render(" archived")
+			}
 			desc := SanitizeLine(r.Description)
 			rows = append(rows, Row{Cols: []string{name, st.Subtle.Render(desc), vis, st.Faint.Render(ago(r.UpdatedAt))},
 				Filter: r.FullName() + " " + desc, Data: r})

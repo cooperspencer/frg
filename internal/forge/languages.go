@@ -503,7 +503,7 @@ func (f *Forge) RepoLanguages(ctx context.Context, actor *store.User, r *store.R
 		return nil, ErrNotFound
 	}
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if isFullSHA(ref) {
 		if cached, ok := f.langs.get(langCacheKey{repoID: r.ID, sha: ref}); ok {

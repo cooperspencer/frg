@@ -60,6 +60,8 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | CancelJob | POST .../runs/{n}/jobs/{id}/cancel | ci:write | yes | yes | yes |
 | WatchRepo | PUT .../watch | issues:write | yes | yes | yes |
 | WatchRepo | DELETE .../watch | issues:write | yes | yes | yes |
+| SetArchived | PATCH /api/v1/repos/{owner}/{repo} | admin | yes | yes | yes |
+| TransferRepo | POST .../transfer | admin | yes | yes | yes |
 | WatchIssue | PUT .../issues/{n}/watch | issues:write | yes | yes | yes |
 | WatchIssue | PUT .../pulls/{n}/watch | issues:write | yes | yes | yes |
 | WatchIssue | DELETE .../issues/{n}/watch | issues:write | yes | yes | yes |
@@ -145,9 +147,11 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 run_ci?} it creates a read-only pull mirror
     GET    /api/v1/repos/{owner}/{repo}
     PATCH  /api/v1/repos/{owner}/{repo}         {description?, private?, default_branch?, name?, lfs?,
-                                                 keep_log_days?, keep_artifact_days?} (0: as long as the server)
+                                                 keep_log_days?, keep_artifact_days?} (0: as long as the server),
+                                                 archived?: true makes it read-only for everyone
     DELETE /api/v1/repos/{owner}/{repo}
     POST   /api/v1/repos/{owner}/{repo}/forks   {owner?}
+    POST   .../transfer                         {owner}  to you or an organization you own (site admins: to anybody)
     GET    .../branches | .../tags
     POST   .../branches                         {name, from?}   from: branch, tag or commit (default branch)
     POST   .../tags                             {name, target?, message?}   message: annotated tag

@@ -17,7 +17,7 @@ import (
 // uncommitted snippets.
 func (f *Forge) LintRawPipeline(ctx context.Context, actor *store.User, r *store.Repo, data []byte) (*ci.Pipeline, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if len(data) > 1<<20 {
 		return nil, fmt.Errorf("pipeline YAML exceeds 1 MiB")
@@ -31,7 +31,7 @@ func (f *Forge) LintRawPipeline(ctx context.Context, actor *store.User, r *store
 // runner counts and capability notes.
 func (f *Forge) PlanPipelines(ctx context.Context, actor *store.User, r *store.Repo, ref string, req ci.PlanRequest) ([]ci.PipelinePlan, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if req.Ref == "" {
 		if ref != "" {
@@ -152,7 +152,7 @@ func (f *Forge) eligibleRunnersForPlan(r *store.Repo, runners []*store.Runner, j
 // with each schedule's next firing time.
 func (f *Forge) RepoSchedules(ctx context.Context, actor *store.User, r *store.Repo) ([]ci.ScheduleInfo, error) {
 	if f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	rs, err := f.Store.RepoSchedulesByRepo(ctx, r.ID)
 	if err != nil {

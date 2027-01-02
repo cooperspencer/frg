@@ -15,7 +15,7 @@ import (
 // DeleteTag deletes a tag unless it is protected; a release of it stays.
 func (f *Forge) DeleteTag(ctx context.Context, actor *store.User, r *store.Repo, name string) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return f.ReadOnlyError(ctx, r)
@@ -52,7 +52,7 @@ func (f *Forge) person(ctx context.Context, name string) (*store.User, error) {
 
 // SetCollaborator gives a user read, write or admin access to a repository.
 func (f *Forge) SetCollaborator(ctx context.Context, actor *store.User, r *store.Repo, name, role string) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	u, err := f.person(ctx, name)
@@ -68,7 +68,7 @@ func (f *Forge) SetCollaborator(ctx context.Context, actor *store.User, r *store
 }
 
 func (f *Forge) RemoveCollaborator(ctx context.Context, actor *store.User, r *store.Repo, userID int64) error {
-	if !actor.CanWriteScope(store.ScopeAdmin) || f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
+	if !f.CanManageRepo(ctx, actor, r) {
 		return ErrForbidden
 	}
 	cs, err := f.Store.Collaborators(ctx, r.ID)

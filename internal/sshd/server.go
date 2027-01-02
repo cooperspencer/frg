@@ -467,7 +467,7 @@ func (s *Server) git(sess ssh.Session, u *store.User, key *store.SSHKey, cmd []s
 		}
 	}
 	if err != nil {
-		if errors.Is(err, forge.ErrForbidden) {
+		if errors.Is(err, forge.ErrForbidden) && !errors.Is(err, forge.ErrArchived) {
 			return fail("permission denied for %s", full)
 		}
 		if errors.Is(err, store.ErrNotFound) {
@@ -652,8 +652,11 @@ func (s *Server) lfsAuthenticate(sess ssh.Session, u *store.User, key *store.SSH
 	full := strings.Trim(cmd[1], "/'\" ")
 	r, _, err := s.F.ResolveRepo(ctx, u, full, need)
 	if err != nil {
-		if errors.Is(err, forge.ErrForbidden) {
+		if errors.Is(err, forge.ErrForbidden) && !errors.Is(err, forge.ErrArchived) {
 			return fail("permission denied for %s", full)
+		}
+		if errors.Is(err, forge.ErrArchived) {
+			return fail("%v", err)
 		}
 		return fail("repository %s not found", full)
 	}

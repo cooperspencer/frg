@@ -8,7 +8,7 @@
   {{if or .Assignees .Assignee}}<select name="assignee" aria-label="Assignee"><option value="">Anyone</option>{{if .Me}}<option value="@me"{{if eq .Assignee "@me"}} selected{{end}}>Me</option>{{end}}<option value="@none"{{if eq .Assignee "@none"}} selected{{end}}>Nobody</option>
   {{if and .Assignee (ne .Assignee "@me") (ne .Assignee "@none") (not (has .Assignees .Assignee))}}<option selected>{{.Assignee}}</option>{{end}}{{range .Assignees}}<option{{if eq . $.Assignee}} selected{{end}}>{{.}}</option>{{end}}</select>{{end}}
   <input type="search" class="filter" name="q" value="{{.Filter}}" placeholder="Search {{$what}}" aria-label="Search {{$what}}"><button class="btn">Filter</button>{{if .Keep}}<a class="btn" href="?state={{.State}}">Clear</a>{{end}}</form>
-  <a class="btn primary" href="{{path (printf "%s/%s/new" .Repo.Path .Repo.Tab)}}">New {{if .PRs}}pull request{{else}}issue{{end}}</a>
+  {{if not .Repo.Archived}}<a class="btn primary" href="{{path (printf "%s/%s/new" .Repo.Path .Repo.Tab)}}">New {{if .PRs}}pull request{{else}}issue{{end}}</a>{{end}}
 </div>
 {{if .List}}<ul class="list">{{range .List}}
 <li><a class="row" href="{{path (printf "%s/%s/%d" $.Repo.Path $.Repo.Tab .Number)}}">

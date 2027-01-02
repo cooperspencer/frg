@@ -39,7 +39,7 @@
   {{if not .Status}}<p class="empty">The changes of this pull request can't be shown: the commits are gone, or there are too many files.</p>
   {{else if eq .View "commits"}}{{template "commits" .}}
   {{else}}
-  {{if .Me}}<details class="edit"><summary class="btn primary">Review changes</summary>
+  {{if .Repo.CanDiscuss}}<details class="edit"><summary class="btn primary">Review changes</summary>
   <form method="post" action="{{$url}}/review" class="form card pad" enctype="multipart/form-data"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
     {{template "editor" dict "Repo" .Repo.FullName "Label" "What do you think" "Files" true}}
     <div class="acts">{{if .Reviewer}}<button class="btn bad" name="event" value="changes">Request changes</button><button class="btn good" name="event" value="approve">Approve</button>{{end}}
@@ -90,7 +90,7 @@
   </section>{{end}}
   {{if .Resolve}}<p><a class="btn primary" href="{{$url}}/conflicts">Resolve conflicts</a></p>{{end}}
   {{with .Apply}}{{template "apply" dict "Form" . "To" $url "What" "this pull request"}}{{end}}
-  {{if .Me}}<form method="post" action="{{$url}}/comment" class="form card pad" enctype="multipart/form-data">
+  {{if .Repo.CanDiscuss}}<form method="post" action="{{$url}}/comment" class="form card pad" enctype="multipart/form-data">
     {{template "editor" dict "Repo" .Repo.FullName "Label" "Leave a comment" "Rows" 5 "Files" true}}
     <div class="acts">{{if and .CanEdit (ne $i.State "merged")}}{{if eq $i.State "open"}}<button class="btn" name="state" value="closed">Close {{if $i.IsPR}}pull request{{else}}issue{{end}}</button>{{else}}<button class="btn" name="state" value="open">Reopen</button>{{end}}{{end}}
     <button class="btn primary">Comment</button></div>

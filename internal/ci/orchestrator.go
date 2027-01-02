@@ -222,6 +222,9 @@ func (o *Orchestrator) DispatchFile(ctx context.Context, repo *store.Repo, file 
 
 // Dispatch creates runs for every pipeline matching t. It returns the runs created.
 func (o *Orchestrator) Dispatch(ctx context.Context, repo *store.Repo, t Trigger) ([]*store.Run, error) {
+	if repo.Archived {
+		return nil, nil
+	}
 	g := gitx.Open(o.RepoPath(repo))
 	pipes, errs := o.LoadPipelines(ctx, g, t.SHA)
 	ev := Event{Kind: t.Kind, Ref: t.Ref, BaseBranch: t.BaseBranch, ChangedFiles: t.ChangedFiles}

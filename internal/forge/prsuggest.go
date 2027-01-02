@@ -33,7 +33,7 @@ func (f *Forge) PRSuggestions(ctx context.Context, actor *store.User, r *store.R
 		if into, err = f.Store.RepoByID(ctx, r.ForkOf); err != nil {
 			return nil, err
 		}
-		if into.Mirror { // it doesn't take any: this fork may
+		if into.Mirror || into.Archived { // it doesn't take any: this fork may
 			into = r
 		}
 	}

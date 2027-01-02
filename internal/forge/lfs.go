@@ -294,7 +294,7 @@ func parseLFSLockCursor(cursor string) (int64, error) {
 // lock alongside ErrLFSLockConflict.
 func (f *Forge) CreateLFSLock(ctx context.Context, actor *store.User, r *store.Repo, lockPath, ref string) (*store.LFSLock, error) {
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || !actor.Grant.Allows(store.ScopeCode, store.AccessWrite) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if !r.LFS {
 		return nil, ErrLFSDisabled
@@ -390,7 +390,7 @@ func (f *Forge) VerifyLFSLocks(ctx context.Context, actor *store.User, r *store.
 // repository admin may unlock someone else's lock, and only with force=true.
 func (f *Forge) DeleteLFSLock(ctx context.Context, actor *store.User, r *store.Repo, lockID int64, force bool) (*store.LFSLock, error) {
 	if actor == nil || !actor.Grant.Covers(r.Owner, r.Name) || !actor.Grant.Allows(store.ScopeCode, store.AccessWrite) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return nil, f.ReadOnlyError(ctx, r)
@@ -401,7 +401,7 @@ func (f *Forge) DeleteLFSLock(ctx context.Context, actor *store.User, r *store.R
 	}
 	if lock.OwnerID != actor.ID {
 		if f.AccessLevel(ctx, actor, r) < store.AccessAdmin {
-			return nil, ErrForbidden
+			return nil, f.refused(ctx, actor, r)
 		}
 		if !force {
 			return nil, fmt.Errorf("%w: lock is owned by %s (pass force to unlock)", ErrForbidden, lock.Owner)

@@ -20,6 +20,7 @@ type repoCmds struct {
 	Fork     repoForkCmd     `cmd:"" help:"Fork a repository."`
 	Edit     repoEditCmd     `cmd:"" help:"Change settings."`
 	Rename   repoRenameCmd   `cmd:"" help:"Rename a repository."`
+	Transfer repoTransferCmd `cmd:"" help:"Give a repository to another user or organization (owners)."`
 	Collab   repoCollabCmd   `cmd:"" help:"List collaborators, or set one's role (read, write, admin, remove)."`
 	Watch    repoWatchCmd    `cmd:"" help:"Watch for notifications (or stop: off)."`
 	Tree     repoTreeCmd     `cmd:"" help:"List files."`
@@ -98,6 +99,9 @@ func (x *repoInfoCmd) Run(c *CLI) error {
 	fmt.Fprintf(w, "name\t%s\n", r.FullName())
 	fmt.Fprintf(w, "description\t%s\n", r.Description)
 	fmt.Fprintf(w, "visibility\t%s\n", vis)
+	if r.Archived {
+		fmt.Fprintf(w, "archived\tyes, read-only\n")
+	}
 	fmt.Fprintf(w, "default branch\t%s\n", r.DefaultBranch)
 	if langs, err := c.F.RepoLanguages(c.Ctx, c.User, r, ""); err == nil && len(langs) > 0 {
 		sum := forge.SummarizeLanguages(langs, 5)
@@ -176,6 +180,7 @@ type repoEditCmd struct {
 	Description   *string `short:"d" help:"Description."`
 	Private       string  `enum:"true,false," default:"" placeholder:"true|false" help:"Make the repository private or public."`
 	LFS           string  `name:"lfs" enum:"true,false," default:"" placeholder:"true|false" help:"Accept Git LFS uploads."`
+	Archived      string  `enum:"true,false," default:"" placeholder:"true|false" help:"Archive the repository: it becomes read-only for everyone."`
 	Branch        string  `help:"Default branch."`
 	KeepLogs      *int    `placeholder:"DAYS" help:"Delete logs this many days after their run (0: as long as the server keeps them)."`
 	KeepArtifacts *int    `placeholder:"DAYS" help:"The same for artifacts, except the latest builds."`
@@ -208,6 +213,11 @@ func (x *repoEditCmd) Run(c *CLI) error {
 	if err := c.F.UpdateRepo(c.Ctx, c.User, r); err != nil {
 		return err
 	}
+	if x.Archived != "" {
+		if err := c.F.SetArchived(c.Ctx, c.User, r, x.Archived == "true"); err != nil {
+			return err
+		}
+	}
 	fmt.Fprintln(c.Out, "updated", r.FullName())
 	return nil
 }
@@ -226,6 +236,23 @@ func (x *repoRenameCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintln(c.Out, "renamed to", r.FullName())
+	return nil
+}
+
+type repoTransferCmd struct {
+	Repo  string `arg:"" help:"owner/name"`
+	Owner string `arg:"" name:"new-owner" help:"You, or an organization you own. Site admins can name anybody."`
+}
+
+func (x *repoTransferCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if err := c.F.TransferRepo(c.Ctx, c.User, r, x.Owner); err != nil {
+		return err
+	}
+	fmt.Fprintf(c.Out, "transferred to %s\n  %s\n", r.FullName(), c.F.Cfg.SSHCloneURL(r.FullName()))
 	return nil
 }
 

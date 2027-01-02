@@ -60,6 +60,7 @@ type repoDTO struct {
 	KeepArtifactDays int               `json:"keep_artifact_days"`
 	Artifacts        *artifactUsageDTO `json:"artifacts,omitempty"` // only for a single repository
 	Mirror           bool              `json:"mirror"`
+	Archived         bool              `json:"archived"`
 	OwnerOrg         bool              `json:"owner_org"`
 	SSHURL           string            `json:"ssh_url,omitempty"`
 	HTTPURL          string            `json:"http_url"`
@@ -79,7 +80,7 @@ type artifactUsageDTO struct {
 // toRepo describes r to u. Only authenticated callers learn the SSH address.
 func (s *Server) toRepo(r *store.Repo, u *store.User) repoDTO {
 	d := repoDTO{FullName: r.FullName(), Owner: r.Owner, Name: r.Name, Description: r.Description, Private: r.Private,
-		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, KeepLogDays: r.KeepLogDays, KeepArtifactDays: r.KeepArtifactDays, Mirror: r.Mirror, OwnerOrg: r.OwnerIsOrg,
+		DefaultBranch: r.DefaultBranch, ForkOf: r.ForkOfName, LFS: r.LFS, KeepLogDays: r.KeepLogDays, KeepArtifactDays: r.KeepArtifactDays, Mirror: r.Mirror, Archived: r.Archived, OwnerOrg: r.OwnerIsOrg,
 		HTTPURL: s.F.Cfg.HTTPCloneURL(r.FullName()), Created: r.CreatedAt, Updated: r.UpdatedAt}
 	// Do not disclose a private parent repository's name on a public fork to callers without read access.
 	if r.ForkOf != 0 && d.ForkOf != "" {
@@ -418,6 +419,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("PATCH "+R, "admin", s.patchRepo)
 	h("DELETE "+R, "admin", s.deleteRepo)
 	h("POST "+R+"/forks", "admin code:read", s.forkRepo)
+	h("POST "+R+"/transfer", "admin", s.transferRepo)
 	h("GET "+R+"/branches", "code:read", s.listRefs(false))
 	h("POST "+R+"/branches", "code:write", s.createRef(false))
 	h("GET "+R+"/tags", "code:read", s.listRefs(true))
@@ -871,6 +873,7 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 		KeepArtifactDays *int    `json:"keep_artifact_days"`
 		MaxArtifactBytes *int64  `json:"max_artifact_bytes"`
 		MaxCacheBytes    *int64  `json:"max_cache_bytes"`
+		Archived         *bool   `json:"archived"`
 	}
 	if err := decode(r, &req); err != nil {
 		return err
@@ -908,6 +911,11 @@ func (s *Server) patchRepo(w http.ResponseWriter, r *http.Request, u *store.User
 	if err := s.F.UpdateRepo(r.Context(), u, rp); err != nil {
 		return err
 	}
+	if req.Archived != nil {
+		if err := s.F.SetArchived(r.Context(), u, rp, *req.Archived); err != nil {
+			return err
+		}
+	}
 	if req.Name != nil && *req.Name != rp.Name {
 		if err := s.F.RenameRepo(r.Context(), u, rp, *req.Name); err != nil {
 			return err
@@ -926,6 +934,24 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request, u *store.Use
 		return err
 	}
 	w.WriteHeader(204)
+	return nil
+}
+
+func (s *Server) transferRepo(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	var req struct {
+		Owner string `json:"owner"`
+	}
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	if err := s.F.TransferRepo(r.Context(), u, rp, req.Owner); err != nil {
+		return err
+	}
+	writeJSON(w, 200, s.toRepo(rp, u))
 	return nil
 }
 

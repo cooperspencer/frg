@@ -144,7 +144,7 @@ func (f *Forge) MayResolve(ctx context.Context, actor *store.User, i *store.Issu
 // commit of its base branch, or with an earlier one.
 func (f *Forge) PRConflicts(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, earlier string) (*PRConflicts, error) {
 	if actor == nil || f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID || !i.IsPR {
 		return nil, store.ErrNotFound
@@ -200,7 +200,7 @@ func (f *Forge) conflictBranch(ctx context.Context, actor *store.User, i *store.
 		return nil, err
 	}
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return nil, ErrForbidden
+		return nil, f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return nil, f.ReadOnlyError(ctx, r)
@@ -324,7 +324,7 @@ func whole(c gitx.Conflict, texts map[string][]byte) string {
 // needs write access to the branch, and its protection rules apply.
 func (f *Forge) ResolveConflicts(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, res Resolution) (string, error) {
 	if actor == nil || f.AccessLevel(ctx, actor, r) < store.AccessRead {
-		return "", ErrForbidden
+		return "", f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID || !i.IsPR {
 		return "", store.ErrNotFound

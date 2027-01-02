@@ -40,7 +40,7 @@ func (f *Forge) refTarget(ctx context.Context, r *store.Repo, from string) (stri
 
 func (f *Forge) newRef(ctx context.Context, actor *store.User, r *store.Repo, full string) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	if r.Mirror {
 		return f.ReadOnlyError(ctx, r)

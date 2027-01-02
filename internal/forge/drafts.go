@@ -15,8 +15,8 @@ var ErrDraft = errors.New("the pull request is a draft: mark it as ready for rev
 // SetDraft turns an open pull request into a draft, or marks it as ready for
 // review. Its author and everyone with write access can.
 func (f *Forge) SetDraft(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, draft bool) error {
-	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
-		return ErrForbidden
+	if !f.mayDiscuss(actor, r) {
+		return f.refused(ctx, actor, r)
 	}
 	if i == nil || i.RepoID != r.ID {
 		return store.ErrNotFound

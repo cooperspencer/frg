@@ -136,6 +136,9 @@ func (u *UI) newIssue(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if r.Method != http.MethodPost && p.Repo.Archived {
+		return see(w, r, escapePath(p.Repo.Path()+"/issues"))
+	}
 	d := newIssuePage{page: p, Subject: r.FormValue("title"), Body: r.FormValue("body"), Column: r.FormValue("column"), Assignees: r.FormValue("assignees")}
 	if d.MayAssign = u.F.MayAssign(r.Context(), p.Me, p.Repo.Repo); d.MayAssign {
 		if d.Assign, err = u.F.SuggestedAssignees(r.Context(), p.Me, p.Repo.Repo, nil); err != nil {
@@ -459,6 +462,9 @@ func (u *UI) newPull(w http.ResponseWriter, r *http.Request) error {
 	p, g, err := u.repo(r, "pulls", "New pull request")
 	if err != nil {
 		return err
+	}
+	if r.Method != http.MethodPost && p.Repo.Archived {
+		return see(w, r, escapePath(p.Repo.Path()+"/pulls"))
 	}
 	rp := p.Repo.Repo
 	d := newPullPage{page: p, Base: r.FormValue("base"), Head: r.FormValue("head"), Subject: r.FormValue("title"), Body: r.FormValue("body")}
@@ -891,7 +897,10 @@ func (u *UI) failPost(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errStale):
 		d.Code = http.StatusForbidden
 	case errors.Is(err, forge.ErrForbidden):
-		d.Code, d.Msg = http.StatusForbidden, "You don't have permission to do that."
+		d.Code = http.StatusForbidden
+		if err == forge.ErrForbidden {
+			d.Msg = "You don't have permission to do that."
+		}
 	case errors.As(err, &tooBig):
 		d.Code, d.Msg = http.StatusRequestEntityTooLarge, "That is too much text."
 		if strings.HasPrefix(r.URL.Path, picturePath) {

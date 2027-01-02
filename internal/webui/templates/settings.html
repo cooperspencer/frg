@@ -26,6 +26,13 @@
   <p class="meta">Clone addresses and image names change with it, and the old ones stop working.</p>
   <label>New name<input name="name" value="{{.Repo.Name}}" required maxlength="64" autocomplete="off"></label>
   <div class="acts"><button class="btn">Rename</button></div></form>
+<form method="post" class="form card pad"><h2>Transfer</h2><input type="hidden" name="do" value="transfer">
+  <p class="meta">Gives the repository to another owner. Issues, pull requests, pipelines, wiki, settings and the people you added move along. Secrets, variables and runners of {{.Repo.Owner}} no longer apply, and its packages stay with {{.Repo.Owner}}. Old clone addresses stop working.</p>
+  {{if or .Targets .Me.IsAdmin}}<label>New owner<input name="owner" required maxlength="64" list="targets" autocomplete="off" spellcheck="false"></label><datalist id="targets">{{range .Targets}}<option value="{{.}}">{{end}}</datalist>
+  <div class="acts"><button class="btn">Transfer</button></div>{{else}}<p class="empty">Only the owner can do that, and only to themselves or to an organization they own.</p>{{end}}</form>
+<form method="post" class="form card pad"><h2>{{if .Repo.Archived}}Unarchive{{else}}Archive{{end}}</h2><input type="hidden" name="do" value="{{if .Repo.Archived}}unarchive{{else}}archive{{end}}">
+  <p class="meta">{{if .Repo.Archived}}People can push, open issues, comment and run pipelines again, as before.{{else}}Makes the repository read-only for everyone: no pushes, issues, comments or new pipelines, and mirrors pause. Everybody who can see it still can, and you can undo it here.{{end}}</p>
+  <div class="acts"><button class="btn">{{if .Repo.Archived}}Unarchive{{else}}Archive{{end}}</button></div></form>
 <section class="card pad danger-zone"><h2>Delete this repository</h2><p class="meta">Its code, issues, pull requests, pipelines and wiki are gone for good.</p>
   {{template "confirm" dict "Key" "del" "To" $to "Do" "delete" "Label" "Delete repository" "Ask" "This can't be undone." "Name" .Repo.Name}}</section>
 

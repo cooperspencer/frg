@@ -296,7 +296,7 @@ func (f *Forge) RunSchedules(ctx context.Context, t time.Time) (int, error) {
 		if err != nil {
 			return started, err
 		}
-		if r.ForkOf != 0 {
+		if r.ForkOf != 0 || r.Archived {
 			continue
 		}
 		if r.Mirror {

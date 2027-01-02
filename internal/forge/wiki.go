@@ -229,7 +229,7 @@ func (f *Forge) signature(actor *store.User) gitx.Signature {
 
 func (f *Forge) wikiWrite(ctx context.Context, actor *store.User, r *store.Repo) error {
 	if !actor.CanWriteScope(store.ScopeCode) || f.AccessLevel(ctx, actor, r) < store.AccessWrite {
-		return ErrForbidden
+		return f.refused(ctx, actor, r)
 	}
 	return nil
 }
