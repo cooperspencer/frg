@@ -1,11 +1,15 @@
-# Preface
-
-After I saw that [soft-serve](https://github.com/charmbracelet/soft-serve) was archived, I got kinda sad because I really liked the "everything in the terminal" approach. So I booted up Claude and let it go to work.
-Needless to say, this project was done by Claude with my input. Usually I wouldn't upload it, but I think it is a cool project and I'd be happy if someone used it.
+![The frg logo](docs/images/logo.svg)
 
 # frg
 
 A lightweight, self-hosted git forge with integrated CI/CD, where the **terminal is the primary interface**.
+
+## Preface
+
+After I saw that [soft-serve](https://github.com/charmbracelet/soft-serve) was archived, I got kinda sad because I really liked the "everything in the terminal" approach. So I booted up Claude and let it go to work.
+Needless to say, this project was done by Claude with my input. Usually I wouldn't upload it, but I think it is a cool project and I'd be happy if someone used it.
+
+## What it does
 
 ```
 ssh -p 23231 git.example.com
@@ -18,17 +22,18 @@ and secrets — without a browser.
 ![A tour: the repository list, a repository with its rendered README, a file with syntax highlighting and a commit's diff](docs/images/tour.gif)
 
 - **TUI-first** — a Bubble Tea app served over SSH. Keyboard-driven, split panes, filterable lists, adapts to the terminal size.
-- **Scriptable** — every TUI action is also an SSH command (`ssh host pr merge acme/api 12`) and a JSON HTTP API.
+- **Scriptable** — almost every TUI action is also an SSH command (`ssh host pr merge acme/api 12`) and a JSON HTTP API.
 - **Git-native** — plain bare repositories on disk, standard git over SSH and smart HTTP. No proprietary format.
+- **Issues and pull requests** — a kanban board, templates, assignees, drafts, review threads with suggested changes, conflict resolution in the browser, and merging as soon as the checks pass.
 - **CI/CD built in** — YAML pipelines in the repo, matrix builds, `needs` graphs, Docker/Podman/Kubernetes runners ([docs/runners.md](docs/runners.md)), streaming logs, artifacts, dependency caches, integrated JUnit/coverage/SARIF/Trivy/SBOM/secret reports & deployment environments ([docs/reports-and-deployments.md](docs/reports-and-deployments.md)), secrets.
 - **Package registry** — container images (`docker push`), generic files, signed Linux package repositories (Debian/APT `.deb`, RPM/YUM/DNF `.rpm`, Alpine/APK `.apk`), and language package registries (**npm**, **PyPI**, and **Go module proxy**), with repository permissions.
 - **Git LFS** — per repository, over HTTP and SSH, including file locking (`git lfs lock`), fetched automatically in CI.
-- **Wiki** — Markdown pages per repository, rendered in the terminal, stored in a cloneable git repo.
+- **Wiki** — Markdown pages per repository, rendered in the terminal and the browser, stored in a cloneable git repo.
 - **Code search** — across all your repositories or one, with path/repo filters and regexes.
 - **Mirrors** — pull mirrors of GitHub & co., push mirrors to them, over https or ssh.
 - **Webhooks** — signed JSON POSTs for pushes, tags, pull requests, issues, comments and pipelines, with durable queuing, exponential backoff retries, delivery logs and SSRF protection.
 - **Branch and tag protection** — no force pushes or deletion, pull-request-only branches, required approvals, checks and signed commits; released versions can't be replaced.
-- **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, CLI and API.
+- **Commit signature verification** — verifies GPG (OpenPGP) and SSH (`gpg.format=ssh`) commit signatures in pure Go, with Verified badges across the TUI, web UI, CLI and API.
 - **Web UI, if you want one** — everything the terminal does, in the browser, in the same themes. Off by default; the TUI can be switched off too.
 - **Small** — one Go binary, one SQLite file. No Kubernetes, no Redis, no message queue.
 
@@ -60,7 +65,7 @@ The images are recorded with [vhs](https://github.com/charmbracelet/vhs) against
 ## Quick start
 
 ```sh
-go build -o frg ./cmd/frg        # needs Go ≥ 1.26 and git ≥ 2.38 on the server
+go build -o frg ./cmd/frg        # needs Go ≥ 1.26, and git ≥ 2.40 on the server
 
 FRG_INITIAL_ADMIN_KEYS="$(cat ~/.ssh/id_ed25519.pub)" ./frg serve
 # In another terminal
@@ -127,17 +132,17 @@ and Light filters), Rosé Pine (main, moon, dawn), Tokyo Night (night, storm, mo
 Gruvbox (dark, light, material), Kanagawa (wave, dragon, lotus), Everforest (dark, light),
 Solarized (dark, light), GitHub (dark, dark dimmed, light), Ayu (dark, mirage, light), Flexoki
 (dark, light), Oxocarbon (dark, light), Modus (Vivendi, Operandi), Night Owl, Palenight, Vesper,
-Poimandres, Synthwave '84, Cyberdream and Horizon.
+Poimandres, Synthwave '84, Cyberdream, Horizon, Pastellar and Neon Alley.
 Every theme but `default` paints its own background, so a light theme works in a dark terminal
 too (with 256 or true colours; on 16-colour terminals the terminal's background stays). `ssh host theme` lists them and `ssh host theme nord` picks one; `theme:` in the config
 (`FRG_THEME`) sets the default for users who haven't picked one.
 
 Screens and their main actions:
 
-- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
-- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history, `B` blame), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `T` transfer, `A` archive, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `a` assignees, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
-- **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
+- **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets and variables), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, `t` API tokens, `s` CI secrets for all your repos (`P` protects one), `V` CI variables, `e` profile, `R` rename), and for admins Runners (`n` new, `G` registration token, `L` labels, `a` repositories and protection, `D` drain, `T` new token, `e` enable/disable) and Users (`n` new, `k` add a key, `a` make admin, `R` rename).
+- **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history, `B` blame, `N` new file, `e` edit, `D` delete), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `D` deployments, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `V` variables, `E` environments, `C` purge the caches, `R` rename, `T` transfer, `A` archive, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `a` assignees, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `V` ask for reviews, `T` reply to or resolve a thread, `D` draft or ready, `m` merge (merge / squash / fast-forward, now or when the checks pass), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `r` retry and `m` start the selected job, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
 
@@ -149,6 +154,7 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
 - Code with syntax highlighting and rendered READMEs, history and diffs, branches, tags, issues, pull
   requests (conversation, commits, files with review comments, checks, all pipelines with their jobs), the board,
   pipelines with live logs and artifacts, releases, the wiki and code search.
+- Files can be added, edited and deleted there, straight on the branch or on a new one.
 - `ctrl+k` (`⌘K` on a Mac) opens a command palette with the page's actions and tabs, their shortcuts and every
   repository you can see. `/` finds just repositories, `ctrl+/` (`⌘/`) jumps to the code search box.
 - The *Pipelines* tab of a repository counts the pipelines that are running or waiting for a runner, and keeps that
@@ -236,7 +242,7 @@ ssh -p 23231 host issue watch acme/api 12 off                    # no more notif
 ssh -p 23231 host 'board view acme/api'
 ssh -p 23231 host repo branch acme/api hotfix v1.2.0              # new branch from a tag (or branch/commit)
 ssh -p 23231 host 'repo tag -m "Stable" acme/api v1.3.0 main'    # annotated tag; without -m lightweight
-ssh -p 23231 host repo revert acme/api 3f2a9c1                   # undo a commit on the default branch (-branch b, -pr)
+ssh -p 23231 host repo revert acme/api 3f2a9c1                   # undo a commit on the default branch (--branch b, --pr)
 ssh -p 23231 host pr revert --pr acme/api 4                     # undo a merged PR through a new PR
 ssh -p 23231 host repo pick --branch release/1.x acme/api 3f2a9c1   # cherry-pick a commit (keeps its author)
 ssh -p 23231 host pr pick --pr --branch release/1.x acme/api 4      # backport a merged PR through a new PR
@@ -295,7 +301,8 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   `PATCH /api/v1/runners/{name}`. Server-side labels take effect on the runner's next poll, no
   restart needed. Jobs without `runs-on` go to any eligible runner.
 - **Executors**: `--executor docker` (default) runs each job in a container, using Docker or Podman
-  (detected automatically; force one with `--docker podman`). Job containers use Docker's default
+  (detected automatically; force one with `--executor podman`). `--executor kubernetes` runs each in a
+  [pod of its own](docs/runners.md#kubernetes-executor). Job containers use Docker's default
   Linux capabilities (with `no-new-privileges`) so package managers (`apt-get`, `apk`, `dnf`, …)
   work out of the box; pass `--cap-drop` / `--cap-add` (e.g. `--cap-drop ALL` to disable package
   installs) to tighten or customize them. `--executor shell` runs on the host
@@ -303,7 +310,7 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
 - **Limits**: a job container may have 512 processes (`--pids-limit`), but as much memory and CPU as
   the machine has, unless you set `--memory 2g` and `--cpus 2`. Do that where one job could slow down
   others, or the server on the same machine. The limits are per container: with `--concurrency 4`, four jobs
-  can use them at once, and each [service](#pipelines) of a job has them, too.
+  can use them at once, and each [service](#services) of a job has them, too.
 - **Images**: before each job the runner asks the registry whether the image's tag points at a newer
   one. If that fails, for example offline or for an image built on the runner's machine, it uses the one
   it has. `--pull missing` asks only for images that aren't there; images given with a digest
@@ -320,6 +327,10 @@ frg runner --server https://git.example.com --token fgr_… --labels gpu --concu
   are online, `runner disable NAME` stops new jobs going to one.
 - Use `https://` for `--server` when the runner is outside a trusted network: the runner token,
   clone tokens and secrets travel over this connection.
+- Its settings can also be in a file: `frg runner --config runner.yaml`, see
+  [the example](docs/runners.md#runner-configuration-examples).
+- Runners can also belong to one organization or repository, and register themselves with a token that works once.
+  See [Runner management](docs/runners.md#runner-management).
 - To run it as a service, see [`deploy/frg-runner.service`](deploy/frg-runner.service).
 
 ### Runner access and upgrades
@@ -343,7 +354,7 @@ That is fine if you are the only one with write access, or trust everyone who ha
 
 **Protected runs require protected runners.** The rules for [protected secrets](#secrets)
 determine whether a branch or tag qualifies. Put these runners on separate hosts, restrict their
-repository lists and use `runner protect NAME`. They refuse all pull requests. Ordinary runners
+repository lists and use `runner protect NAME`. They refuse pull requests and everything else that isn't protected. Ordinary runners
 cannot claim protected runs even with matching labels. If a protected revision loses protection,
 start a fresh run on a reviewed ref. See the [upgrade checklist](docs/security/deployment-hardening.md#upgrade-checklist).
 
@@ -368,7 +379,7 @@ If a runner has both, a repository must be allowed by both. To move a list out o
 with `runner repos` first and then remove the entry: without either, a container runner serves every
 repository. Entries in the config go by name, so update them before you rename or reuse one.
 
-**Upgrading to runner protocol 2** requires upgrading both binaries. Drain and stop runners,
+**Upgrading from v1.0.0 or earlier** changes the protocol between server and runners, so both have to be upgraded. Drain and stop runners,
 configure their repository lists, upgrade the server, then start the updated runners. Older
 runners cannot claim jobs. Each job update now includes its attempt number so delayed updates
 from an earlier run are discarded. Runners also say which newer job features they support: a job with
@@ -407,7 +418,7 @@ env:
 
 jobs:
   lint:
-    image: golang:1.23
+    image: golang:1.26
     steps:
       - go vet ./...              # a bare string is a step
 
@@ -415,7 +426,7 @@ jobs:
     image: golang:${{ matrix.go }}
     needs: lint
     matrix:
-      go: ["1.22", "1.23"]       # cartesian product of all keys
+      go: ["1.25", "1.26"]       # cartesian product of all keys
     steps:
       - name: unit tests
         run: go test -coverprofile=cover.out ./...
@@ -425,7 +436,7 @@ jobs:
       sarif: reports/*.sarif     # SARIF 2.1.0 security scan results
 
   build:
-    image: golang:1.23
+    image: golang:1.26
     needs: [test]
     runs-on: [docker, amd64]     # only runners with all these labels (${{ matrix.* }} supported)
     timeout: 20m
@@ -447,7 +458,7 @@ jobs:
       - build                    # all artifacts of all matrix cells of build
       - job: test
         artifacts: [report.xml]  # by name; a directory is <name>.tar.gz and is unpacked
-        matrix: {go: "1.23"}     # one matrix cell (${{ matrix.* }} of this job works too)
+        matrix: {go: "1.26"}     # one matrix cell (${{ matrix.* }} of this job works too)
         path: reports            # directory in the workspace, default its root
     steps: ["./dist/app deploy"]
 
@@ -464,11 +475,12 @@ unique within a job; the job fails if one can't be uploaded. Jobs get `CI=true` 
 `FRG_BRANCH`, `FRG_TAG`, `FRG_SHA`, `FRG_TRIGGER`, `FRG_PIPELINE`, `FRG_RUN_NUMBER`,
 `FRG_JOB`, `FRG_JOB_ID`, `FRG_ATTEMPT`, `FRG_PR_NUMBER`, `FRG_ACTOR`, `FRG_SERVER_URL`, `FRG_REGISTRY`, `FRG_TOKEN`
 (a job-scoped token, see [Packages](#packages)), plus `MATRIX_<KEY>` for matrix
-values. `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `reports`, `packages`, `cache` and `run`.
+values, and [a few more](docs/ci-cd.md). `${{ matrix.key }}` is interpolated in `image`, `runs-on`, names, `env`, `reports`, `packages`, `cache` and `run`.
 
-#### Runner-local dependency cache
+#### Dependency cache
 
-Jobs can cache dependency directories or files on the runner between runs:
+Jobs can keep dependencies between runs. The runner has a copy, and so has the server, for the other runners
+(`ci.cache_enabled: false` turns that off):
 
 ```yaml
 name: cached
@@ -522,7 +534,7 @@ If an artifact is missing, because the job didn't upload it or it has expired, t
 its first step and its log says which one. Only files and directories are unpacked, never links or
 names that lead outside the workspace, and the artifacts of one job unpack to at most 10 GB in
 100,000 files (`--max-download-mb`, `--max-download-files` of the runner). The server streams them
-from disk. Runners older than this version can't take such jobs: the job fails and says so.
+from disk. A runner that is too old for this can't take such jobs: the job fails and says so.
 
 #### Manual and delayed jobs
 
@@ -647,17 +659,21 @@ over a limit fails the job, and its log says which limit it was. `ssh host repo 
 repository's settings show how much is used. To make room, keep artifacts for fewer days: what is too old
 goes within an hour.
 
-**Servers installed before this version** keep everything and have no limit per job or repository, until you set
+**Servers installed with v1.0.0 or earlier** keep everything and have no limit per job or repository, until you set
 these options: an upgrade deletes nothing. What applies is decided when the database is created.
 
 To keep a build for good, publish it as a [package](#packages).
+
+#### Schedules
 
 Scheduled runs use the pipeline as it is on the default branch, with `FRG_TRIGGER=schedule`.
 Schedules are parsed and stored whenever the default branch changes (and once on startup after an
 upgrade), so the scheduler sleeps until the next due time instead of polling repositories.
 They are not caught up after downtime (like cron), and forks don't run their parent's schedules.
 
-**Conditions.** A job waits for all its direct dependencies. By default all must succeed.
+#### Conditions and matrix jobs
+
+A job waits for all its direct dependencies. By default all must succeed.
 Use `if: failure` on a cleanup job to run only after a failure or error, or `if: always` to
 ignore dependency results. Jobs and steps accept up to 512 bytes of conditions joined by
 `&&`, including `success`, `failure` (also `on_failure`), `always`, `ref == 'refs/heads/main'`,
@@ -673,17 +689,21 @@ needs every axis. Set `fail-fast: true` to stop sibling cells on failure. With
 `allow_failure: true`, failed steps remain visible but count as successful for dependencies
 and the overall result. Infrastructure errors still fail the run.
 
-**Concurrent runs.** Add `concurrency: {group: build, cancel-in-progress: true}` at the top
+#### Concurrent runs
+
+Add `concurrency: {group: build, cancel-in-progress: true}` at the top
 level to supersede older builds on each push. Runs in a group execute one at a time, in order.
 Only runs that opt in can be cancelled by another run. Omit `cancel-in-progress` for deployments.
 Groups are separate for each repository, full ref, PR number and protection level.
 Running jobs stop at their next heartbeat. A run waiting for fork approval cannot cancel other runs.
 
-**Services.** A job can have up to 8 service containers, such as a database for its tests:
+#### Services
+
+A job can have up to 8 service containers, such as a database for its tests:
 
 ```yaml
   test:
-    image: golang:1.23
+    image: golang:1.26
     services:
       db:                                   # the host name the job reaches it by
         image: postgres:17-alpine
@@ -698,11 +718,14 @@ The steps start once every service is ready: its `ready` command succeeded, or w
 still running. Otherwise the job ends with an error and the service's last output. Services run on a
 network of the job's own, so other jobs can't reach them, and are removed with it (also after a
 timeout, cancellation or a killed runner). They get the runner's limits for job containers each: with
-`--memory 2g`, a job with two services can use 6 GB. They need the docker executor; the shell executor
-fails such jobs, and `ci lint` notes which jobs need it. `${{ matrix.key }}` works in their `image`,
-`env` and `ready`. The image's own command runs; there is no `command:` yet.
+`--memory 2g`, a job with two services can use 6 GB. They need a runner with Docker, Podman or Kubernetes (there,
+the job reaches them at `localhost` instead of by name). The shell executor fails such jobs, and `ci lint` notes which jobs need services.
+`${{ matrix.key }}` works in their `image`, `env` and `ready`. A `command:`, health checks over TCP or HTTP, and limits
+for one service are described in [docs/runners.md](docs/runners.md#service-containers).
 
-**Including jobs.** Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
+#### Including jobs
+
+Use `include: [ci/build.yml, ci/test.yml]` to import jobs from the same commit, with paths
 relative to the repository root. Keep templates outside `.frg/pipelines/` to avoid starting
 them as standalone pipelines. Job names must be unique. Use `needs` across files as usual.
 Templates may contain `jobs`, nested `include` and typed `inputs`. The limits per pipeline are
@@ -725,7 +748,9 @@ repository, so external templates must be readable anonymously and cannot reques
 Only include trusted code. It runs with the job's ordinary workspace and token permissions.
 Check the combined jobs with `ssh host ci lint owner/repo branch` or the CI lint API.
 
-**Child and cross-project pipelines.** A job can launch another pipeline run with a `trigger:`
+#### Child and cross-project pipelines
+
+A job can launch another pipeline run with a `trigger:`
 block instead of running on a runner (`trigger:` is mutually exclusive with `image:`, `steps:`,
 `services:`, `cache:`, `artifacts:`, `reports:`, `download:`, `packages:`, `secrets:`, `runs-on:`,
 `environment:`, `deployment:`, and `timeout:`):
@@ -733,7 +758,7 @@ block instead of running on a runner (`trigger:` is mutually exclusive with `ima
 ```yaml
 jobs:
   build:
-    image: golang:1.24
+    image: golang:1.26
     steps: [go test ./...]
 
   child:
@@ -772,11 +797,15 @@ jobs:
   `parent_run_number`, `child_run_id`, `child_repo`, `child_run_number`, `child_status`), SSH CLI
   (`ci view`), Web UI, and TUI.
 
-**Building images.** Jobs normally have no Docker. Start a runner with
+#### Building images
+
+Jobs normally have no Docker. Start a runner with
 `--docker-socket /var/run/docker.sock` (`FRG_RUNNER_DOCKER_SOCKET`) and say which repositories it
 serves (`runner repos`). Only jobs explicitly requesting `runs-on: docker-socket` on this
-runner get the host socket. They can use `image: docker:27-cli` for `docker build` / `docker buildx`. This gives jobs root on that
+runner get the host socket. They can use `image: docker:cli` for `docker build` / `docker buildx`. This gives jobs root on that
 machine — only enable it on runners for code you trust. Jobs from fork pull requests never get it.
+
+#### Checking a pipeline file
 
 Validate without pushing a commit to `main`: `ssh host ci lint acme/api my-branch`.
 A broken pipeline file shows up as an errored run with the parse error.
@@ -912,7 +941,7 @@ deployments and are never automatically retried or requeued if a runner disappea
 
 **Pull mirrors** keep a repository here as a copy of a remote one: Home › Repositories › `m`
 (or `ssh host mirror create --interval 1h https://github.com/owner/repo.git`). frg fetches every
-interval (10m to 1d), copies branches and tags exactly (deleted ones disappear too) and follows the
+interval (10m to 30d, 8h if you don't choose), copies branches and tags exactly (deleted ones disappear too) and follows the
 remote's default branch. A pull mirror is read-only; pipelines don't run for mirrored commits
 unless you tick that. To stop mirroring, delete the mirror in Settings: the repository keeps its
 contents and becomes a normal one.
@@ -983,8 +1012,8 @@ ssh host protect set --tag --allow-delete acme/api 'v*' # versions can be delete
 ssh host protect rm --tag acme/api 'v*'
 ```
 
-As for branches, `*` doesn't match a `/`: `v*` covers `v1.2`, but not `api/v1.2`. Repositories from before this
-version have no rule for tags until you add one. Pull mirrors copy tags from their source regardless.
+As for branches, `*` doesn't match a `/`: `v*` covers `v1.2`, but not `api/v1.2`. Repositories created with
+v1.0.0 or earlier have no rule for tags until you add one. Pull mirrors copy tags from their source regardless.
 
 ### Commit signature verification (GPG & SSH)
 
@@ -1053,7 +1082,7 @@ ssh -p 23231 host pr interdiff acme/api 4      # what changed since the last pus
 ## API tokens
 
 Tokens authenticate git over HTTPS (as the password), the API, LFS and the package registry.
-Create them in the TUI (Home › Account › `t`) or over SSH. Each token has:
+Create them in the web UI (*Settings*), the TUI (Home › Account › `t`) or over SSH. Each token has:
 
 - **scopes**: `code` (git, files, releases, wiki, search), `issues` (issues, pull requests,
   reviews, board, notifications), `ci` (runs, logs, artifacts) and `packages`, each `:read` or
@@ -1073,9 +1102,9 @@ ssh -p 23231 host token list
 ssh -p 23231 host token rm 3
 ```
 
-Tokens cannot create or rotate other tokens. Schema 55 gives previously non-expiring tokens
-90 days from migration and caps longer lifetimes at one year. Existing scopes remain unchanged.
-Replace broad tokens with narrow ones before the deadline. Rotation preserves the expiry.
+Tokens cannot create or rotate other tokens, and rotating one keeps its expiry. Upgrading from v1.0.0 or earlier
+gives tokens without an expiry 90 days and shortens the others to at most one year; their scopes stay. Use the time
+to replace broad tokens with narrow ones.
 
 ## Packages
 
@@ -1229,10 +1258,10 @@ For container images (or custom uploads), every job also gets `FRG_REGISTRY` (ho
 jobs:
   image:
     image: docker:cli
-    runs-on: [shell, docker-host]      # building images needs a Docker daemon: a shell runner
+    runs-on: docker-socket             # a runner that lends its Docker, see Building images
+    env: {DOCKER_CONFIG: /tmp/.docker}
     steps:
       - |
-        export DOCKER_CONFIG="$FRG_WORKSPACE/.docker"
         echo "$FRG_TOKEN" | docker login "$FRG_REGISTRY" -u frg-job --password-stdin
         IMAGE="$FRG_REGISTRY/$(echo $FRG_REPO | tr A-Z a-z)"
         docker build -t "$IMAGE:$FRG_SHA" . && docker push "$IMAGE:$FRG_SHA"
@@ -1456,7 +1485,7 @@ in the name of who applies it, and resolves the thread. The protection rules of 
   and can't be applied any more.
 - The web UI and TUI apply only the text that they showed you, even if the comment was edited meanwhile.
 - A comment with more than one such block can't be applied, and a suggestion always replaces exactly one line.
-  Comments from before this feature don't know their commit, so suggestions in replies to them can't be applied either.
+  Comments from v1.0.0 or earlier don't know their commit, so suggestions in replies to them can't be applied either.
 
 ### Asking for reviews
 
@@ -1565,7 +1594,7 @@ jobs:
   (`packages.keep_days`), the files of old releases go with them, and the release stays.
 - Deleting a release keeps its tag, and its files unless you choose to delete them, too.
 - Nothing is published for branches, pull requests and a tag that was moved since the pipeline started.
-- Jobs with `release: true` need a runner of this version or later, and aren't retried automatically.
+- Jobs with `release: true` need a runner that is as new as the server, and aren't retried automatically.
 
 ```sh
 ssh -p 23231 host release view acme/api v1.4.0                   # notes, and files with checksums and URLs
@@ -1660,7 +1689,7 @@ ssh -p 23231 host webhook redeliver acme/api 1 42
 ## Git LFS
 
 Large files can be stored with [Git LFS](https://git-lfs.com). It is switched on per repository:
-tick **Git LFS** when creating the repository (TUI `n`, or `repo create -lfs`), or later in
+tick **Git LFS** when creating the repository (TUI `n`, or `repo create --lfs`), or later in
 Settings › `e` (or `ssh host repo edit --lfs true acme/media`, or `PATCH .../repos/{owner}/{repo}
 {"lfs": true}`). Then use git-lfs as usual:
 
@@ -1727,17 +1756,17 @@ on shutdown) and include direct links to the repository, issue, pull request, or
 ## Architecture
 
 ```
-                         ┌──────────────────────── frg serve ──────────────────────────┐
-  ssh ── TUI / CLI ─────▶│ sshd ──┐                                                       │
-  git (ssh)  ───────────▶│        ├─▶ forge (service layer: permissions, PRs, merges,     │
-  git (https) ──────────▶│ web  ──┘     events, push handling) ──▶ store (SQLite)         │
-  scripts (REST) ───────▶│                    │                     gitx  (git CLI, bare  │
-                         │                    ▼                            repos on disk) │
+                         ┌────────────────────────── frg serve ──────────────────────────┐
+  ssh ── TUI / CLI ─────▶│ sshd ──┐                                                      │
+  git (ssh)  ───────────▶│        ├─▶ forge (service layer: permissions, PRs, merges,    │
+  git (https), browser ─▶│ web  ──┘     events, push handling) ──▶ store (SQLite)        │
+  scripts (REST) ───────▶│                    │                     gitx  (git CLI, bare │
+                         │                    ▼                            repos on disk)│
                          │            ci.Orchestrator  ──▶ logs (files + live pub/sub)   │
                          └───────────────────▲───────────────────────────────────────────┘
                                              │ HTTP: claim (long-poll), log, heartbeat,
                                              │       finish, artifacts
-                              frg runner × N  (docker/podman or shell executor)
+                              frg runner × N  (Docker, Podman, Kubernetes or shell)
 ```
 
 - **Orchestration vs. execution**: the server decides what runs and when (trigger matching,
@@ -1756,7 +1785,9 @@ on shutdown) and include direct links to the repository, issue, pull request, or
 - **Permissions**: site admin › owner / org owner › collaborator role (read, write, admin) ›
   org member (write) › public read. Private repositories are invisible to people without access.
 
-Code layout: `cmd/frg` (binary), `internal/{store,gitx,forge,ci,runner,sshd,web,webui,tui,config}`.
+Code layout: `cmd/frg` (binary), `internal/forge` (what all interfaces share),
+`internal/{sshd,tui,web,webui}` (SSH commands, terminal UI, API and git over HTTP, web UI), `internal/{ci,runner}` (pipelines),
+`internal/{store,gitx,storage}` (database, git, files).
 API reference: [`/api/v1/docs`](internal/web/docs.go).
 
 ## Configuration
@@ -1772,6 +1803,7 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_TUI_ENABLED`, `FRG_WEB_ENABLED` | `tui.enabled` (default `true`), `web.enabled` (default `false`) — see [Web UI](#web-ui) |
 | `FRG_SSH_LISTEN`, `FRG_HTTP_LISTEN` | `ssh.listen`, `http.listen` — where the server binds, e.g. `:23231` |
 | `FRG_SSH_PUBLIC_ADDR`, `FRG_HTTP_PUBLIC_URL` | `ssh.public_addr`, `http.public_url` — what users see in clone URLs |
+| `FRG_HTTP_TRUSTED_PROXIES` | `http.trusted_proxies` — networks of your reverse proxy, with commas, whose `X-Forwarded-For` is believed |
 | `FRG_SSH_IDLE_TIMEOUT` | `ssh.idle_timeout` (seconds) |
 | `FRG_ALLOW_REGISTRATION`, `FRG_ANONYMOUS_READ` | `allow_registration`, `anonymous_read` |
 | `FRG_ALLOW_FIRST_ADMIN` | `allow_first_admin` (default `false`) enables first-admin signup over SSH |
@@ -1784,12 +1816,17 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 | `FRG_CI_STALE_SECONDS`, `FRG_CI_MAX_ARTIFACT_MB`, `FRG_CI_MAX_LOG_MB` | `ci.stale_seconds`, `ci.max_artifact_mb`, `ci.max_log_mb` |
 | `FRG_CI_MAX_JOB_ARTIFACTS_MB`, `FRG_CI_MAX_REPO_ARTIFACTS_MB` | `ci.max_job_artifacts_mb` (default `1024`), `ci.max_repo_artifacts_mb` (default `10240`) — total size of the artifacts of a job / repository (`0`: no limit, the default of older installations) |
 | `FRG_CI_KEEP_LOG_DAYS`, `FRG_CI_KEEP_ARTIFACT_DAYS` | `ci.keep_log_days`, `ci.keep_artifact_days` — delete logs / artifacts this many days after their run finished (default `180`; `0`: never, the default of older installations) |
+| `FRG_CI_MAX_TOTAL_ARTIFACTS_MB` | `ci.max_total_artifacts_mb` — all artifacts of the server together (default `0`: no limit) |
+| `FRG_CI_CACHE_ENABLED`, `FRG_CI_MAX_CACHE_ENTRY_MB`, `FRG_CI_MAX_REPO_CACHE_MB`, `FRG_CI_MAX_TOTAL_CACHE_MB`, `FRG_CI_CACHE_TTL_DAYS` | `ci.cache_enabled` (default `true`), `ci.max_cache_entry_mb` (`256`), `ci.max_repo_cache_mb` (`2048`), `ci.max_total_cache_mb` (`0`: no limit), `ci.cache_ttl_days` (`14`) — see [Dependency cache](#dependency-cache) |
+| `FRG_CI_ALLOW_DEBUG`, `FRG_CI_DEBUG_MAX_MINUTES`, `FRG_CI_DEBUG_MAX_SESSIONS` | `ci.allow_debug` (default `false`), `ci.debug_max_minutes`, `ci.debug_max_sessions` — see [Interactive job debugging](#interactive-job-debugging) |
+| `FRG_STORAGE_BACKEND`, `FRG_STORAGE_S3_*` | `storage.backend` (default `local`, or `s3`), `storage.s3.*` — see [object storage](docs/artifacts-and-caches.md#storage-backends-local-filesystem--optional-s3) |
 | `FRG_LFS_MAX_OBJECT_MB` | `lfs.max_object_mb` |
 | `FRG_ATTACHMENTS_ENABLED`, `FRG_ATTACHMENTS_MAX_FILE_MB`, `FRG_ATTACHMENTS_MAX_REPO_MB` | `attachments.enabled` (default `true`), `attachments.max_file_mb` (default `25`), `attachments.max_repo_mb` (default `2048`) — see [Files in issues and comments](#files-in-issues-and-comments) |
 | `FRG_MIRROR_ALLOW_LOOPBACK`, `FRG_MIRROR_ALLOW_PRIVATE` | `mirror.allow_loopback`, `mirror.allow_private` — let mirrors and webhooks connect to this machine / private networks |
 | `FRG_METRICS_ENABLED`, `FRG_METRICS_TOKEN_FILE`, `FRG_METRICS_TOKEN` | `metrics.enabled` (default `false`), `metrics.token_file`, or the token itself — see [Metrics](#metrics) |
+| `FRG_PPROF_ENABLED`, `FRG_PPROF_BLOCK_RATE`, `FRG_PPROF_MUTEX_FRACTION` | `pprof.enabled` (default `false`), `pprof.block_rate`, `pprof.mutex_fraction` — see [Profiling](#profiling-pprof) |
 | `FRG_HEALTHCHECKS_PING_URL`, `FRG_HEALTHCHECKS_PING_URL_FILE`, `FRG_HEALTHCHECKS_INTERVAL_SECONDS` | `healthchecks.ping_url` (default empty: off), `healthchecks.ping_url_file`, `healthchecks.interval_seconds` (default `300`) — see [Healthchecks.io](#healthchecksio) |
-| `FRG_SMTP_ENABLED`, `FRG_SMTP_HOST`, `FRG_SMTP_PORT`, `FRG_SMTP_USERNAME`, `FRG_SMTP_PASSWORD`, `FRG_SMTP_FROM`, `FRG_SMTP_TLS` | `smtp.*` (default `enabled: false`, `port: 587`, `tls: starttls`) — see [Email notifications](#email-notifications) |
+| `FRG_SMTP_ENABLED`, `FRG_SMTP_HOST`, `FRG_SMTP_PORT`, `FRG_SMTP_USERNAME`, `FRG_SMTP_PASSWORD`, `FRG_SMTP_PASSWORD_FILE`, `FRG_SMTP_FROM`, `FRG_SMTP_TLS` | `smtp.*` (default `enabled: false`, `port: 587`, `tls: starttls`) — see [Email notifications](#email-notifications) |
 | `FRG_AUTH_OIDC_<NAME>_CLIENT_SECRET` | `auth.oidc[].client_secret` override for a named OIDC provider (`-` replaced with `_`) |
 | `FRG_AUTH_LDAP_ENABLED`, `FRG_AUTH_LDAP_URL`, `FRG_AUTH_LDAP_STARTTLS`, `FRG_AUTH_LDAP_INSECURE_SKIP_VERIFY` | `auth.ldap.enabled` (default `false`), `url`, `starttls`, `insecure_skip_verify` |
 | `FRG_AUTH_LDAP_BIND_DN`, `FRG_AUTH_LDAP_BIND_PASSWORD`, `FRG_AUTH_LDAP_BIND_PASSWORD_FILE` | `auth.ldap.bind_dn`, `bind_password`, `bind_password_file` |
@@ -1798,12 +1835,8 @@ environment, which overrides the file, so a config file is optional (e.g. in con
 
 Invalid values (`FRG_ANONYMOUS_READ=nope`), unknown keys in the config file and a missing `-c` file
 stop startup with an error instead of being ignored.
-The runner has its own variables, one per flag: `FRG_RUNNER_SERVER`, `FRG_RUNNER_TOKEN`,
-`FRG_RUNNER_LABELS`, `FRG_RUNNER_EXECUTOR`, `FRG_RUNNER_CONCURRENCY`, `FRG_RUNNER_WORKDIR`,
-`FRG_RUNNER_DOCKER`, `FRG_RUNNER_NETWORK` (Docker network for job containers),
-`FRG_RUNNER_REGISTRY` (registry host jobs push to, if not the `--server` host),
-`FRG_RUNNER_MEMORY`, `FRG_RUNNER_CPUS`, `FRG_RUNNER_PIDS_LIMIT`, `FRG_RUNNER_PULL`, `FRG_RUNNER_CAP_DROP`,
-`FRG_RUNNER_CAP_ADD`, `FRG_RUNNER_MAX_DOWNLOAD_MB` and `FRG_RUNNER_MAX_DOWNLOAD_FILES`.
+The runner has variables of its own, one per flag, such as `FRG_RUNNER_SERVER` and `FRG_RUNNER_TOKEN_FILE`:
+`frg runner --help` lists them all.
 
 **Logging** goes to stderr, either human-readable or as JSON lines (for journald, Docker, Loki, …):
 
@@ -1813,8 +1846,10 @@ log:
   level: info      # debug, info, warn, error  (-debug / FRG_DEBUG=1 force debug)
 ```
 
-The runner reads no config file; use `frg runner --log-format json --log-level warn` or the same
-`FRG_LOG_FORMAT` / `FRG_LOG_LEVEL` variables. Pretty output is colored only on a terminal. Set `public_addr`/`public_url` to what users and runners can reach.
+For the runner, use `frg runner --log-format json --log-level warn` or the same `FRG_LOG_FORMAT` / `FRG_LOG_LEVEL`
+variables. Pretty output is colored only on a terminal.
+
+Set `ssh.public_addr` and `http.public_url` to what users and runners can reach.
 
 **Private instance.** To allow only known people in, set:
 
@@ -2007,8 +2042,8 @@ To monitor a pipeline instead, such as a nightly one, ping a check of its own wi
 
 Go profiling endpoints under `/debug/pprof/` (CPU, heap, allocations, goroutines, mutex, block, and
 execution traces) are **disabled by default** (`pprof.enabled: false`). When enabled, every endpoint
-requires `Authorization: Bearer <token>` with either `metrics.token` or a site-admin token carrying
-the `site-admin` scope. See [`docs/performance.md`](docs/performance.md#profiling-runbook) for
+requires `Authorization: Bearer <token>` with a site admin's API token that has the `site-admin` scope; the metrics
+token is refused. See [`docs/performance.md`](docs/performance.md#profiling-runbook) for
 configuration and `go tool pprof` / `go tool trace` commands.
 
 ### Backup and restore
@@ -2106,7 +2141,9 @@ warning while it still reads `FORGE_*` variables or `forge.yaml`):
 
 ## Status / not yet implemented
 
-LFS in mirrors.
+- Mirrors copy git data only: no LFS objects, wikis, issues or pull requests.
+- The package registry has no Maven or Cargo packages.
+- Issue forms (`.yml` templates) of other forges aren't supported.
 
 ## Development
 
