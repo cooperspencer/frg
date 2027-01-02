@@ -102,15 +102,15 @@ func nextNumber(ctx context.Context, tx *sql.Tx, repoID int64) (int64, error) {
 	return n, err
 }
 
-func (s *Store) CreateIssue(ctx context.Context, repoID, authorID int64, title, body string) (*Issue, error) {
-	return s.createIssue(ctx, repoID, authorID, title, body, nil)
+func (s *Store) CreateIssue(ctx context.Context, repoID, authorID int64, title, body string, labels ...string) (*Issue, error) {
+	return s.createIssue(ctx, repoID, authorID, title, body, labels, nil)
 }
 
 func (s *Store) CreatePullRequest(ctx context.Context, repoID, authorID int64, title, body string, pr PullRequest) (*Issue, error) {
-	return s.createIssue(ctx, repoID, authorID, title, body, &pr)
+	return s.createIssue(ctx, repoID, authorID, title, body, nil, &pr)
 }
 
-func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, body string, pr *PullRequest) (*Issue, error) {
+func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, body string, labels []string, pr *PullRequest) (*Issue, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
 		return nil, fmt.Errorf("title is required")
@@ -125,8 +125,8 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 		return nil, err
 	}
 	t := now()
-	res, err := tx.ExecContext(ctx, `INSERT INTO issues(repo_id,number,author_id,title,body,is_pr,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)`,
-		repoID, n, authorID, title, body, b2i(pr != nil), t, t)
+	res, err := tx.ExecContext(ctx, `INSERT INTO issues(repo_id,number,author_id,title,body,is_pr,labels,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+		repoID, n, authorID, title, body, b2i(pr != nil), strings.Join(labels, ","), t, t)
 	if err != nil {
 		return nil, err
 	}

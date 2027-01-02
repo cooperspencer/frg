@@ -22,7 +22,13 @@ const maxFilterLabels = 10
 // NewIssue is an issue to open.
 type NewIssue struct {
 	Title, Body string
-	Assignees   []string // takes write access
+	// Assignees takes write access. With a template, nil means those that it
+	// names, and an empty list nobody, if actor may decide that.
+	Assignees []string
+	// Template is the ID or name of an issue template, which sets the labels.
+	Template string
+	// TemplateBody: if Body is empty, the template's text is the description.
+	TemplateBody bool
 }
 
 // MayAssign: people with write access decide who is responsible.

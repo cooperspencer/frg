@@ -1180,6 +1180,16 @@ func (f *Forge) OpenIssue(ctx context.Context, actor *store.User, r *store.Repo,
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) || f.AccessLevel(ctx, actor, r) < store.AccessRead {
 		return nil, ErrForbidden
 	}
+	var t IssueTemplate
+	if n.Template != "" {
+		p, err := f.IssueTemplate(ctx, actor, r, n.Template)
+		if err != nil {
+			return nil, err
+		}
+		if t = *p; n.Body == "" && n.TemplateBody {
+			n.Body = t.Body
+		}
+	}
 	if err := checkIssueText(n.Title, n.Body); err != nil {
 		return nil, err
 	}
@@ -1190,7 +1200,10 @@ func (f *Forge) OpenIssue(ctx context.Context, actor *store.User, r *store.Repo,
 	if err != nil {
 		return nil, err
 	}
-	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, n.Title, n.Body)
+	if n.Template != "" && len(n.Assignees) == 0 && (n.Assignees == nil || !f.MayAssign(ctx, actor, r)) {
+		assignees = f.templateAssignees(ctx, actor, r, &t)
+	}
+	i, err := f.Store.CreateIssue(ctx, r.ID, actor.ID, n.Title, n.Body, t.Labels...)
 	if err != nil {
 		return nil, err
 	}

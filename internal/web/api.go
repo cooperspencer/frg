@@ -438,6 +438,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 
 	h("GET "+R+"/issues", "issues:read", s.listIssues(false))
 	h("POST "+R+"/issues", "issues:write", s.createIssue)
+	h("GET "+R+"/issue-templates", "issues:read", s.issueTemplates)
 	h("GET "+R+"/issues/{n}", "issues:read", s.getIssue)
 	h("PATCH "+R+"/issues/{n}", "issues:write", s.patchIssue)
 	h("GET "+R+"/issues/{n}/comments", "issues:read", s.listComments)
@@ -1329,15 +1330,46 @@ func (s *Server) createIssue(w http.ResponseWriter, r *http.Request, u *store.Us
 	var req struct {
 		Title, Body string
 		Assignees   []string
+		Template    string
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	i, err := s.F.OpenIssue(r.Context(), u, rp, forge.NewIssue{Title: req.Title, Body: req.Body, Assignees: req.Assignees})
+	i, err := s.F.OpenIssue(r.Context(), u, rp, forge.NewIssue{Title: req.Title, Body: req.Body, Assignees: req.Assignees, Template: req.Template, TemplateBody: true})
 	if err != nil {
 		return err
 	}
 	writeJSON(w, 201, toIssue(i))
+	return nil
+}
+
+type issueTemplateDTO struct {
+	ID        string   `json:"id"`
+	Path      string   `json:"path"`
+	Name      string   `json:"name"`
+	About     string   `json:"about"`
+	Title     string   `json:"title"`
+	Body      string   `json:"body"`
+	Labels    []string `json:"labels"`
+	Assignees []string `json:"assignees"`
+	Problem   string   `json:"problem,omitempty"`
+}
+
+func (s *Server) issueTemplates(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, err := s.repo(r, u, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	ts, err := s.F.IssueTemplates(r.Context(), u, rp)
+	if err != nil {
+		return err
+	}
+	out := make([]issueTemplateDTO, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, issueTemplateDTO{ID: t.ID, Path: t.Path, Name: t.Name, About: t.About, Title: t.Title, Body: t.Body,
+			Labels: append([]string{}, t.Labels...), Assignees: append([]string{}, t.Assignees...), Problem: t.Problem})
+	}
+	writeJSON(w, 200, out)
 	return nil
 }
 

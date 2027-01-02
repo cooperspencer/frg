@@ -13,11 +13,12 @@ import (
 )
 
 type issueCmds struct {
-	List    issueListCmd    `cmd:"" help:"List issues."`
-	Create  issueCreateCmd  `cmd:"" help:"Open an issue (-b - reads the body from stdin)."`
-	View    issueViewCmd    `cmd:"" help:"Show an issue and its comments."`
-	Edit    issueEditCmd    `cmd:"" help:"Change the title or description of an issue or pull request."`
-	Comment issueCommentCmd `cmd:"" help:"Comment on an issue or pull request."`
+	List      issueListCmd      `cmd:"" help:"List issues."`
+	Create    issueCreateCmd    `cmd:"" help:"Open an issue (-b - reads the body from stdin)."`
+	Templates issueTemplatesCmd `cmd:"" help:"List the templates for new issues, or print the text of one."`
+	View      issueViewCmd      `cmd:"" help:"Show an issue and its comments."`
+	Edit      issueEditCmd      `cmd:"" help:"Change the title or description of an issue or pull request."`
+	Comment   issueCommentCmd   `cmd:"" help:"Comment on an issue or pull request."`
 
 	EditComment issueEditCommentCmd `cmd:"" help:"Change a comment (view shows its ID)."`
 	Upload      issueUploadCmd      `cmd:"" help:"Upload a picture or file from stdin, and print the Markdown that shows it."`
@@ -108,10 +109,11 @@ func (x *issueListCmd) Run(c *CLI) error {
 }
 
 type issueCreateCmd struct {
-	Title  string   `short:"t" required:"" help:"Title."`
-	Body   string   `short:"b" help:"Body (- reads stdin)."`
-	Assign []string `placeholder:"NAME" help:"Who is responsible for it (@me: you; needs write access)."`
-	Repo   string   `arg:"" help:"owner/name"`
+	Title    string   `short:"t" required:"" help:"Title."`
+	Body     string   `short:"b" help:"Body (- reads stdin)."`
+	Assign   []string `placeholder:"NAME" help:"Who is responsible for it (@me: you; needs write access)."`
+	Template string   `placeholder:"NAME" help:"Start from this issue template: it sets the labels, the assignees (unless --assign does) and the text (unless -b does)."`
+	Repo     string   `arg:"" help:"owner/name"`
 }
 
 func (x *issueCreateCmd) Run(c *CLI) error {
@@ -123,12 +125,50 @@ func (x *issueCreateCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	i, err := c.F.OpenIssue(c.Ctx, c.User, r, forge.NewIssue{Title: x.Title, Body: b, Assignees: x.Assign})
+	i, err := c.F.OpenIssue(c.Ctx, c.User, r, forge.NewIssue{Title: x.Title, Body: b, Assignees: x.Assign, Template: x.Template, TemplateBody: true})
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "opened #%d\n", i.Number)
 	return nil
+}
+
+type issueTemplatesCmd struct {
+	Repo string `arg:"" help:"owner/name"`
+	Name string `arg:"" optional:"" help:"Print the text of this one, to fill it in and send it with issue create -b -."`
+}
+
+func (x *issueTemplatesCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if x.Name != "" {
+		t, err := c.F.IssueTemplate(c.Ctx, c.User, r, x.Name)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(c.Out, t.Body)
+		return nil
+	}
+	ts, err := c.F.IssueTemplates(c.Ctx, c.User, r)
+	if err != nil {
+		return err
+	}
+	if len(ts) == 0 {
+		fmt.Fprintf(c.Out, "no issue templates (%s/*.md on %s)\n", forge.IssueTemplateDir, r.DefaultBranch)
+		return nil
+	}
+	w := c.table()
+	fmt.Fprintln(w, "TEMPLATE\tNAME\tTITLE\tLABELS\tASSIGNEES\tABOUT")
+	for _, t := range ts {
+		about := t.About
+		if t.Problem != "" {
+			about = "can't be used: " + t.Problem
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Name, t.Title, strings.Join(t.Labels, ","), strings.Join(t.Assignees, ","), about)
+	}
+	return w.Flush()
 }
 
 type issueViewCmd struct {

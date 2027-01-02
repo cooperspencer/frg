@@ -10,6 +10,10 @@
     icon.href = icon.href.replace(/icon-[^/]+\.svg/, `icon-${theme}.svg`);
   });
 
+  // what a template put into the title is where to go on, not what to type before
+  const first = $("input[name=title][autofocus]");
+  if (first?.value) first.setSelectionRange(first.value.length, first.value.length);
+
   // "Done." belongs to the change just made, not to a reload
   if (location.search === "?saved") history.replaceState(null, "", location.pathname);
 

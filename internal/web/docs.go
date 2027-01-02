@@ -66,6 +66,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | Assign | PUT .../pulls/{n}/assignees/{user} | issues:write | yes | yes | yes |
 | Assign | DELETE .../issues/{n}/assignees/{user} | issues:write | yes | yes | yes |
 | Assign | DELETE .../pulls/{n}/assignees/{user} | issues:write | yes | yes | yes |
+| IssueTemplates | GET .../issue-templates | issues:read | yes | yes | yes |
 | ReadNotifications | POST /api/v1/notifications/read | issues:write | yes | yes | yes |
 | AdminCreateUserWithAccess | POST /api/v1/users | site-admin | yes | yes | yes |
 | DeleteUser | DELETE /api/v1/users/{name} | site-admin | yes | yes | yes |
@@ -218,7 +219,11 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 ## Issues
     GET    .../issues?state=open|closed|all&q=&label=&assignee=&page=&limit=
                                                 several label= must all match; assignee is a name, @me or @none
-    POST   .../issues                           {title, body, assignees?}  assignees needs write access
+    POST   .../issues                           {title, body, assignees?, template?}  assignees needs write access;
+                                                template is an ID from issue-templates: it sets the labels, and the
+                                                body and assignees if they are left out
+    GET    .../issue-templates                  [{id, path, name, about, title, body, labels, assignees, problem?}]
+                                                from .frg/issue_templates/*.md; problem: why it can't be used
     GET    .../issues/{n}                       includes closing_pull_requests: those whose description
                                                 says "Closes #n", with closed_by_merge if that closed it
     PATCH  .../issues/{n}                       {title?, body?, state?, labels?}

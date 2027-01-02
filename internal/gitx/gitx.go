@@ -490,6 +490,35 @@ func (r *Repo) Tree(ctx context.Context, rev, path string) ([]TreeEntry, error) 
 	if err != nil {
 		return nil, err
 	}
+	entries := parseTree(out)
+	sort.SliceStable(entries, func(i, j int) bool {
+		if entries[i].IsDir() != entries[j].IsDir() {
+			return entries[i].IsDir()
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+	return entries, nil
+}
+
+// TreeOfDirs lists what is directly in each of dirs, with the whole path as the
+// name, in a single git process. Directories that don't exist are ignored.
+func (r *Repo) TreeOfDirs(ctx context.Context, rev string, dirs ...string) ([]TreeEntry, error) {
+	if err := safe(append([]string{rev}, dirs...)...); err != nil {
+		return nil, err
+	}
+	args := []string{"ls-tree", "-l", "-z", "--end-of-options", rev, "--"}
+	for _, d := range dirs {
+		args = append(args, strings.Trim(d, "/")+"/")
+	}
+	out, err := r.run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	return parseTree(out), nil
+}
+
+// parseTree reads the output of git ls-tree -l -z.
+func parseTree(out []byte) []TreeEntry {
 	var entries []TreeEntry
 	for _, rec := range strings.Split(string(out), "\x00") {
 		meta, name, ok := strings.Cut(rec, "\t")
@@ -503,13 +532,7 @@ func (r *Repo) Tree(ctx context.Context, rev, path string) ([]TreeEntry, error) 
 		size, _ := strconv.ParseInt(f[3], 10, 64)
 		entries = append(entries, TreeEntry{Mode: f[0], Type: f[1], SHA: f[2], Size: size, Name: name})
 	}
-	sort.SliceStable(entries, func(i, j int) bool {
-		if entries[i].IsDir() != entries[j].IsDir() {
-			return entries[i].IsDir()
-		}
-		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
-	})
-	return entries, nil
+	return entries
 }
 
 // Blob returns at most max bytes of the file content at rev:path, and whether
