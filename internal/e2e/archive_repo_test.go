@@ -115,7 +115,7 @@ func TestArchivedRepository(t *testing.T) {
 	}
 
 	// web: readable, without offers that don't work
-	for _, p := range []string{"", "/issues", "/issues/2", "/pulls", "/pulls/1", "/pulls/1/files", "/board", "/runs", "/releases", "/wiki", "/branches", "/tags", "/blob/main/a", "/commits/main"} {
+	for _, p := range []string{"", "/issues", "/issues/2", "/pulls", "/pulls/1", "/pulls/1/files", "/board", "/runs", "/releases", "/wiki", "/branches", "/tags", "/blob/main/a", "/blame/main/a", "/commits/main"} {
 		for who, x := range map[string]*browser{"admin": a, "carol": c} {
 			page := x.ok(who+" "+p, 200, "")(x.get(at + p))
 			has(t, who+" "+p, page, "This repository is archived")

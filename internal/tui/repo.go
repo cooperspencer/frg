@@ -301,6 +301,9 @@ func (s *repoState) filePageAt(p string, mark int) Page {
 	branch := s.currentBranch()
 	canWrite := s.ctx.Access(s.repo) >= store.AccessWrite && !s.repo.Mirror && branch != ""
 	tp.keys = []Key{{"L", "history"}}
+	if tp.gutter && !trunc {
+		tp.keys = append(tp.keys, Key{"B", "blame"})
+	}
 	if canWrite && editable {
 		tp.keys = append(tp.keys, Key{"e", "edit"})
 	}
@@ -311,6 +314,10 @@ func (s *repoState) filePageAt(p string, mark int) Page {
 		switch k {
 		case "L":
 			return push(s.historyPage(p)), true
+		case "B":
+			if tp.gutter {
+				return push(s.blamePage(s.ref, p, 0)), true
+			}
 		case "e":
 			if canWrite && editable {
 				return push(s.fileEditForm(branch, p, p, strings.ReplaceAll(string(data), "\r\n", "\n"))), true

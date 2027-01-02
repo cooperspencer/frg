@@ -260,6 +260,8 @@ func (u *UI) routes() {
 	h(R+"/{$}", u.code)
 	h(R+"/tree/{rest...}", u.code)
 	h(R+"/blob/{rest...}", u.blob)
+	h(R+"/blame/{rest...}", u.blame)
+	h(R+"/archive/{rest...}", u.archive)
 	me("GET", R+"/edit/{rest...}", u.editFile)
 	me("POST", R+"/edit/{rest...}", u.saveFile)
 	me("GET", R+"/new/{rest...}", u.newFile)

@@ -2,8 +2,10 @@ package sshd
 
 import (
 	"fmt"
+	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/cooperspencer/frg/internal/forge"
 	"github.com/cooperspencer/frg/internal/sigverify"
@@ -23,6 +25,8 @@ type repoCmds struct {
 	Watch    repoWatchCmd    `cmd:"" help:"Watch for notifications (or stop: off)."`
 	Tree     repoTreeCmd     `cmd:"" help:"List files."`
 	Cat      repoCatCmd      `cmd:"" help:"Print a file."`
+	Archive  repoArchiveCmd  `cmd:"" help:"Write all files of a branch, tag or commit to stdout, as a zip or tar.gz."`
+	Blame    repoBlameCmd    `cmd:"" help:"Show who last changed each line of a file."`
 	Log      repoLogCmd      `cmd:"" help:"List commits."`
 	Show     repoShowCmd     `cmd:"" help:"Show a commit with its diff."`
 	Branches repoBranchesCmd `cmd:"" help:"List branches and tags."`
@@ -354,6 +358,58 @@ func (x *repoCatCmd) Run(c *CLI) error {
 		return err
 	}
 	return c.F.Git(r).StreamBlob(c.Ctx, sha, x.Path, c.Out)
+}
+
+type repoArchiveCmd struct {
+	Format string `short:"f" default:"zip" enum:"zip,tar.gz" help:"zip or tar.gz."`
+	Repo   string `arg:"" help:"owner/name"`
+	Ref    string `arg:"" optional:"" help:"Branch, tag or commit (default: the default branch)."`
+}
+
+func (x *repoArchiveCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	return c.F.SourceArchive(c.Ctx, c.User, r, x.Ref, x.Format, func(string) io.Writer { return c.Out })
+}
+
+type repoBlameCmd struct {
+	Lines string `short:"L" placeholder:"12-20" help:"Only these lines."`
+	Repo  string `arg:"" help:"owner/name"`
+	Ref   string `arg:""`
+	Path  string `arg:""`
+}
+
+func (x *repoBlameCmd) Run(c *CLI) error {
+	r, err := c.repo(x.Repo, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	from, to, err := forge.ParseLines(x.Lines)
+	if err != nil {
+		return err
+	}
+	b, err := c.F.Blame(c.Ctx, c.User, r, x.Ref, x.Path, from, to)
+	if err != nil {
+		return err
+	}
+	who, last := 0, 0
+	for _, h := range b.Hunks {
+		who, last = max(who, utf8.RuneCountInString(h.Commit.Who())), h.Line+len(h.Text)-1
+	}
+	who = min(who, 20)
+	num := len(fmt.Sprint(last))
+	for _, h := range b.Hunks {
+		by := []rune(h.Commit.Who())
+		by = by[:min(len(by), who)]
+		for i, l := range h.Text {
+			if _, err := fmt.Fprintf(c.Out, "%s %-*s %s %*d  %s\n", h.Commit.Short(), who, string(by), h.Commit.When.UTC().Format("2006-01-02"), num, h.Line+i, l); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type repoLogCmd struct {
