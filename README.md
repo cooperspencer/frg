@@ -1249,7 +1249,7 @@ jobs:
   expired by retention.
 - Not yet: other formats (Maven, Cargo).
 
-## Blame and downloads
+## Blame
 
 *Blame* on the page of a file shows which commit last changed each line, who made it and when. `↰` beside a change shows
 the file as it was before it, to follow a line further back. It works for text files of up to 1 MiB.
@@ -1257,12 +1257,6 @@ the file as it was before it, to follow a line further back. It works for text f
 - **TUI**: `B` in a file; then `enter` opens the commit of a line and `b` goes back to before it.
 - **SSH**: `repo blame acme/api main src/main.go`, with `--lines 10-20` for a part.
 - **API**: `GET …/blame?ref=main&path=src/main.go&lines=10-20`.
-
-All files of a branch, tag or commit can be downloaded as a zip or tar.gz, without Git: beside the files of a repository,
-at each tag and at each release in the web UI, with `repo archive acme/api v1.2 > api.zip` (or `--format tar.gz`) over
-SSH, and with `GET …/archive?ref=v1.2&format=zip` in the API. They are made when somebody asks for them and not stored.
-Files in Git LFS are in them as pointers, submodules as empty directories, and what `.gitattributes` marks as
-`export-ignore` is left out. Like clones, they end after `git.timeout_seconds`.
 
 ## Code search
 
@@ -1578,6 +1572,18 @@ ssh -p 23231 host release view acme/api v1.4.0                   # notes, and fi
 ssh -p 23231 host release edit -n - acme/api v1.4.0 < notes.md
 ssh -p 23231 host release delete --files acme/api v1.4.0
 ```
+
+### Downloading the source
+
+The files of any branch, tag or commit can be downloaded as a zip or tar.gz, without Git:
+
+- **Web UI**: *zip* and *tar.gz* beside the files of a repository, at each tag and at each release.
+- **SSH**: `repo archive acme/api v1.2 > api.zip`, or with `--format tar.gz`.
+- **API**: `GET …/archive?ref=v1.2&format=zip`.
+
+Archives are made when somebody asks for them and aren't stored. Files in Git LFS are in them as pointers, submodules as
+empty directories, and what `.gitattributes` marks as `export-ignore` is left out. Like clones, they end after
+`git.timeout_seconds`.
 
 ## Webhooks
 
