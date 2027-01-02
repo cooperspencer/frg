@@ -349,6 +349,13 @@
       tr.dataset.open = "";
       $("[name=path]", tr).value = row.closest("[data-file]").dataset.file;
       $("[name=line]", tr).value = row.dataset.line;
+      $("[data-suggest]", tr).addEventListener("click", () => { // replace the text in the block with the better line
+        const t = $("textarea", tr), code = $(".src", row).textContent.replace(/\n$/, "");
+        const fence = "`".repeat(Math.max(3, ...(code.match(/`+/g) || []).map((s) => s.length + 1)));
+        const start = (t.value ? t.value.replace(/\n*$/, "\n\n") : "") + fence + "suggestion\n";
+        t.value = start + code + "\n" + fence + "\n";
+        t.focus(); t.setSelectionRange(start.length, start.length + code.length);
+      });
       $("[data-cancel]", tr).addEventListener("click", () => { tr.remove(); b.focus(); });
       editor($("[data-editor]", tr));
       row.after(tr);

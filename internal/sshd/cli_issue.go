@@ -31,24 +31,27 @@ type issueCmds struct {
 }
 
 type prCmds struct {
-	List          issueListCmd       `cmd:"" help:"List pull requests."`
-	Create        prCreateCmd        `cmd:"" help:"Open a pull request."`
-	View          issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
-	Edit          issueEditCmd       `cmd:"" help:"Change the title or description."`
-	Diff          prDiffCmd          `cmd:"" help:"Print the diff."`
-	Watch         issueWatchCmd      `cmd:"" help:"Be notified of what happens in a pull request (or no longer: off)."`
-	Approve       issueCommentCmd    `cmd:"" help:"Approve."`
-	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
-	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
-	ToReview      prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
-	Ready         prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
-	Merge         prMergeCmd         `cmd:"" help:"Merge."`
-	Revert        prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
-	Pick          prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
-	Conflicts     prConflictsCmd     `cmd:"" help:"Show the conflicts with the base branch."`
-	Resolve       prResolveCmd       `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
-	Revisions     prRevisionsCmd     `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
-	Interdiff     prInterdiffCmd     `cmd:"" help:"What changed between two revisions (default: the last push)."`
+	List            issueListCmd       `cmd:"" help:"List pull requests."`
+	Create          prCreateCmd        `cmd:"" help:"Open a pull request."`
+	View            issueViewCmd       `cmd:"" help:"Show a pull request, its checks and comments."`
+	Edit            issueEditCmd       `cmd:"" help:"Change the title or description."`
+	Diff            prDiffCmd          `cmd:"" help:"Print the diff."`
+	Watch           issueWatchCmd      `cmd:"" help:"Be notified of what happens in a pull request (or no longer: off)."`
+	Approve         issueCommentCmd    `cmd:"" help:"Approve."`
+	Reject          issueCommentCmd    `cmd:"" help:"Request changes."`
+	Reply           prReplyCmd         `cmd:"" help:"Reply to a comment on a line (pr view shows the IDs)."`
+	ResolveThread   prThreadCmd        `cmd:"" name:"resolve-thread" help:"Mark the thread of a comment on a line as resolved, or as open again (--undo)."`
+	ApplySuggestion prApplyCmd         `cmd:"" name:"apply-suggestion" help:"Commit what a comment on a line suggests to the branch of the pull request."`
+	RequestReview   prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
+	ToReview        prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
+	Ready           prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
+	Merge           prMergeCmd         `cmd:"" help:"Merge."`
+	Revert          prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
+	Pick            prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
+	Conflicts       prConflictsCmd     `cmd:"" help:"Show the conflicts with the base branch."`
+	Resolve         prResolveCmd       `cmd:"" help:"Merge the base branch into the pull request's, choosing a version of each file with conflicts."`
+	Revisions       prRevisionsCmd     `cmd:"" help:"List the heads a pull request has had (pushes, force pushes, jj rewrites)."`
+	Interdiff       prInterdiffCmd     `cmd:"" help:"What changed between two revisions (default: the last push)."`
 }
 
 type releaseCmds struct {
@@ -162,6 +165,9 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			if len(st.Changes) > 0 {
 				fmt.Fprintf(c.Out, "  changes requested by: %s\n", strings.Join(st.Changes, ", "))
 			}
+			if st.Unresolved > 0 {
+				fmt.Fprintf(c.Out, "  open threads: %d\n", st.Unresolved)
+			}
 			if len(st.Waiting) > 0 {
 				fmt.Fprintf(c.Out, "  waiting for a review by: %s\n", strings.Join(st.Waiting, ", "))
 			}
@@ -207,13 +213,19 @@ func (x *issueViewCmd) Run(c *CLI) error {
 		fmt.Fprintf(c.Out, "\n%s\n", i.Body)
 	}
 	cs, _ := c.F.Store.Comments(c.Ctx, i.ID)
-	for _, cm := range cs {
+	show := func(cm store.Comment) {
 		tag := ""
 		if cm.Review != "" {
 			tag = " [" + cm.Review + "]"
 		}
 		if cm.Path != "" {
 			tag += fmt.Sprintf(" %s:%d", cm.Path, cm.Line)
+		}
+		if cm.ReplyTo != 0 {
+			tag += fmt.Sprintf(" replied to comment %d", cm.ReplyTo)
+		}
+		if cm.ResolvedBy != "" {
+			tag += ", resolved by " + cm.ResolvedBy
 		}
 		if cm.EditedBy != "" {
 			tag += ", edited"
@@ -222,6 +234,12 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			}
 		}
 		fmt.Fprintf(c.Out, "\n--- %s on %s%s (comment %d)\n%s\n", cm.Author, ts(cm.CreatedAt), tag, cm.ID, cm.Body)
+	}
+	for _, t := range forge.Threads(cs) {
+		show(t.Comment)
+		for _, cm := range t.Replies {
+			show(cm)
+		}
 	}
 	return nil
 }
@@ -444,6 +462,73 @@ func (x *prCreateCmd) Run(c *CLI) error {
 		return err
 	}
 	fmt.Fprintf(c.Out, "opened %s PR #%d: %s\n", target.FullName(), i.Number, i.Title)
+	return nil
+}
+
+type prReplyCmd struct {
+	Body    string `short:"b" required:"" help:"Reply (- reads stdin)."`
+	Resolve bool   `help:"Resolve the thread, too."`
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of a comment in the thread."`
+}
+
+func (x *prReplyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	b, err := c.bodyArg(x.Body)
+	if err != nil {
+		return err
+	}
+	if err := c.F.Comment(c.Ctx, c.User, r, i, &store.Comment{Body: b, ReplyTo: x.Comment}); err != nil {
+		return err
+	}
+	if x.Resolve {
+		if err := c.F.ResolveThread(c.Ctx, c.User, r, i, x.Comment, true); err != nil {
+			return fmt.Errorf("the reply is posted, but: %w", err)
+		}
+	}
+	fmt.Fprintln(c.Out, "ok")
+	return nil
+}
+
+type prThreadCmd struct {
+	Undo    bool   `help:"Mark it as open again."`
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of a comment in the thread."`
+}
+
+func (x *prThreadCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if err := c.F.ResolveThread(c.Ctx, c.User, r, i, x.Comment, !x.Undo); err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Out, "ok")
+	return nil
+}
+
+type prApplyCmd struct {
+	Repo    string `arg:"" help:"owner/name"`
+	Number  string `arg:""`
+	Comment int64  `arg:"" help:"ID of the comment (pr view shows it)."`
+}
+
+func (x *prApplyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	sha, err := c.F.ApplySuggestion(c.Ctx, c.User, r, i, x.Comment, "")
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(c.Out, sha)
 	return nil
 }
 

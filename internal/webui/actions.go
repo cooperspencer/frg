@@ -198,12 +198,25 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			if body == "" {
 				return errors.New("comment is empty")
 			}
-			c.Path, c.Line, c.Review = file, line, "comment"
+			c.Path, c.Line, c.Review, c.CommitSHA = file, line, "comment", r.PostFormValue("head")
 			at += "/files"
+		}
+		if to := r.PostFormValue("reply_to"); to != "" {
+			if c.ReplyTo, err = strconv.ParseInt(to, 10, 64); err != nil || body == "" {
+				return errors.New("the reply is empty")
+			}
+			if r.PostFormValue("view") == "files" {
+				at += "/files"
+			}
 		}
 		if body != "" || state == "" {
 			if err := u.F.Comment(ctx, me, rp, i, c); err != nil {
 				return err
+			}
+			if c.ReplyTo != 0 && r.PostFormValue("resolve") != "" {
+				if err := u.F.ResolveThread(ctx, me, rp, i, c.ReplyTo, true); err != nil {
+					return err
+				}
 			}
 			at += fmt.Sprintf("#c%d", c.ID)
 		}
@@ -230,6 +243,30 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		at += fmt.Sprintf("#c%d", id)
+	case action == "apply-suggestion":
+		id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+		if err != nil {
+			return errors.New("invalid comment")
+		}
+		if _, err := u.F.ApplySuggestion(ctx, me, rp, i, id, r.PostFormValue("seen")); err != nil {
+			return err
+		}
+		if r.PostFormValue("view") == "files" {
+			at += "/files"
+		}
+		at += fmt.Sprintf("#c%d", id)
+	case action == "resolve-thread":
+		id, err := strconv.ParseInt(r.PostFormValue("id"), 10, 64)
+		if err != nil {
+			return errors.New("invalid comment")
+		}
+		if err := u.F.ResolveThread(ctx, me, rp, i, id, r.PostFormValue("on") != ""); err != nil {
+			return err
+		}
+		if r.PostFormValue("view") == "files" {
+			at += "/files"
+		}
+		at += fmt.Sprintf("#t%d", id)
 	case action == "watch":
 		if err := u.F.WatchIssue(ctx, me, rp, i, r.PostFormValue("on") != ""); err != nil {
 			return err

@@ -320,7 +320,14 @@ type Comment struct {
 	CreatedAt time.Time
 	EditedAt  time.Time // zero = never
 	EditedBy  string
+
+	ReplyTo    int64 // the comment that starts the thread this is a reply in, or 0
+	ResolvedAt time.Time
+	ResolvedBy string // who resolved the thread that this starts, "" if it is open
 }
+
+// StartsThread reports whether others can reply to c and resolve it.
+func (c *Comment) StartsThread() bool { return c.Path != "" && c.ReplyTo == 0 }
 
 // checkEmpty: only a verdict on a pull request says something without text.
 func (c *Comment) checkEmpty() error {
@@ -339,8 +346,8 @@ func (s *Store) AddComment(ctx context.Context, c *Comment) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at) VALUES (?,?,?,?,?,?,?,?)`,
-		c.IssueID, c.AuthorID, c.Body, c.Review, c.Path, c.Line, c.CommitSHA, now())
+	res, err := tx.ExecContext(ctx, `INSERT INTO comments(issue_id,author_id,body,review,path,line,commit_sha,created_at,reply_to) VALUES (?,?,?,?,?,?,?,?,?)`,
+		c.IssueID, c.AuthorID, c.Body, c.Review, c.Path, c.Line, c.CommitSHA, now(), orNull(c.ReplyTo))
 	if err != nil {
 		return err
 	}
@@ -410,8 +417,9 @@ func (s *Store) Comment(ctx context.Context, issueID, id int64) (*Comment, error
 
 func (s *Store) comments(ctx context.Context, where string, args ...any) ([]Comment, error) {
 	rows, err := s.read.QueryContext(ctx, `SELECT c.id, c.issue_id, COALESCE(c.author_id,0), COALESCE(u.name,'deleted'), c.body, c.review, c.path, c.line, c.commit_sha, c.created_at,
-		c.edited_at, CASE WHEN c.edited_at>0 THEN COALESCE(e.name,'deleted') ELSE '' END
-		FROM comments c LEFT JOIN users u ON u.id=c.author_id LEFT JOIN users e ON e.id=c.edited_by WHERE `+where, args...)
+		c.edited_at, CASE WHEN c.edited_at>0 THEN COALESCE(e.name,'deleted') ELSE '' END,
+		COALESCE(c.reply_to,0), c.resolved_at, CASE WHEN c.resolved_at>0 THEN COALESCE(d.name,'deleted') ELSE '' END
+		FROM comments c LEFT JOIN users u ON u.id=c.author_id LEFT JOIN users e ON e.id=c.edited_by LEFT JOIN users d ON d.id=c.resolved_by WHERE `+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -419,17 +427,31 @@ func (s *Store) comments(ctx context.Context, where string, args ...any) ([]Comm
 	var out []Comment
 	for rows.Next() {
 		var c Comment
-		var ts, edited int64
-		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts, &edited, &c.EditedBy); err != nil {
+		var ts, edited, resolved int64
+		if err := rows.Scan(&c.ID, &c.IssueID, &c.AuthorID, &c.Author, &c.Body, &c.Review, &c.Path, &c.Line, &c.CommitSHA, &ts, &edited, &c.EditedBy, &c.ReplyTo, &resolved, &c.ResolvedBy); err != nil {
 			return nil, err
 		}
 		c.CreatedAt = time.Unix(ts, 0)
 		if edited > 0 {
 			c.EditedAt = time.Unix(edited, 0)
 		}
+		if resolved > 0 {
+			c.ResolvedAt = time.Unix(resolved, 0)
+		}
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+// ResolveThread marks the thread that a comment starts as resolved by a user, or
+// as open. It keeps who resolved it first.
+func (s *Store) ResolveThread(ctx context.Context, id, userID int64, resolved bool) error {
+	q, args := `UPDATE comments SET resolved_at=0, resolved_by=NULL WHERE id=?`, []any{id}
+	if resolved {
+		q, args = `UPDATE comments SET resolved_at=?, resolved_by=? WHERE id=? AND resolved_at=0`, []any{now(), userID, id}
+	}
+	_, err := s.db.ExecContext(ctx, q, args...)
+	return err
 }
 
 // DismissPRApprovals invalidates prior approval reviews on issueID (e.g. when

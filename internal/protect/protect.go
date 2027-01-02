@@ -52,6 +52,7 @@ type Rule struct {
 	Approvals           int      `json:"required_approvals"`
 	Checks              []string `json:"required_checks"` // pipeline names; "*" = all of them
 	BlockOnChanges      bool     `json:"block_on_requested_changes"`
+	BlockOnThreads      bool     `json:"block_on_unresolved_threads"`
 	AdminBypass         bool     `json:"admins_bypass"`
 	RequireSigned       bool     `json:"require_signed_commits"`
 	MergeResult         bool     `json:"merge_result_pipelines"`
@@ -105,7 +106,7 @@ func (r *Rule) Validate() error {
 			r.MaxCoverageDrop != nil || r.MinCoverage != nil {
 			return fmt.Errorf("required approvals, checks, report policies, merge-result pipelines and signed commits are for branches, not for tags")
 		}
-		r.BlockOnChanges = false // on by default, and about merging
+		r.BlockOnChanges, r.BlockOnThreads = false, false // about merging; the first is on by default
 	}
 	return nil
 }
@@ -212,6 +213,9 @@ func (r Rule) Summary() string {
 	} else if len(r.Checks) > 0 {
 		p = append(p, "checks: "+strings.Join(r.Checks, ", "))
 	}
+	if r.BlockOnThreads {
+		p = append(p, "threads resolved")
+	}
 	if !r.AllowForce {
 		p = append(p, "no force push")
 	}
@@ -316,6 +320,7 @@ func effectiveFold(rules []Rule, name string, tag, caseFold bool) (Rule, bool) {
 		out.Approvals = max(out.Approvals, r.Approvals)
 		out.Checks = append(out.Checks, r.Checks...)
 		out.BlockOnChanges = out.BlockOnChanges || r.BlockOnChanges
+		out.BlockOnThreads = out.BlockOnThreads || r.BlockOnThreads
 		out.AdminBypass = out.AdminBypass && r.AdminBypass
 		out.RequireSigned = out.RequireSigned || r.RequireSigned
 		out.MergeResult = out.MergeResult || r.MergeResult

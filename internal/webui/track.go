@@ -82,6 +82,28 @@ type comment struct {
 	HTML template.HTML
 	Edit string // where to edit it, "" if the viewer may not
 	Form *commentForm
+
+	Suggest *forge.Suggestion // HTML is without it
+	Apply   bool              // the viewer may apply it: post it to To, and return to View
+	To      string
+	View    string
+
+	Thread  *threadForm // if it starts one
+	Replies []comment
+}
+
+// threadForm is what the viewer can do with a thread.
+type threadForm struct {
+	To, Repo string
+	View     string // where to return to
+	Reply    bool
+	Resolve  bool
+}
+
+func (c *comment) mayApply(t *threadForm) {
+	if c.Suggest != nil {
+		c.Apply, c.To, c.View = true, t.To, t.View
+	}
 }
 
 // commentForm replaces a comment while it is edited.
@@ -128,7 +150,8 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Issue     *store.Issue
 		View      string
 		Body      template.HTML
-		Comments  []comment
+		Comments  []comment       // replies are in them
+		Count     int             // with the replies
 		Status    *forge.PRStatus // nil if the commits are gone
 		Days      []commitDay
 		Diff      []diffFile
@@ -154,19 +177,56 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		Resolve bool // the viewer may resolve its conflicts
 	}{page: p, Issue: i, View: view}
 	texts := []string{i.Body}
+	threads := forge.Threads(cs)
+	suggest := map[int64]*forge.Suggestion{}
+	for _, t := range threads {
+		if !isPR || t.Line <= 0 || !t.StartsThread() {
+			continue
+		}
+		for _, c := range append([]store.Comment{t.Comment}, t.Replies...) {
+			if s := forge.ParseSuggestion(c.Body); s != nil {
+				suggest[c.ID] = s
+			}
+		}
+	}
+	mayApply := len(suggest) > 0 && u.F.MayResolve(ctx, p.Me, i)
 	for _, c := range cs {
+		if s := suggest[c.ID]; s != nil {
+			c.Body = s.Rest
+		}
 		texts = append(texts, c.Body)
 	}
 	rendered := comments(u.resolver(r, p.Repo.Repo), texts...)
 	data.Body = rendered[0]
 	at := escapePath(fmt.Sprintf("%s/%s/%d", p.Repo.Path(), tab, i.Number))
 	editing, _ := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64)
+	html := map[int64]template.HTML{}
 	for n, c := range cs {
-		cm := comment{Comment: c, HTML: rendered[n+1]}
+		html[c.ID] = rendered[n+1]
+	}
+	data.Count = len(cs)
+	show := func(c store.Comment) comment {
+		cm := comment{Comment: c, HTML: html[c.ID], Suggest: suggest[c.ID]}
 		if u.F.MayEdit(p.Me, p.Repo.Access, &c) {
 			cm.Edit = fmt.Sprintf("%s?edit=%d#c%d", at, c.ID, c.ID)
 			if c.ID == editing && view == "" {
 				cm.Form = &commentForm{at, p.Repo.FullName()}
+			}
+		}
+		return cm
+	}
+	for _, t := range threads {
+		cm := show(t.Comment)
+		if isPR && t.StartsThread() {
+			cm.Thread = &threadForm{at, p.Repo.FullName(), view, p.Me != nil, u.F.MayResolveThread(p.Me, p.Repo.Access, i, &t.Comment)}
+		}
+		for _, c := range t.Replies {
+			cm.Replies = append(cm.Replies, show(c))
+		}
+		if mayApply && t.ResolvedBy == "" {
+			cm.mayApply(cm.Thread)
+			for n := range cm.Replies {
+				cm.Replies[n].mayApply(cm.Thread)
 			}
 		}
 		data.Comments = append(data.Comments, cm)

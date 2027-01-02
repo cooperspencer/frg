@@ -374,6 +374,17 @@ mark{background:var(--sel);color:inherit;box-shadow:0 1px 0 var(--accent)}
 .cmedit{margin-left:auto;font-size:13px}
 .cm>.form{padding:14px 18px;border-top:1px solid var(--border)}
 .cm>.md{padding:14px 18px;border-top:1px solid var(--border)}
+.thread{border-left:3px solid var(--accent);padding-left:12px;margin-bottom:16px}
+.thread.done{border-color:var(--border)}
+.thread .cm{margin-bottom:8px}
+.thread summary{cursor:pointer}.thread>details>summary{font-size:14px}.thread>details[open]>summary{margin-bottom:8px}
+.sugg{padding:12px 18px;border-top:1px solid var(--border)}.sugg p{margin:0 0 6px}
+.sugg pre{margin:0 0 8px;overflow-x:auto;font:12.5px/20px var(--mono);tab-size:4;border-left:3px solid var(--green);padding:4px 0}
+.sugg pre span::before{content:"+ ";color:var(--green);user-select:none}.sugg pre span{padding-left:10px}
+.tacts summary{list-style:none}.tacts summary::before{content:none!important}
+.tacts{display:flex;flex-wrap:wrap;gap:8px}.tacts>.edit{margin:0}.tacts>.edit[open]{flex:1 1 100%;order:1}
+.cmrow .thread{margin:0;position:sticky;left:14px;width:min(760px,100cqw - 28px)}.cmrow .thread :is(.card,.form){position:static;width:auto}
+.cmrow .thread .cm{margin-bottom:8px}
 .cm-approve{border-color:var(--green)}.cm-changes{border-color:var(--red)}
 
 /* board */

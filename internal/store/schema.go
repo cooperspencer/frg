@@ -1468,4 +1468,13 @@ CREATE INDEX auto_merges_head ON auto_merges(head_sha);
 	`
 ALTER TABLE pull_requests ADD COLUMN draft INTEGER NOT NULL DEFAULT 0;
 `,
+	// 65: threads of review comments: what a comment replies to, and who resolved
+	// the thread that it starts. Whether a branch wants them resolved.
+	`
+ALTER TABLE comments ADD COLUMN reply_to INTEGER REFERENCES comments(id) ON DELETE CASCADE;
+ALTER TABLE comments ADD COLUMN resolved_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE comments ADD COLUMN resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+CREATE INDEX comments_reply ON comments(reply_to) WHERE reply_to IS NOT NULL;
+ALTER TABLE branch_protections ADD COLUMN block_threads INTEGER NOT NULL DEFAULT 0;
+`,
 }

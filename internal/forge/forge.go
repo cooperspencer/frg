@@ -1252,7 +1252,8 @@ func (f *Forge) CreatePR(ctx context.Context, actor *store.User, base *store.Rep
 //
 // c.CommitSHA is the head commit that is approved. Interfaces set it to the one
 // they showed; if the pull request has another one by now, approving fails with
-// ErrHeadMoved. Empty means whatever is there now.
+// ErrHeadMoved. Empty means whatever is there now. For a comment on a line, it is
+// the version of the pull request that has this line.
 func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i *store.Issue, c *store.Comment) error {
 	if !actor.CanWriteScope(store.ScopeIssues) || !actor.Grant.Covers(r.Owner, r.Name) {
 		return ErrForbidden
@@ -1272,6 +1273,16 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 	}
 	if err := f.checkThread(ctx, acc, i); err != nil {
 		return err
+	}
+	if c.ReplyTo != 0 {
+		if c.Review == "approve" || c.Review == "changes" {
+			return errors.New("a reply can't approve or request changes")
+		}
+		root, err := f.thread(ctx, i, c.ReplyTo)
+		if err != nil {
+			return err
+		}
+		c.ReplyTo, c.Review, c.Path, c.Line = root.ID, "", "", 0
 	}
 	if c.Review == "approve" || c.Review == "changes" {
 		if !i.IsPR {
@@ -1296,6 +1307,18 @@ func (f *Forge) Comment(ctx context.Context, actor *store.User, r *store.Repo, i
 				return ErrHeadMoved
 			}
 			c.CommitSHA = sha
+		}
+	} else if c.Path != "" && i.PR != nil {
+		if c.CommitSHA == "" {
+			c.CommitSHA = i.PR.HeadSHA
+		} else if c.CommitSHA != i.PR.HeadSHA {
+			revs, err := f.Store.PRRevisions(ctx, i.ID)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(revs, func(v store.PRRevision) bool { return v.HeadSHA == c.CommitSHA }) {
+				return fmt.Errorf("%s isn't a version of this pull request", c.CommitSHA)
+			}
 		}
 	} else {
 		c.CommitSHA = ""
@@ -1426,6 +1449,7 @@ type PRStatus struct {
 	Changes    []string              // users whose latest review requests changes
 	Requests   []store.ReviewRequest // who was asked for a review, of those who may give one
 	Waiting    []string              // those of them who still have to, if the pull request is open
+	Unresolved int                   // threads of review comments that are open
 	Checks     []*store.Run
 	ChecksOK   bool
 	ChecksDone bool
@@ -1524,6 +1548,7 @@ afterGit:
 	if err != nil {
 		return st, err
 	}
+	st.Unresolved = unresolved(comments)
 	latest := map[string]string{}
 	seenAuthor := map[string]bool{}
 	var order []string

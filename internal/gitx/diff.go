@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -212,4 +213,61 @@ func parseRawLine(l string) ([]FileDiff, error) {
 		return []FileDiff{del, add}, nil
 	}
 	return []FileDiff{d}, nil
+}
+
+// MapLine returns where line n of path at from is at to, or ErrNotFound if it
+// was changed or removed.
+func (r *Repo) MapLine(ctx context.Context, from, to, path string, n int) (int, error) {
+	if err := safe(from, to, path); err != nil {
+		return 0, err
+	}
+	if from == to {
+		return n, nil
+	}
+	c := r.cmd(ctx, "--literal-pathspecs", "diff", "--no-color", "--no-renames", "--unified=0", "--no-ext-diff", "--no-textconv",
+		"--end-of-options", from, to, "--", path)
+	stdout, err := c.StdoutPipe()
+	if err != nil {
+		return 0, err
+	}
+	if err := c.Start(); err != nil {
+		return 0, err
+	}
+	at, gone := n, false
+	br := bufio.NewReaderSize(stdout, 64<<10)
+	for {
+		line, _, err := ReadLine(br, 256)
+		if h := hunkHeader.FindSubmatch(line); h != nil && !gone {
+			start, old, now := atoi(h[1], 0), atoi(h[2], 1), atoi(h[3], 1)
+			switch {
+			case old > 0 && n >= start && n < start+old:
+				gone = true
+			case n > start: // with old == 0, it was added after line start
+				at += now - old
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if err := c.Wait(); err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, ErrNotFound // such as a commit that is gone
+	}
+	if gone {
+		return 0, ErrNotFound
+	}
+	return at, nil
+}
+
+var hunkHeader = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
+
+func atoi(b []byte, without int) int {
+	n, err := strconv.Atoi(string(b))
+	if err != nil {
+		return without
+	}
+	return n
 }

@@ -75,6 +75,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RequestReviews | POST .../pulls/{n}/review-requests | issues:write | yes | yes | yes |
 | WithdrawReviewRequest | DELETE .../pulls/{n}/review-requests/{user} | issues:write | yes | yes | yes |
 | ReviewsWanted | GET /api/v1/user/review-requests | issues:read | yes | yes | yes |
+| ApplySuggestion | POST .../pulls/{n}/comments/{id}/apply | issues:write code:write | yes | yes | yes |
+| ResolveThread | PUT .../pulls/{n}/comments/{id}/resolved | issues:write | yes | yes | yes |
+| ResolveThread | DELETE .../pulls/{n}/comments/{id}/resolved | issues:write | yes | yes | yes |
 | SetDraft | PATCH .../pulls/{n} | issues:write | yes | yes | yes |
 | MergeWhenReady | PUT .../pulls/{n}/auto-merge | issues:write code:write | yes | yes | yes |
 | CancelAutoMerge | DELETE .../pulls/{n}/auto-merge | issues:write | yes | yes | yes |
@@ -192,6 +195,7 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
     PUT    .../protections/{pattern}            {push: write|admin|none, required_approvals,
                                                  required_checks: ["ci"] or ["*"], allow_force_push,
                                                  allow_delete, block_on_requested_changes,
+                                                 block_on_unresolved_threads,
                                                  require_signed_commits, merge_result_pipelines,
                                                  max_critical_vulns?, max_high_vulns?,
                                                  block_on_secrets?, block_on_test_failures?,
@@ -263,8 +267,15 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 closes_issues (from "Closes #12" in the body)
     GET    .../pulls/{n}/reports                bounded test, coverage and security (SARIF) summaries, failing tests, findings and deltas
     PATCH  .../pulls/{n}                        {title?, body?, state?, labels?}
-    POST   .../pulls/{n}/comments               {body, path?, line?}
+    POST   .../pulls/{n}/comments               {body, path?, line?, head_sha?}, or {body, reply_to} to reply to a
+                                                comment with a path. head_sha = the version that has the line
     PATCH  .../pulls/{n}/comments/{id}          {body}
+    PUT    .../pulls/{n}/comments/{id}/resolved resolve the thread that the comment starts or is in. GET pulls/{n}
+                                                has the number of open ones as unresolved_threads
+    DELETE .../pulls/{n}/comments/{id}/resolved open it again
+    POST   .../pulls/{n}/comments/{id}/apply    [?body_sha256=] commit the change that the comment suggests to the
+                                                branch of the pull request, and resolve the thread. Returns sha.
+                                                With the SHA-256 of its body: fails if it was edited meanwhile
     POST   .../pulls/{n}/reviews                {event: approve|changes|comment, body, head_sha?}
     POST   .../pulls/{n}/review-requests        {reviewers: ["bob"]}  ask for reviews; returns asked: those who
                                                 hadn't been asked about, or approved, this version yet

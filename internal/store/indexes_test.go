@@ -117,6 +117,7 @@ func TestNoTableScans(t *testing.T) {
 		"names of users":          func() { s.UserNames(ctx, []string{"a", "b"}) },
 		"watches issue":           func() { s.WatchesIssue(ctx, 1, &Issue{ID: 1, RepoID: 1}) },
 		"watch issue":             func() { s.WatchIssue(ctx, 1, 1, true) },
+		"resolve thread":          func() { s.ResolveThread(ctx, 1, 1, true) },
 		"set draft":               func() { s.SetDraft(ctx, 1, true) },
 		"auto merge":              func() { s.AutoMerge(ctx, 1) },
 		"set auto merge":          func() { s.SetAutoMerge(ctx, &AutoMerge{IssueID: 1, UserID: 1}) },

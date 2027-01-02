@@ -462,6 +462,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 	h("GET "+R+"/pulls/{n}/comments", "issues:read", s.listComments)
 	h("POST "+R+"/pulls/{n}/comments", "issues:write", s.createComment)
 	h("PATCH "+R+"/pulls/{n}/comments/{id}", "issues:write", s.patchComment)
+	h("POST "+R+"/pulls/{n}/comments/{id}/apply", "issues:write code:write", s.applySuggestion)
+	h("PUT "+R+"/pulls/{n}/comments/{id}/resolved", "issues:write", s.resolveThread)
+	h("DELETE "+R+"/pulls/{n}/comments/{id}/resolved", "issues:write", s.resolveThread)
 	h("POST "+R+"/pulls/{n}/reviews", "issues:write", s.createReview)
 	h("POST "+R+"/pulls/{n}/review-requests", "issues:write", s.requestReviews)
 	h("DELETE "+R+"/pulls/{n}/review-requests/{user}", "issues:write", s.withdrawReviewRequest)
@@ -1428,12 +1431,19 @@ type commentDTO struct {
 
 	Edited   *time.Time `json:"edited_at,omitempty"`
 	EditedBy string     `json:"edited_by,omitempty"`
+
+	ReplyTo    int64      `json:"reply_to,omitempty"` // the comment that starts the thread
+	ResolvedAt *time.Time `json:"resolved_at,omitempty"`
+	ResolvedBy string     `json:"resolved_by,omitempty"`
 }
 
 func toComment(c *store.Comment) commentDTO {
-	d := commentDTO{ID: c.ID, Author: c.Author, Body: c.Body, Review: c.Review, Path: c.Path, Line: c.Line, Created: c.CreatedAt, EditedBy: c.EditedBy}
+	d := commentDTO{ID: c.ID, Author: c.Author, Body: c.Body, Review: c.Review, Path: c.Path, Line: c.Line, Created: c.CreatedAt, EditedBy: c.EditedBy, ReplyTo: c.ReplyTo, ResolvedBy: c.ResolvedBy}
 	if !c.EditedAt.IsZero() {
 		d.Edited = &c.EditedAt
+	}
+	if !c.ResolvedAt.IsZero() {
+		d.ResolvedAt = &c.ResolvedAt
 	}
 	return d
 }
@@ -1484,6 +1494,35 @@ func (s *Server) patchComment(w http.ResponseWriter, r *http.Request, u *store.U
 	return nil
 }
 
+func (s *Server) applySuggestion(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	sha, err := s.F.ApplySuggestion(r.Context(), u, rp, i, id, strings.ToLower(r.URL.Query().Get("body_sha256")))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]string{"sha": sha})
+	return nil
+}
+
+func (s *Server) resolveThread(w http.ResponseWriter, r *http.Request, u *store.User) error {
+	rp, i, err := s.issue(r, u)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return store.ErrNotFound
+	}
+	return noContent(w, s.F.ResolveThread(r.Context(), u, rp, i, id, r.Method == http.MethodPut))
+}
+
 // createAttachment stores the body of the request as a file.
 func (s *Server) createAttachment(w http.ResponseWriter, r *http.Request, u *store.User) error {
 	rp, err := s.repo(r, u, store.AccessRead)
@@ -1523,14 +1562,16 @@ func (s *Server) createComment(w http.ResponseWriter, r *http.Request, u *store.
 		return err
 	}
 	var req struct {
-		Body string
-		Path string
-		Line int
+		Body    string
+		Path    string
+		Line    int
+		ReplyTo int64  `json:"reply_to"`
+		HeadSHA string `json:"head_sha"` // the version that the line is in
 	}
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	c := &store.Comment{Body: req.Body, Path: req.Path, Line: req.Line}
+	c := &store.Comment{Body: req.Body, Path: req.Path, Line: req.Line, ReplyTo: req.ReplyTo, CommitSHA: strings.ToLower(req.HeadSHA)}
 	if req.Path != "" {
 		c.Review = "comment"
 	}
@@ -1632,7 +1673,7 @@ func (s *Server) getPR(w http.ResponseWriter, r *http.Request, u *store.User) er
 		"approvals": st.Approvals, "changes_requested": st.Changes, "review_requests": toReviewRequests(st.Requests), "checks": checks, "checks_passed": st.ChecksOK && st.ChecksDone,
 		"reports":        toJobReports(st.Reports),
 		"merge_blockers": append([]string{}, s.F.MergeBlockers(r.Context(), u, rp, i, st)...), "stacked_on": nums(below), "stacked_below": nums(above),
-		"merge_result_pipelines": st.MergeResult, "closes_issues": closes, "watching": watching,
+		"merge_result_pipelines": st.MergeResult, "closes_issues": closes, "watching": watching, "unresolved_threads": st.Unresolved,
 	}
 	if a, err := s.F.AutoMergeState(r.Context(), u, rp, i, st); err != nil {
 		return err

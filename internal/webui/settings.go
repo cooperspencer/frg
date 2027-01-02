@@ -429,7 +429,7 @@ func (u *UI) saveRule(r *http.Request, p page, do string) error {
 	switch do {
 	case "set":
 		rule := protect.Rule{Pattern: line(r, "pattern"), Push: r.PostFormValue("push"), Checks: strings.Split(line(r, "checks"), ","),
-			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"),
+			AllowForce: ticked(r, "force"), AllowDelete: ticked(r, "delete"), BlockOnChanges: ticked(r, "changes"), BlockOnThreads: ticked(r, "threads"),
 			RequireSigned: ticked(r, "signed"), MergeResult: ticked(r, "merge_result"), AdminBypass: ticked(r, "bypass"),
 			BlockOnSecrets: ticked(r, "block_secrets"), BlockOnTestFailures: ticked(r, "block_test_failures")}
 		if ticked(r, "tags") {

@@ -136,7 +136,7 @@ Screens and their main actions:
 
 - **Home** — Repositories (`n` new, `m` new mirror), Search (code in all repositories, `S` from anywhere), Activity (your contribution graph of the last year above the feed; `ssh host activity [user]` prints anyone's, `GET /api/v1/users/{name}/heatmap` returns it as JSON), Packages, Inbox (`m` mark read), To review (pull requests that wait for you), Orgs (members, org-wide CI secrets), Account (SSH keys with `full` / `git-read` / `git` access modes — `enter` edits access, `g` GPG keys, API tokens, `s` CI secrets for all your repos (`P` protects one), `e` profile, `R` rename), and for admins Runners (`L` labels, `a` repositories and protection, `e` enable/disable) and Users (`R` rename).
 - **Repository** — Code (browse tree with syntax highlighting; a directory's README is rendered below its files, `v` reads all of it; `b` switch branch/tag, open files with line numbers, `L` file history), Commits (diff view, `R` revert a commit, `P` cherry-pick it onto another branch; both straight onto the branch or as a pull request), Branches (`n` new branch from the selected one, `p` open PR from branch, `d` delete; ★ default, 🔒 protected), Tags (`n` new tag, with a message for an annotated tag; ● has a release, 🔒 protected, `d` delete), Issues, Board (kanban: `←→↑↓` select, `H`/`L` move a card between columns, `K`/`J` reorder, `n` new issue in a column, `a`/`E`/`D`/`<`/`>` add, rename, delete, move columns; moving a card into the last column closes the issue, moving it out reopens it), Pull requests (`s` cycle open/closed/all; in a PR `V` asks people to review it, the Revisions tab shows what changed between pushes, incl. jj rewrites; in a merged PR `R` reverts it, `P` cherry-picks it onto another branch (backports)), Wiki (`n` new page, `enter` read; on a page `e` edit, `o` follow a link, `h` history), Pipelines (`t` trigger, `i` analytics, `A` approve, `c` cancel, `R` rerun), Releases, Packages, Activity, Settings (Git LFS usage; admins: `e` edit incl. the Git LFS checkbox, `p` protect a branch, `t` tags (`enter` edits a rule), `M` add a push mirror, `y` sync a mirror, `K` its deploy key, `W` add a webhook, `v` its deliveries, `g` ping, `c` collaborators, `s` secrets (`P` protects one), `R` rename, `X` delete). `w` watch, `f` fork, `S` search the repository's code anywhere in a repo.
-- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
+- **Issue / PR** — conversation with `c` comment, `e` edit, `E` edit a comment, `L` labels, `x` close/reopen, `w` watch/unwatch; PRs add `A` approve, `C` request changes, `T` reply to or resolve a thread, `m` merge (merge / squash / fast-forward), `M` resolve conflicts, plus Commits, Files (`v` line review comment) and Checks tabs.
 - **Pipeline run** — job list beside the live log (stacked on narrow terminals; of a long log the last megabyte, `ci logs` prints all of it). `tab` switches focus, `f` toggles follow, `A` approve a held run, `c` cancel, `R` rerun all, `F` rerun failed, `a` artifacts, `s` resolved job spec.
 
 Light terminal? `ssh -o SetEnv=FRG_THEME=light …` (also honours `COLORFGBG`).
@@ -944,6 +944,7 @@ name or a pattern (`release/*`) and decides:
 | Required checks | none | pipelines that must have passed on the pull request's latest commit (`*` = all). One skipped by its `paths` filter counts as not passed |
 | Merge-result pipelines | off | run `pull_request` pipelines against a temporary merge commit (`refs/pull/<n>/merge`) combining the target branch HEAD and the PR head |
 | Block on changes | on | no merging while a reviewer's latest review requests changes |
+| Block on threads | off | no merging while [review threads](#review-threads-and-suggested-changes) are open |
 | Signed commits | off | every pushed or PR commit must carry a verified GPG or SSH signature |
 | Force pushes | not allowed | rewriting the branch's history |
 | Deletion | not allowed | deleting the branch (push `:branch` or `d` in Branches) |
@@ -1364,6 +1365,41 @@ as usual, but nobody can merge it, not even admins who may bypass the branch pro
 The author and everyone with write access can change it. Who takes part is notified when it is ready. Turning a pull
 request into a draft cancels a request to [merge it when its checks pass](#merging-when-checks-pass).
 
+### Review threads and suggested changes
+
+A review comment on a file or line starts a thread. Everyone who can read the repository can reply, and the pull
+request shows how many threads are open. Whoever started a thread, the author of the pull request and everyone with
+write access can resolve it once nothing is left to do, or open it again. Resolved threads are folded away.
+
+- **Web UI**: *Reply*, *Reply and resolve* and *Resolve* below a thread, in the conversation and in *Files*.
+- **TUI**: `T` in a pull request.
+- **SSH**: `pr reply -b "Done" [--resolve] acme/api 4 123`, `pr resolve-thread [--undo] acme/api 4 123`.
+  `pr view` shows the IDs of the comments.
+- **API**: `reply_to` in `POST …/pulls/{n}/comments`, `PUT`/`DELETE …/comments/{id}/resolved`.
+
+To allow merging only when all threads are resolved, turn on *Block on threads* in the
+[branch protection](#branch-protection). Replying notifies who takes part, resolving doesn't.
+
+A comment on a line, or a reply to one, can suggest a better version of that line:
+
+````
+This can be shorter:
+```suggestion
+return err
+```
+````
+
+The block can have several lines, or none to remove the line. In *Files*, *Suggest a change* writes the block for you.
+Everyone with write access to the branch can apply it: with *Apply suggestion* in the web UI, `T` in the TUI,
+`pr apply-suggestion acme/api 4 123` over SSH, or `POST …/comments/{id}/apply`. That commits the change to the branch
+in the name of who applies it, and resolves the thread. The protection rules of the branch apply.
+
+- Other commits don't matter as long as they leave the line alone. If it was changed, the suggestion is outdated
+  and can't be applied any more.
+- The web UI and TUI apply only the text that they showed you, even if the comment was edited meanwhile.
+- A comment with more than one such block can't be applied, and a suggestion always replaces exactly one line.
+  Comments from before this feature don't know their commit, so suggestions in replies to them can't be applied either.
+
 ### Asking for reviews
 
 The author of an open pull request and everyone with write access can ask people to review it. Those need write
@@ -1498,7 +1534,7 @@ ssh -p 23231 host webhook redeliver acme/api 1 42
 - **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`,
   `ready_for_review`, `converted_to_draft`),
   `issue` (`opened`, `closed`, `reopened`), `comment` (`created`, on issues and pull requests,
-  including reviews) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
+  including reviews; with `path`, `line` and `reply_to` for those in threads) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
   demand to verify connectivity.
 - **Signature verification**: every webhook has a secret (encrypted at rest using the same key as
   CI secrets, rotated by `frg admin rekey`). If you leave the secret empty on creation, frg
