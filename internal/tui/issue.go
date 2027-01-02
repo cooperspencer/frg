@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -138,7 +139,8 @@ type issueState struct {
 	rule     protect.Rule
 	hasRule  bool
 	blockers []string
-	watching bool // the user is told of what happens here
+	auto     *forge.AutoMergeState // merging it later; nil if unknown
+	watching bool                  // the user is told of what happens here
 
 	diffCache string
 	diffTheme *Theme
@@ -157,7 +159,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	s.conv = conv
 	globalKeys := []Key{{"c", "comment"}, {"e", "edit"}, {"E", "edit comment"}, {"x", "close/reopen"}, {"L", "labels"}, {"w", "watch/unwatch"}}
 	if i.IsPR {
-		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
+		globalKeys = append(globalKeys, Key{"A", "approve"}, Key{"C", "request changes"}, Key{"V", "ask for reviews"}, Key{"D", "draft/ready"}, Key{"m", "merge"}, Key{"M", "resolve conflicts"}, Key{"R", "revert"}, Key{"P", "cherry-pick"})
 	}
 	tabs := []*Tab{{Name: "Conversation", Custom: conv}}
 	if i.IsPR {
@@ -244,7 +246,7 @@ func NewIssuePage(ctx *Ctx, r *store.Repo, i *store.Issue) Page {
 	p.top = func() string {
 		st := ctx.St
 		is := s.issue
-		line := " " + st.StatusText(is.State) + "  " + st.Title.Render(is.Title) + labelsView(st, is.Labels)
+		line := " " + st.StatusText(is.Status()) + "  " + st.Title.Render(is.Title) + labelsView(st, is.Labels)
 		sub := " " + st.Subtle.Render(fmt.Sprintf("#%d opened by %s %s", is.Number, is.Author, ago(is.CreatedAt)))
 		if is.IsPR {
 			head := is.PR.HeadBranch
@@ -295,6 +297,7 @@ func (s *issueState) reload() {
 		} else {
 			s.blockers = nil
 		}
+		s.auto, _ = s.ctx.F.AutoMergeState(s.ctx.Ctx, s.ctx.User, s.repo, s.issue, s.prs)
 	}
 	s.loaded = true
 }
@@ -500,10 +503,23 @@ func (s *issueState) mergeBox(w int) string {
 			}
 		}
 		hint := ""
+		if s.auto != nil && s.auto.Set != nil {
+			b.WriteString("\n" + st.StatusRun.Render("• merges automatically when its checks pass") + st.Faint.Render(" · "+s.auto.Set.Method+", asked for by "+s.auto.Set.User))
+			for _, w := range s.auto.Waits {
+				if !slices.Contains(s.blockers, w) {
+					b.WriteString("\n" + st.Faint.Render("  waits: "+w))
+				}
+			}
+			hint = " now or cancel that"
+		}
 		if len(p.Conflicts) > 0 {
 			hint = ", M to resolve the conflicts"
 		}
-		b.WriteString("\n" + st.Faint.Render("press m to merge"+hint))
+		if i.PR.Draft {
+			b.WriteString("\n" + st.StatusRun.Render("○ this is a draft and can't be merged") + "\n" + st.Faint.Render("press D when it is ready for review"+strings.TrimPrefix(hint, " now or cancel that")))
+		} else {
+			b.WriteString("\n" + st.Faint.Render("press m to merge"+hint))
+		}
 	}
 	box := st.Box
 	if s.conv == nil || s.conv.focused {
@@ -613,7 +629,7 @@ func (s *issueState) askForReviews() tea.Cmd {
 
 func (s *issueState) handle(k string) (tea.Cmd, bool) {
 	f, c, u, r, i := s.ctx.F, s.ctx.Ctx, s.ctx.User, s.repo, s.issue
-	if u == nil && strings.Contains("ceExLwACmMvVRP", k) && len(k) == 1 {
+	if u == nil && strings.Contains("ceExLwACDmMvVRP", k) && len(k) == 1 {
 		return toastErr(fmt.Errorf("sign in to participate")), true
 	}
 	// Approve and merge what is shown here, not what is pushed meanwhile.
@@ -712,6 +728,15 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 			next = "open"
 		}
 		return do(func() error { return f.SetIssueState(c, u, r, i, next) }, "issue "+next, refreshCmd), true
+	case "D":
+		if !i.IsPR {
+			return nil, false
+		}
+		draft, msg := !i.PR.Draft, "it is a draft now"
+		if !draft {
+			msg = "marked as ready for review"
+		}
+		return do(func() error { return f.SetDraft(c, u, r, i, draft) }, msg, refreshCmd), true
 	case "M":
 		if !i.IsPR {
 			return nil, false
@@ -751,6 +776,9 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		if i.State != "open" {
 			return toastErr(fmt.Errorf("pull request is %s", i.State)), true
 		}
+		if i.PR.Draft {
+			return toastErr(forge.ErrDraft), true
+		}
 		if head == "" {
 			return noHead(), true
 		}
@@ -758,12 +786,40 @@ func (s *issueState) handle(k string) (tea.Cmd, bool) {
 		if s.prs != nil && !s.prs.ChecksOK && len(s.prs.Checks) > 0 {
 			warn = "checks have not all passed"
 		}
-		return push(NewForm(s.ctx, fmt.Sprintf("Merge #%d into %s", i.Number, i.PR.BaseBranch), []*Field{
-			{Label: "Method", Options: []string{"merge", "squash", "ff"}, Hint: warn},
-		}, func(v map[string]string) (tea.Cmd, error) {
-			sha, err := f.MergePRHead(c, u, r, i, v["Method"], head)
+		const now, ready, never = "now", "when its checks pass", "cancel the automatic merge"
+		when := []string{now}
+		if s.auto != nil && s.auto.Set != nil {
+			when = append(when, never)
+		} else if s.auto != nil && s.auto.Offer {
+			when = append(when, ready)
+		}
+		fields := []*Field{{Label: "Method", Options: []string{"merge", "squash", "ff"}, Hint: warn}}
+		if len(when) > 1 {
+			fields = append(fields, &Field{Label: "When", Options: when})
+		}
+		if i.PR.HeadRepoID == r.ID {
+			fields = append(fields, &Field{Label: "Branch", Checkbox: true, Placeholder: "delete " + i.PR.HeadBranch + " afterwards"})
+		}
+		return push(NewForm(s.ctx, fmt.Sprintf("Merge #%d into %s", i.Number, i.PR.BaseBranch), fields, func(v map[string]string) (tea.Cmd, error) {
+			if v["When"] == never {
+				if err := f.CancelAutoMerge(c, u, r, i); err != nil {
+					return nil, err
+				}
+				return tea.Sequence(pop, toast("it no longer merges automatically"), refreshCmd), nil
+			}
+			o := forge.MergeOptions{Method: v["Method"], Head: head, DeleteBranch: v["Branch"] == "true"}
+			var sha string
+			var err error
+			if v["When"] == ready {
+				sha, _, err = f.MergeWhenReady(c, u, r, i, o)
+			} else {
+				sha, err = f.Merge(c, u, r, i, o)
+			}
 			if err != nil {
 				return nil, err
+			}
+			if sha == "" {
+				return tea.Sequence(pop, toast("it merges when its checks pass"), refreshCmd), nil
 			}
 			return tea.Sequence(pop, toast("merged as "+shortSHA(sha))), nil
 		})), true

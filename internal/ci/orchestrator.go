@@ -1,6 +1,7 @@
 package ci
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -771,7 +772,11 @@ func (o *Orchestrator) advance(ctx context.Context, runID int64, changed bool) (
 			return fu, err
 		}
 		if store.IsTerminal(status) {
-			o.Store.RecordEvent(ctx, run.RepoID, 0, "pipeline", fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status))
+			ev := store.IssueEvent{RepoID: run.RepoID, Kind: "pipeline", Summary: fmt.Sprintf("pipeline %s #%d %s", run.Pipeline, run.Number, status), For: store.ForWatchers}
+			if status != store.StatusSuccess { // who waits for it to merge needn't watch the repository
+				ev.Tell, _ = o.Store.AutoMergeUser(ctx, run.RepoID, cmp.Or(run.HeadSHA, run.SHA))
+			}
+			o.Store.RecordIssueEvent(ctx, ev)
 			if o.Finished != nil {
 				run.Status = status
 				o.Finished(ctx, run)

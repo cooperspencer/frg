@@ -249,6 +249,8 @@ func (s *Styles) StatusIcon(status string) string {
 		return s.StatusNeutral.Render("↷")
 	case "open":
 		return s.StatusOK.Render("●")
+	case "draft":
+		return s.StatusNeutral.Render("○")
 	case "closed":
 		return s.StatusFail.Render("●")
 	case "merged":

@@ -8,8 +8,8 @@
 </div>
 {{if .List}}<ul class="list">{{range .List}}
 <li><a class="row" href="{{path (printf "%s/%s/%d" $.Repo.Path $.Repo.Tab .Number)}}">
-  <span class="dot dot-{{.State}}" title="{{.State}}"></span>
-  <span class="grow"><span class="ti">{{.Title}}</span>{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}
+  <span class="dot dot-{{.Status}}" title="{{.Status}}"></span>
+  <span class="grow"><span class="ti">{{.Title}}</span>{{if eq .Status "draft"}}<span class="pill">draft</span>{{end}}{{range .Labels}}<span class="label {{hue .}}">{{.}}</span>{{end}}
   <span class="meta">#{{.Number}} opened {{template "time" .CreatedAt}} by {{.Author}}{{with .PR}} · <code>{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</span></span>
   {{if .Comments}}<span class="when">{{plural .Comments "comment"}}</span>{{end}}
 </a></li>{{end}}</ul>{{template "pager" .}}

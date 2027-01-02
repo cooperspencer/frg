@@ -41,6 +41,7 @@ type prCmds struct {
 	Reject        issueCommentCmd    `cmd:"" help:"Request changes."`
 	RequestReview prRequestReviewCmd `cmd:"" name:"request-review" help:"Ask people to review a pull request, again if it has new commits."`
 	ToReview      prToReviewCmd      `cmd:"" name:"to-review" help:"List the pull requests that wait for your review."`
+	Ready         prReadyCmd         `cmd:"" help:"Mark a draft as ready for review, or turn a pull request into a draft (--undo)."`
 	Merge         prMergeCmd         `cmd:"" help:"Merge."`
 	Revert        prRevertCmd        `cmd:"" help:"Undo a merged pull request on its base branch."`
 	Pick          prPickCmd          `cmd:"" help:"Cherry-pick a merged pull request onto another branch (a backport)."`
@@ -87,7 +88,7 @@ func (x *issueListCmd) Run(c *CLI) error {
 	}
 	for _, i := range is {
 		if x.prs {
-			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\n", i.Number, i.State, i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, ts(i.UpdatedAt))
+			fmt.Fprintf(w, "%d\t%s\t%s\t%s→%s\t%s\t%s\n", i.Number, i.Status(), i.Title, i.PR.HeadBranch, i.PR.BaseBranch, i.Author, ts(i.UpdatedAt))
 		} else {
 			fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", i.Number, i.State, i.Title, i.Author, ts(i.UpdatedAt))
 		}
@@ -128,7 +129,7 @@ func (x *issueViewCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(c.Out, "#%d %s [%s]\nby %s on %s\n", i.Number, i.Title, i.State, i.Author, ts(i.CreatedAt))
+	fmt.Fprintf(c.Out, "#%d %s [%s]\nby %s on %s\n", i.Number, i.Title, i.Status(), i.Author, ts(i.CreatedAt))
 	if len(i.Labels) > 0 {
 		fmt.Fprintf(c.Out, "labels: %s\n", strings.Join(i.Labels, ", "))
 	}
@@ -167,6 +168,11 @@ func (x *issueViewCmd) Run(c *CLI) error {
 			if i.State == "open" {
 				for _, b := range c.F.MergeBlockers(c.Ctx, c.User, r, i, st) {
 					fmt.Fprintf(c.Out, "  blocked: %s\n", b)
+				}
+				if a, err := c.F.AutoMergeState(c.Ctx, c.User, r, i, st); err != nil {
+					return err
+				} else if a.Set != nil {
+					fmt.Fprintf(c.Out, "  merges automatically (%s) when its checks pass, asked for by %s\n", a.Set.Method, a.Set.User)
 				}
 			}
 		}
@@ -408,6 +414,7 @@ type prCreateCmd struct {
 	Base   string `help:"Base branch (default: the target's default branch)."`
 	Title  string `short:"t" help:"Title (default: the first commit's subject)."`
 	Body   string `short:"b" help:"Description (- reads stdin)."`
+	Draft  bool   `help:"Open it as a draft, which can't be merged yet."`
 	Into   string `placeholder:"owner/name" help:"Target repository (default: the parent of a fork, else the same repository)."`
 	Repo   string `arg:"" help:"owner/name of the head branch"`
 	Branch string `arg:"" name:"head-branch"`
@@ -432,11 +439,33 @@ func (x *prCreateCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	i, err := c.F.OpenPR(c.Ctx, c.User, target, x.Base, head, x.Branch, x.Title, b)
+	i, err := c.F.CreatePR(c.Ctx, c.User, target, x.Base, head, x.Branch, x.Title, b, x.Draft)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(c.Out, "opened %s PR #%d: %s\n", target.FullName(), i.Number, i.Title)
+	return nil
+}
+
+type prReadyCmd struct {
+	Undo   bool   `help:"Turn it into a draft."`
+	Repo   string `arg:"" help:"owner/name"`
+	Number string `arg:""`
+}
+
+func (x *prReadyCmd) Run(c *CLI) error {
+	r, i, err := c.issue(x.Repo, x.Number, store.AccessRead)
+	if err != nil {
+		return err
+	}
+	if err := c.F.SetDraft(c.Ctx, c.User, r, i, x.Undo); err != nil {
+		return err
+	}
+	if x.Undo {
+		fmt.Fprintf(c.Out, "#%d is a draft\n", i.Number)
+	} else {
+		fmt.Fprintf(c.Out, "#%d is ready for review\n", i.Number)
+	}
 	return nil
 }
 
@@ -512,6 +541,9 @@ func (prToReviewCmd) Run(c *CLI) error {
 type prMergeCmd struct {
 	Method string `default:"merge" enum:"merge,squash,ff" help:"merge, squash or ff."`
 	Head   string `placeholder:"SHA" help:"Merge only this full commit (pr view shows it). Fails if there is a newer one."`
+	Auto   bool   `xor:"auto" help:"Merge as soon as the checks pass and nothing else is in the way. New commits cancel it."`
+	Cancel bool   `xor:"auto" help:"Cancel the automatic merge."`
+	Delete bool   `name:"delete-branch" help:"Delete the pull request's branch after merging."`
 	Repo   string `arg:"" help:"owner/name"`
 	Number string `arg:""`
 }
@@ -521,12 +553,31 @@ func (x *prMergeCmd) Run(c *CLI) error {
 	if err != nil {
 		return err
 	}
-	sha, err := c.F.MergePRHead(c.Ctx, c.User, r, i, x.Method, strings.ToLower(x.Head))
-	if err != nil {
-		return err
+	if x.Cancel {
+		if err := c.F.CancelAutoMerge(c.Ctx, c.User, r, i); err != nil {
+			return err
+		}
+		fmt.Fprintf(c.Out, "#%d no longer merges automatically\n", i.Number)
+		return nil
 	}
-	fmt.Fprintf(c.Out, "merged #%d as %s\n", i.Number, short(sha, 8))
-	return nil
+	o := forge.MergeOptions{Method: x.Method, Head: x.Head, DeleteBranch: x.Delete}
+	var sha string
+	if x.Auto {
+		var waits []string
+		if sha, waits, err = c.F.MergeWhenReady(c.Ctx, c.User, r, i, o); err == nil && sha == "" {
+			fmt.Fprintf(c.Out, "#%d merges automatically when its checks pass. It waits for:\n", i.Number)
+			for _, w := range waits {
+				fmt.Fprintf(c.Out, "  %s\n", w)
+			}
+			return nil
+		}
+	} else {
+		sha, err = c.F.Merge(c.Ctx, c.User, r, i, o)
+	}
+	if sha != "" {
+		fmt.Fprintf(c.Out, "merged #%d as %s\n", i.Number, short(sha, 8))
+	}
+	return err
 }
 
 type prRevertCmd struct {

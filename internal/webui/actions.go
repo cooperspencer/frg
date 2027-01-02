@@ -263,6 +263,10 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if err := u.F.WithdrawReviewRequest(ctx, me, rp, i, r.PostFormValue("user")); err != nil {
 			return err
 		}
+	case action == "draft" && i.IsPR:
+		if err := u.F.SetDraft(ctx, me, rp, i, r.PostFormValue("on") != ""); err != nil {
+			return err
+		}
 	case action == "merge" && i.IsPR:
 		m := r.PostFormValue("method")
 		if m != "merge" && m != "squash" && m != "ff" {
@@ -272,13 +276,18 @@ func (u *UI) issueAction(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		if _, err := u.F.MergePRHead(ctx, me, rp, i, m, head); err != nil {
+		o := forge.MergeOptions{Method: m, Head: head, DeleteBranch: r.PostFormValue("delete") != ""}
+		if r.PostFormValue("when") == "ready" {
+			_, _, err = u.F.MergeWhenReady(ctx, me, rp, i, o)
+		} else {
+			_, err = u.F.Merge(ctx, me, rp, i, o)
+		}
+		if err != nil {
 			return err
 		}
-		if r.PostFormValue("delete") != "" && i.PR.HeadRepoID == rp.ID {
-			if err := u.F.DeleteBranch(ctx, me, rp, i.PR.HeadBranch); err != nil {
-				return fmt.Errorf("the pull request is merged, but its branch could not be deleted: %w", err)
-			}
+	case action == "cancel-merge" && i.IsPR:
+		if err := u.F.CancelAutoMerge(ctx, me, rp, i); err != nil {
+			return err
 		}
 	case (action == "revert" || action == "cherry-pick") && i.IsPR:
 		do := u.F.RevertPR
@@ -395,7 +404,7 @@ func (u *UI) newPull(w http.ResponseWriter, r *http.Request) error {
 	if r.Method == http.MethodPost {
 		var i *store.Issue
 		if d.Body, err = u.addFiles(r, rp, d.Body); err == nil {
-			i, err = u.F.OpenPR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body)
+			i, err = u.F.CreatePR(ctx, me, rp, d.Base, head, branch, d.Subject, d.Body, r.PostFormValue("draft") != "")
 		}
 		if err == nil {
 			return see(w, r, fmt.Sprintf("%s/pulls/%d", p.Repo.Path(), i.Number))

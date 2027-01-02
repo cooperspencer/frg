@@ -786,7 +786,7 @@ func (s *repoState) issuesTab(prs bool) *Tab {
 		is, _ := f.Store.ListIssues(c, s.repo.ID, store.IssueFilter{PRs: prs, State: fs, NoBody: true})
 		var rows []Row
 		for _, i := range is {
-			cols := []string{st.StatusIcon(i.State), st.Faint.Render(fmt.Sprint(i.Number)), st.Bold.Render(SanitizeLine(i.Title)) + labelsView(st, i.Labels)}
+			cols := []string{st.StatusIcon(i.Status()), st.Faint.Render(fmt.Sprint(i.Number)), st.Bold.Render(SanitizeLine(i.Title)) + labelsView(st, i.Labels)}
 			if prs {
 				br := i.PR.HeadBranch + " → " + i.PR.BaseBranch
 				if i.PR.HeadRepoID != s.repo.ID {
@@ -886,12 +886,13 @@ func (s *repoState) newPRForm(head string) Page {
 		{Label: "Into branch", Value: base},
 		{Label: "Title", Placeholder: "defaults to the head commit subject"},
 		{Label: "Description", Multiline: true},
+		{Label: "Draft", Checkbox: true, Placeholder: "not ready to be merged yet"},
 	}, func(v map[string]string) (tea.Cmd, error) {
 		baseRepo, _, err := f.ResolveRepo(c, s.ctx.User, v["Into repository"], store.AccessRead)
 		if err != nil {
 			return nil, err
 		}
-		i, err := f.OpenPR(c, s.ctx.User, baseRepo, v["Into branch"], s.repo, v["From branch"], v["Title"], v["Description"])
+		i, err := f.CreatePR(c, s.ctx.User, baseRepo, v["Into branch"], s.repo, v["From branch"], v["Title"], v["Description"], v["Draft"] == "true")
 		if err != nil {
 			return nil, err
 		}

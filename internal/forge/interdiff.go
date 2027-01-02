@@ -270,6 +270,9 @@ func (f *Forge) retargetStack(ctx context.Context, r *store.Repo, merged *store.
 			Summary: fmt.Sprintf("PR #%d now targets %s (#%d, which it was stacked on, was merged)", p.Number, merged.PR.BaseBranch, merged.Number)}); err != nil {
 			return err
 		}
+		if err := f.dropAutoMerge(ctx, r, p, c.ActorID, c.ID, "its target branch changed to "+merged.PR.BaseBranch, ""); err != nil {
+			return err
+		}
 		f.step("stack event")
 		if err := f.Store.SetPRBase(ctx, p.ID, merged.PR.BaseBranch); err != nil {
 			return err

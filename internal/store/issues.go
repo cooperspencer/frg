@@ -41,12 +41,22 @@ type PullRequest struct {
 	HeadSHA    string
 	MergeSHA   string
 	MergedBy   string
+	Draft      bool // not ready to be merged
+}
+
+// Status is the state to show: that of the issue, or "draft" for an open pull
+// request that is one.
+func (i *Issue) Status() string {
+	if i.PR != nil && i.PR.Draft && i.State == "open" {
+		return "draft"
+	}
+	return i.State
 }
 
 const issueSelect = `SELECT i.id, i.repo_id, i.number, COALESCE(i.author_id,0), COALESCE(u.name,'deleted'), i.title, i.body, i.state, i.is_pr, i.labels,
 	(SELECT COUNT(*) FROM comments c WHERE c.issue_id=i.id), i.created_at, i.updated_at,
 	COALESCE(p.head_repo_id,0), COALESCE(hu.name || '/' || hr.name,''), COALESCE(p.head_branch,''), COALESCE(p.base_branch,''),
-	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), i.board_column, i.board_pos
+	COALESCE(p.head_sha,''), COALESCE(p.merge_sha,''), COALESCE(mu.name,''), COALESCE(p.draft,0)=1, i.board_column, i.board_pos
 	FROM issues i LEFT JOIN users u ON u.id=i.author_id
 	LEFT JOIN pull_requests p ON p.issue_id=i.id
 	LEFT JOIN repos hr ON hr.id=p.head_repo_id LEFT JOIN users hu ON hu.id=hr.owner_id
@@ -58,7 +68,7 @@ func scanIssue(sc interface{ Scan(...any) error }) (*Issue, error) {
 	var c, u int64
 	var pr PullRequest
 	if err := sc.Scan(&i.ID, &i.RepoID, &i.Number, &i.AuthorID, &i.Author, &i.Title, &i.Body, &i.State, &i.IsPR, &labels,
-		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &i.BoardColumn, &i.BoardPos); err != nil {
+		&i.Comments, &c, &u, &pr.HeadRepoID, &pr.HeadRepo, &pr.HeadBranch, &pr.BaseBranch, &pr.HeadSHA, &pr.MergeSHA, &pr.MergedBy, &pr.Draft, &i.BoardColumn, &i.BoardPos); err != nil {
 		return nil, notFound(err)
 	}
 	if labels != "" {
@@ -107,8 +117,8 @@ func (s *Store) createIssue(ctx context.Context, repoID, authorID int64, title, 
 	}
 	id, _ := res.LastInsertId()
 	if pr != nil {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO pull_requests(issue_id,head_repo_id,head_branch,base_branch,head_sha) VALUES (?,?,?,?,?)`,
-			id, pr.HeadRepoID, pr.HeadBranch, pr.BaseBranch, pr.HeadSHA); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pull_requests(issue_id,head_repo_id,head_branch,base_branch,head_sha,draft) VALUES (?,?,?,?,?,?)`,
+			id, pr.HeadRepoID, pr.HeadBranch, pr.BaseBranch, pr.HeadSHA, b2i(pr.Draft)); err != nil {
 			return nil, err
 		}
 		if err := addCloses(ctx, tx, id, repoID, refs.Closing(body)); err != nil {
@@ -253,6 +263,22 @@ func (s *Store) SetIssueState(ctx context.Context, id int64, state string) (bool
 	return n > 0, err
 }
 
+// SetDraft changes whether an open pull request is a draft, and reports whether
+// it did.
+func (s *Store) SetDraft(ctx context.Context, issueID int64, draft bool) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE pull_requests SET draft=? WHERE issue_id=? AND draft<>?
+		AND EXISTS (SELECT 1 FROM issues i WHERE i.id=issue_id AND i.state='open')`, b2i(draft), issueID, b2i(draft))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE issues SET updated_at=? WHERE id=?`, now(), issueID)
+	return true, err
+}
+
 func (s *Store) SetPRHead(ctx context.Context, issueID int64, sha string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE pull_requests SET head_sha=? WHERE issue_id=?`, sha, issueID)
 	if err == nil {
@@ -268,6 +294,9 @@ func (s *Store) MarkMerged(ctx context.Context, issueID, userID int64, mergeSHA 
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx, `UPDATE pull_requests SET merge_sha=?, merged_by=? WHERE issue_id=?`, mergeSHA, orNull(userID), issueID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM auto_merges WHERE issue_id=?`, issueID); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE issues SET state='merged', updated_at=? WHERE id=?`, now(), issueID); err != nil {

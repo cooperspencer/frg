@@ -198,6 +198,7 @@ in a browser: `https://git.example.com/acme/api` shows a repository, and a paste
   [Mentions and notifications](#mentions-and-notifications).
 - Ask people to review a pull request, and see in your inbox which ones wait for you. See
   [Asking for reviews](#asking-for-reviews).
+- *Merge when checks pass* merges a pull request automatically. See [Merging when checks pass](#merging-when-checks-pass).
 - Conflicts of a pull request can be resolved on its page, without JavaScript too. See
   [Resolving merge conflicts](#resolving-merge-conflicts).
 - *Sessions* in the account menu lists the browsers signed in to your account and signs them out. A
@@ -239,7 +240,7 @@ ssh -p 23231 host repo revert acme/api 3f2a9c1                   # undo a commit
 ssh -p 23231 host pr revert --pr acme/api 4                     # undo a merged PR through a new PR
 ssh -p 23231 host repo pick --branch release/1.x acme/api 3f2a9c1   # cherry-pick a commit (keeps its author)
 ssh -p 23231 host pr pick --pr --branch release/1.x acme/api 4      # backport a merged PR through a new PR
-ssh -p 23231 host pr create acme/api my-branch           # from a fork: targets the parent
+ssh -p 23231 host pr create acme/api my-branch           # from a fork: targets the parent; --draft if it isn't finished
 ssh -p 23231 host pr view acme/api 4
 ssh -p 23231 host pr revisions acme/api 4                       # every push, incl. force pushes / jj rewrites
 ssh -p 23231 host pr interdiff -p acme/api 4 2 3                # what changed from revision 2 to 3
@@ -248,6 +249,7 @@ ssh -p 23231 host pr resolve --keep-head a.go --keep-base go.sum acme/api 4   # 
 ssh -p 23231 host pr request-review acme/api 4 bob carol        # ask them to review it (again, after new commits)
 ssh -p 23231 host pr to-review                                  # pull requests that wait for your review
 ssh -p 23231 host pr merge --method squash acme/api 4
+ssh -p 23231 host pr merge --auto acme/api 4                    # as soon as its checks pass
 ssh -p 23231 host pr merge --head <full SHA> acme/api 4         # only the commit you looked at (also: pr approve)
 ssh -p 23231 host ci runs acme/api                       # --pr 4: those of pull request #4
 ssh -p 23231 host ci logs -f acme/api 17                 # stream logs of all jobs of run #17
@@ -1348,6 +1350,20 @@ Each event is there once, even if several reasons apply. *Unwatch* an issue or p
 somebody mentions you, and *Watch* one that you don't take part in: beside it in the web UI, `w` in the TUI,
 `issue watch acme/api 12 [off]` (or `pr watch`) over SSH and `PUT`/`DELETE …/issues/{n}/watch` in the API.
 
+### Draft pull requests
+
+Open a pull request as a draft to show work that isn't finished. Its pipelines run and people can comment and review
+as usual, but nobody can merge it, not even admins who may bypass the branch protection. Lists show it as *draft*.
+
+- **Web UI**: *Create draft* on the page for a new pull request, *Ready for review* on its page, and *Turn into a draft*
+  beside an open one.
+- **TUI**: the *Draft* box when opening one, `D` to change it.
+- **SSH**: `pr create --draft acme/api my-branch`, `pr ready [--undo] acme/api 4`.
+- **API**: `draft` in `POST …/pulls` and `PATCH …/pulls/{n}`.
+
+The author and everyone with write access can change it. Who takes part is notified when it is ready. Turning a pull
+request into a draft cancels a request to [merge it when its checks pass](#merging-when-checks-pass).
+
 ### Asking for reviews
 
 The author of an open pull request and everyone with write access can ask people to review it. Those need write
@@ -1366,6 +1382,25 @@ Nobody is notified twice about the same version. Taking a request back needs wri
 A request doesn't block merging. To require reviews, set the number of approvals in the
 [branch protection](#branch-protection). Authors without write access, as with a fork, aren't shown whom they can
 ask: they have to know the name.
+
+### Merging when checks pass
+
+If a pull request still waits for its pipelines or approvals, *Merge when checks pass* merges it as soon as it can be.
+You need to be allowed to merge it yourself.
+
+- **Web UI**: the button is where you merge. The box then shows who asked for it and what it still waits for.
+- **TUI**: `m`, then *When*.
+- **SSH**: `pr merge --auto [--method squash] [--delete-branch] acme/api 4`, `pr merge --cancel acme/api 4`.
+- **API**: `PUT` and `DELETE …/pulls/{n}/auto-merge`.
+
+It waits until every pipeline of the latest commit succeeded, required or not, nobody's latest review requests
+changes, and the [branch protection](#branch-protection) is satisfied. Admins who may bypass the protection have to
+merge by hand to do so. If there is nothing to wait for, it merges at once.
+
+After a failed pipeline, it goes on waiting: retry the pipeline, or push a fix. New commits cancel the request, as nobody
+has agreed to merge those. So do a conflict, another target branch, closing the pull request, and losing the
+right to merge. You are told in your inbox when it is merged, cancelled by something else than you, or a pipeline
+fails.
 
 ### Resolving merge conflicts
 
@@ -1460,7 +1495,8 @@ ssh -p 23231 host webhook deliveries acme/api 1
 ssh -p 23231 host webhook redeliver acme/api 1 42
 ```
 
-- **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`),
+- **Events**: `push`, `tag`, `pull_request` (`opened`, `updated`, `closed`, `reopened`, `merged`,
+  `ready_for_review`, `converted_to_draft`),
   `issue` (`opened`, `closed`, `reopened`), `comment` (`created`, on issues and pull requests,
   including reviews) and `pipeline` (`finished`), or `all`. Default is `push`. `ping` is sent on
   demand to verify connectivity.

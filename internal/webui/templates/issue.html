@@ -1,7 +1,7 @@
 {{define "content"}}
 {{$i := .Issue}}{{$url := path (printf "%s/%s/%d" .Repo.Path .Repo.Tab $i.Number)}}
 <div class="ih"><h1>{{$i.Title}} <span class="no">#{{$i.Number}}</span></h1>
-<p class="meta">{{template "state" $i}} {{$i.Author}} opened this {{template "time" $i.CreatedAt}}{{with $i.PR}} · <code>{{if ne .HeadRepo $.Repo.FullName}}{{.HeadRepo}}:{{end}}{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</p></div>
+<p class="meta">{{template "state" (dict "State" $i.Status)}} {{$i.Author}} opened this {{template "time" $i.CreatedAt}}{{with $i.PR}} · <code>{{if ne .HeadRepo $.Repo.FullName}}{{.HeadRepo}}:{{end}}{{.HeadBranch}}</code> → <code>{{.BaseBranch}}</code>{{end}}</p></div>
 {{if and .CanEdit (not .View)}}<details class="edit"><summary class="btn">Edit</summary>
 <form method="post" action="{{$url}}/edit" class="form card pad" enctype="multipart/form-data">
   <label>Title<input name="title" value="{{$i.Title}}" required autocomplete="off"></label>
@@ -68,16 +68,25 @@
     </div>
     {{end}}
   </section>{{end}}
-  {{if and .Status (eq $i.State "open") .Repo.CanWrite}}
-  <section id="merge" data-ci="{{.Status.HeadSHA}}" class="card pad merge{{if and .Status.Mergeable (not .Blockers)}} ready{{end}}">
+  {{if eq $i.Status "draft"}}
+  <section class="card pad merge"><p><b>This is a draft</b></p><p class="meta">It can't be merged until it is marked as ready for review.</p>
+    {{if .CanEdit}}<form method="post" action="{{$url}}/draft" class="bar"><span class="grow"></span><button class="btn primary">Ready for review</button></form>{{end}}
+  </section>
+  {{else if and .Status (eq $i.State "open") (or .Repo.CanWrite .Auto.Set)}}
+  <section id="merge" data-ci="{{.Status.HeadSHA}}" class="card pad merge{{if and .Status.Mergeable (not .Blockers) (not .Auto.Set)}} ready{{end}}">
+    {{if .Auto.Set}}<p><b>Merges automatically when its checks pass</b></p>
+    <p class="meta">{{.Auto.Set.User}} asked for it {{ago .Auto.Set.CreatedAt}}: {{if eq .Auto.Set.Method "squash"}}squash into one commit{{else if eq .Auto.Set.Method "ff"}}fast-forward{{else}}merge commit{{end}}{{if .Auto.Set.DeleteBranch}}, then delete {{$i.PR.HeadBranch}}{{end}}. New commits cancel it.</p>
+    {{with .Auto.Waits}}<p>Still waiting:</p><ul>{{range .}}<li>{{.}}</li>{{end}}</ul>{{end}}
+    {{if .Repo.CanWrite}}<form method="post" action="{{$url}}/cancel-merge" class="bar"><span class="grow"></span><button class="btn">Cancel automatic merge</button></form>{{end}}
+    {{else}}{{$now := and .Status.Mergeable (not .Blockers)}}
     {{if .Blockers}}<p><b>Can't be merged yet</b></p><ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>
     {{else if .Status.Conflicts}}<p><b>Conflicts with {{$i.PR.BaseBranch}}</b></p><p class="meta">Merge or rebase onto <code>{{$i.PR.BaseBranch}}</code> locally, resolve them and push{{if .Resolve}}, or do it here{{end}}.</p>
     {{else if not .Status.Mergeable}}<p><b>Can't be merged right now</b></p>
-    {{else}}{{if and .Status.Checks (not .Status.ChecksOK)}}<p class="meta">{{if .Status.ChecksDone}}Some checks failed.{{else}}Checks are still running.{{end}} They aren't required, so you can merge anyway.</p>{{end}}
-    <form method="post" action="{{$url}}/merge" class="bar"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
+    {{else if and .Status.Checks (not .Status.ChecksOK)}}<p class="meta">{{if .Status.ChecksDone}}Some checks failed.{{else}}Checks are still running.{{end}} They aren't required, so you can merge anyway.</p>{{end}}
+    {{if or $now .Auto.Offer}}<form method="post" action="{{$url}}/merge" class="bar"><input type="hidden" name="head" value="{{.Status.HeadSHA}}">
       <select name="method" aria-label="Merge method"><option value="merge">Merge commit</option><option value="squash">Squash into one commit</option><option value="ff">Fast-forward</option></select>
       {{if eq $i.PR.HeadRepoID .Repo.ID}}<label class="check"><input type="checkbox" name="delete" value="1"> Delete {{$i.PR.HeadBranch}}</label>{{end}}
-      <span class="grow"></span><button class="btn good">Merge pull request</button></form>{{end}}
+      <span class="grow"></span>{{if .Auto.Offer}}<button class="btn{{if not $now}} primary{{end}}" name="when" value="ready">Merge when checks pass</button>{{end}}{{if $now}}<button class="btn good">Merge pull request</button>{{end}}</form>{{end}}{{end}}
   </section>{{end}}
   {{if .Resolve}}<p><a class="btn primary" href="{{$url}}/conflicts">Resolve conflicts</a></p>{{end}}
   {{with .Apply}}{{template "apply" dict "Form" . "To" $url "What" "this pull request"}}{{end}}
@@ -89,7 +98,8 @@
 </div>
 <aside class="side">
   {{with .Status}}
-  {{if eq $i.State "open"}}<h2>Merge</h2><p>{{if .Conflicts}}<span class="bad-t">Conflicts</span> in {{range $n, $c := .Conflicts}}{{if $n}}, {{end}}<code>{{$c}}</code>{{end}}{{else if .Mergeable}}<span class="ok-t">No conflicts</span> with <code>{{$i.PR.BaseBranch}}</code>{{else}}Can't be merged right now.{{end}}</p>{{end}}
+  {{if eq $i.State "open"}}<h2>Merge</h2><p>{{if .Conflicts}}<span class="bad-t">Conflicts</span> in {{range $n, $c := .Conflicts}}{{if $n}}, {{end}}<code>{{$c}}</code>{{end}}{{else if .Mergeable}}<span class="ok-t">No conflicts</span> with <code>{{$i.PR.BaseBranch}}</code>{{else}}Can't be merged right now.{{end}}</p>
+  {{if and $.CanEdit (ne $i.Status "draft")}}<form method="post" action="{{$url}}/draft"><input type="hidden" name="on" value="1"><button class="btn sm">Turn into a draft</button></form>{{end}}{{end}}
   <h2>Reviews</h2>
   {{if or .Approvals .Changes .Waiting}}<ul class="facts rvs">{{range .Approvals}}<li><span><span class="ok-t">{{.}}</span> approved</span></li>{{end}}{{range .Changes}}<li><span><span class="bad-t">{{.}}</span> requested changes</span>{{if and $.AskOK (ne . $.Me.Name) (not (has $.Status.Waiting .))}}<form method="post" action="{{$url}}/ask-review"><input type="hidden" name="reviewers" value="{{.}}"><button class="btn sm" aria-label="Ask {{.}} again">Ask again</button></form>{{end}}</li>{{end}}
   {{range .Waiting}}<li><span>Waiting for <b>{{.}}</b></span>{{if $.Repo.CanWrite}}<form method="post" action="{{$url}}/withdraw-review"><input type="hidden" name="user" value="{{.}}"><button class="btn sm" aria-label="No longer ask {{.}}">Withdraw</button></form>{{end}}</li>{{end}}</ul>{{else}}<p class="none">None yet.</p>{{end}}

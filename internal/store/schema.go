@@ -1447,4 +1447,25 @@ CREATE TABLE issue_watches (
 CREATE INDEX issue_watches_user ON issue_watches(user_id);
 ALTER TABLE notifications ADD COLUMN reason TEXT NOT NULL DEFAULT '';
 `,
+	// 63: pull requests to merge once their checks pass: who asked for it, with
+	// which rights, and for which commit and target branch.
+	`
+CREATE TABLE auto_merges (
+	issue_id      INTEGER PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+	user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	scopes        TEXT NOT NULL,
+	repos         TEXT NOT NULL,
+	method        TEXT NOT NULL,
+	head_sha      TEXT NOT NULL,
+	base_branch   TEXT NOT NULL,
+	delete_branch INTEGER NOT NULL,
+	created_at    INTEGER NOT NULL
+);
+CREATE INDEX auto_merges_user ON auto_merges(user_id);
+CREATE INDEX auto_merges_head ON auto_merges(head_sha);
+`,
+	// 64: pull requests that aren't ready to be merged
+	`
+ALTER TABLE pull_requests ADD COLUMN draft INTEGER NOT NULL DEFAULT 0;
+`,
 }

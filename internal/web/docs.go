@@ -29,7 +29,8 @@ without them and always set X-Total-Count. All bodies are JSON. Errors are {"err
     GET    /api/v1/users/{name}/heatmap         contributions of the last year in 15-minute buckets:
                                                 [{timestamp, contributions}] (readable repos only)
     GET    /api/v1/notifications                your inbox; reason is watching (the repository), takes_part
-                                                (in the issue or pull request), mentioned or review (asked for one)
+                                                (in the issue or pull request), mentioned, review (asked for one)
+                                                or auto_merge (you asked to merge it when its checks pass)
     GET    /api/v1/user/orgs                    organizations you belong to, with your role
                                                 (site admins: ?all=true for every organization)
     POST   /api/v1/orgs                         {name, full_name?}  you become its owner
@@ -74,6 +75,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 | RequestReviews | POST .../pulls/{n}/review-requests | issues:write | yes | yes | yes |
 | WithdrawReviewRequest | DELETE .../pulls/{n}/review-requests/{user} | issues:write | yes | yes | yes |
 | ReviewsWanted | GET /api/v1/user/review-requests | issues:read | yes | yes | yes |
+| SetDraft | PATCH .../pulls/{n} | issues:write | yes | yes | yes |
+| MergeWhenReady | PUT .../pulls/{n}/auto-merge | issues:write code:write | yes | yes | yes |
+| CancelAutoMerge | DELETE .../pulls/{n}/auto-merge | issues:write | yes | yes | yes |
 | MergeBlockers | GET .../pulls/{n} | issues:read | yes | yes | yes |
 | Webhooks | GET .../hooks | admin | yes | yes | yes |
 | AddWebhook | POST .../hooks | admin | yes | yes | yes |
@@ -251,7 +255,9 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
 
 ## Pull requests
     GET    .../pulls?state=
-    POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?}
+    POST   .../pulls                            {head: "branch" | "owner/fork:branch", base?, title?, body?, draft?}
+    PATCH  .../pulls/{n}                        {title?, body?, state?, labels?, draft?}  a draft can't be merged;
+                                                false marks it as ready for review
     GET    .../pulls/{n}                        includes mergeability, files, reviews, checks, reports, merge_blockers,
                                                 merge_result_pipelines, base_sha, merge_result_sha, merge_result_stale,
                                                 closes_issues (from "Closes #12" in the body)
@@ -264,7 +270,11 @@ expanded jobs with warnings or errors by file. GET pulls/{n} includes merge_bloc
                                                 hadn't been asked about, or approved, this version yet
     DELETE .../pulls/{n}/review-requests/{user} needs write access
     GET    /api/v1/user/review-requests         open pull requests that wait for your review
-    POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?}
+    POST   .../pulls/{n}/merge                  {method: merge|squash|ff, head_sha?, delete_branch?}
+    PUT    .../pulls/{n}/auto-merge             the same, but as soon as the checks pass and nothing else is in the way.
+                                                Returns merged and sha, or waiting_for. New commits cancel it.
+                                                GET pulls/{n} has it as auto_merge
+    DELETE .../pulls/{n}/auto-merge             cancel that
                                                 head_sha = the head you looked at: 409 if there is a
                                                 newer one. Files with "truncated": true aren't shown in full
     GET    .../pulls/{n}/conflicts              head_sha, base_sha and files: path, text (with conflict markers) and

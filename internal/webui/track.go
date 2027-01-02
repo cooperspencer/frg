@@ -135,9 +135,10 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 		CanEdit   bool // the author, or someone with write access
 		Reviewer  bool // may approve or request changes
 		Blockers  []string
-		Watching  bool     // the viewer is told of what happens here
-		AskOK     bool     // may ask for reviews
-		Reviewers []string // whom to suggest for that
+		Auto      *forge.AutoMergeState // merging it later
+		Watching  bool                  // the viewer is told of what happens here
+		AskOK     bool                  // may ask for reviews
+		Reviewers []string              // whom to suggest for that
 		Lanes     []forge.BoardLane
 		Lane      int64 // the column the issue is in
 
@@ -230,6 +231,9 @@ func (u *UI) issue(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 			data.Resolve = len(st.Conflicts) > 0 && u.F.MayResolve(ctx, p.Me, i)
+			if data.Auto, err = u.F.AutoMergeState(ctx, p.Me, p.Repo.Repo, i, st); err != nil {
+				return err
+			}
 			if i.State == "open" && p.Repo.CanWrite() {
 				data.Blockers = u.F.MergeBlockers(ctx, p.Me, p.Repo.Repo, i, st)
 			}
