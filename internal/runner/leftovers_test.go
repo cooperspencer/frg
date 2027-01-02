@@ -145,9 +145,7 @@ func TestPullImage(t *testing.T) {
 				pull = "echo 'trying'; echo 'no such image' >&2; exit 1"
 			}
 			docker := filepath.Join(dir, "docker")
-			if err := os.WriteFile(docker, []byte("#!/bin/sh\ncase $1 in\nimage) cat '"+here+"' ;;\npull) echo pull >> '"+calls+"'; "+pull+" ;;\nesac\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			writeScript(t, docker, "#!/bin/sh\ncase $1 in\nimage) cat '"+here+"' ;;\npull) echo pull >> '"+calls+"'; "+pull+" ;;\nesac\n")
 			d := &dockerExecutor{bin: docker, image: c.image, pull: c.pull}
 			var out strings.Builder
 			err := d.pullImage(t.Context(), io.Writer(&out), d.image)

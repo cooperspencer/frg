@@ -47,9 +47,7 @@ network) [ "$2" = ls ] && echo n1 ;;
 esac
 exit 0
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, bin, script)
 	return bin, calls
 }
 

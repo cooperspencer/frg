@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/cooperspencer/frg/internal/ci"
@@ -19,6 +20,19 @@ import (
 // because /workspace is this very checkout when the tests are a job of frg's CI.
 func skipEmptyWorkspace(file string) string {
 	return `case "$*" in *"` + emptyWorkspace + `"*) printf '%s\n' "$*" > "` + file + `"; exit 0 ;; esac`
+}
+
+// writeScript writes a program that the test runs. A process that another test
+// starts at that moment would inherit the open file, and Linux refuses to run a
+// file that is open for writing ("text file busy"): so none starts meanwhile.
+func writeScript(t *testing.T, file, script string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(file, []byte(script), 0o755)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // wantEmptyWorkspace checks that Stop asked for the cleanup.
@@ -86,9 +100,7 @@ case "$cmd" in
     ;;
 esac
 `
-	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fakeDocker, script)
 
 	t.Setenv("FRG_RUNNER_TOKEN", "fgr_host_runner_secret")
 	t.Setenv("DOCKER_HOST", "")
@@ -233,9 +245,7 @@ case "$1" in
   run) printf '%s\n' "$@" > "` + argsDump + `"; exit 0 ;;
 esac
 `
-	if err := os.WriteFile(fakeDocker, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, fakeDocker, script)
 
 	d := &dockerExecutor{
 		bin:     fakeDocker,
@@ -385,9 +395,7 @@ func TestDockerCleanupLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o700) })
-	if err := os.WriteFile(docker, []byte("#!/bin/sh\necho \"$*\" >> '"+calls+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeScript(t, docker, "#!/bin/sh\necho \"$*\" >> '"+calls+"'\n")
 	d := &dockerExecutor{bin: docker, name: "job", image: "alpine:3", ws: ws, network: "ci", memory: "64m", cpus: "1", pidsLimit: 50, capDrop: []string{"ALL"}}
 	if err := d.Start(t.Context(), io.Discard); err != nil {
 		t.Fatal(err)
