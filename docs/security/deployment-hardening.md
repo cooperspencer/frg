@@ -47,6 +47,7 @@ This guide provides concrete production hardening recommendations for running FR
 - **Bind `http.listen` to loopback (`127.0.0.1:23232`)** when the reverse proxy runs on the same host, so FRG's plaintext HTTP listener is never exposed directly to the network.
 - **Configure `http.trusted_proxies`** with the exact CIDR(s) of your reverse proxy (e.g., `["127.0.0.1/32"]` or your ingress subnet) so FRG extracts real client IPs from `X-Forwarded-For` for per-IP rate limiting (including IPv6 `/64` bucketing) and accurate `audit_logs.remote_ip` attribution, without trusting spoofed headers from untrusted peers.
 - **Apply edge rate limiting** at your reverse proxy on `/-/login`, `/-/auth/oidc/*`, `/api/v1/runner/register`, and `/api/v1/search/code` in addition to FRG's built-in rate limiter.
+- **SSH logins** are limited by address: clients can offer 30 keys at once, and one more every two seconds. A login with a registered key gives back what its connection used, so only keys that don't lead to an account count. People behind one address share the limit.
 - **Set proxy upload limits** (`client_max_body_size`) consistent with your configured `packages.max_blob_mb`, `lfs.max_object_mb`, `attachments.max_file_mb`, `git.max_pack_mb`, and `ci.max_artifact_mb`.
 - **Do not forward untrusted `Host` or `X-Forwarded-Proto` headers** from external clients; overwrite them at the TLS reverse proxy.
 

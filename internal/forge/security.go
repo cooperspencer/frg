@@ -100,6 +100,8 @@ func (f *Forge) TrackSSHConnection(delta int64) { f.secMetrics.sshActive.Add(del
 const (
 	maxIPRateBuckets   = 8192
 	maxUserRateBuckets = 4096
+
+	sshAuthBurst = 30 // keys an address may offer at once
 )
 
 type rateBucket struct {
@@ -186,6 +188,16 @@ func (rl *rateLimiter) allow(key string, burst int, refillPerSec float64, perUse
 	b.tokens -= 1.0
 	m[key] = b
 	return true
+}
+
+// refund puts n tokens back into the bucket of an IP-keyed scope.
+func (rl *rateLimiter) refund(key string, burst, n int) {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if b, ok := rl.ipBuckets[key]; ok {
+		b.tokens = min(b.tokens+float64(n), float64(burst))
+		rl.ipBuckets[key] = b
+	}
 }
 
 // ClientIP extracts a normalized host IP from RemoteAddr (host:port or bare IP).
@@ -288,7 +300,7 @@ func (f *Forge) AllowAuthRequest(scope, key string) bool {
 	case "runner-register":
 		ok = f.rateLimit.allow(bucketKey, 10, 0.1, false)
 	case "ssh-auth", "ssh-kbd":
-		ok = f.rateLimit.allow(bucketKey, 30, 0.5, false)
+		ok = f.rateLimit.allow(bucketKey, sshAuthBurst, 0.5, false)
 	case "token-fail":
 		ok = f.rateLimit.allow(bucketKey, 30, 0.25, false)
 	case "search":
@@ -300,6 +312,13 @@ func (f *Forge) AllowAuthRequest(scope, key string) bool {
 		f.secMetrics.incRateLimit(scope)
 	}
 	return ok
+}
+
+// RefundSSHAuth gives back the n attempts that a connection from ip took until
+// it logged in. SSH clients offer their keys one after the other, so that
+// without it a few quick git commands lock out somebody who has several.
+func (f *Forge) RefundSSHAuth(ip string, n int) {
+	f.rateLimit.refund("ssh-auth:"+rateLimitIPKey(ip), sshAuthBurst, n)
 }
 
 // ------------------------------------------------------------------ structured persistent audit logs

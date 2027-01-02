@@ -86,6 +86,12 @@ func New(f *forge.Forge) (*Server, error) {
 		return nil, err
 	}
 	srv.HandshakeTimeout = sshHandshakeTimeout
+	srv.ServerConfigCallback = func(ctx ssh.Context) *gossh.ServerConfig {
+		return &gossh.ServerConfig{VerifiedPublicKeyCallback: func(_ gossh.ConnMetadata, key gossh.PublicKey, perms *gossh.Permissions, _ string) (*gossh.Permissions, error) {
+			s.keyProven(ctx, key)
+			return perms, nil
+		}}
+	}
 	srv.ChannelHandlers = map[string]ssh.ChannelHandler{"session": limitSessions(maxSSHSessions, ssh.DefaultSessionHandler)}
 	s.srv = srv
 	// Wire immediate session revocation hooks into Forge so suspending/deleting
@@ -178,11 +184,18 @@ func (s *Server) CloseKeySessions(keyID int64) {
 // they need it enabled. Otherwise the client sees a normal "Permission
 // denied (publickey)" and tries its next key.
 func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
+	tries, _ := ctx.Value(keyTriesKey{}).(*keyTries)
+	if tries == nil {
+		tries = new(keyTries)
+		ctx.SetValue(keyTriesKey{}, tries)
+	}
 	if !s.F.AllowAuthRequest("ssh-auth", forge.ClientIP(ctx.RemoteAddr().String())) {
 		s.F.AuditEvent(ctx, nil, "auth.ssh", "", "denied", forge.ClientIP(ctx.RemoteAddr().String()), "rate limited")
 		return false
 	}
+	tries.n++
 	if _, err := s.F.UserForKey(ctx, key); err == nil {
+		tries.registered = key
 		return true
 	} else if errors.Is(err, store.ErrAccountSuspended) {
 		s.F.AuditEvent(ctx, nil, "auth.ssh", forge.Fingerprint(key), "denied", forge.ClientIP(ctx.RemoteAddr().String()), "account suspended")
@@ -198,6 +211,26 @@ func (s *Server) allowKey(ctx ssh.Context, key ssh.PublicKey) bool {
 	}
 	s.F.Log.Debug().Str("fingerprint", forge.Fingerprint(key)).Str("remote", ctx.RemoteAddr().String()).Msg("ssh: rejected unknown key")
 	return false
+}
+
+type keyTriesKey struct{}
+
+// keyTries is what a connection has offered so far. Its keys are checked one
+// after the other.
+type keyTries struct {
+	n          int           // that counted towards the rate limit
+	registered ssh.PublicKey // the last one that belongs to an account
+}
+
+// keyProven is called once the client has shown that it holds key, and not only
+// offered it. Logging in to an account doesn't count towards the rate limit.
+// Keys without an account do, also if anonymous_read lets them in: anybody can
+// make those.
+func (s *Server) keyProven(ctx ssh.Context, key ssh.PublicKey) {
+	if t, _ := ctx.Value(keyTriesKey{}).(*keyTries); t != nil && t.registered != nil && ssh.KeysEqual(t.registered, key) {
+		s.F.RefundSSHAuth(forge.ClientIP(ctx.RemoteAddr().String()), t.n)
+		t.n = 0
+	}
 }
 
 func (s *Server) ListenAndServe() error {
