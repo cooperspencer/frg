@@ -459,10 +459,18 @@ main>.meta+.meta{margin-bottom:14px}
 .md img{max-width:100%;height:auto}
 .md hr{border:0;border-top:1px solid var(--border);margin:22px 0}
 
-.foot{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;padding-block:18px;color:var(--subtle);font-size:13px;border-top:1px solid var(--border)}
-.foot a{margin-left:auto}
-.foot button{padding:0;border:0;background:none;color:inherit;font:inherit;cursor:pointer}
-.foot button:hover{color:var(--text)}
+/* footer: a bar like the one at the top */
+.foot{background:var(--bar);border-top:1px solid var(--border);color:var(--subtle);font-size:13px}
+.foot-in{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 24px;padding-block:12px}
+.foot p{display:flex;flex-wrap:wrap;gap:0 12px;min-width:0;overflow-wrap:anywhere}
+.foot nav{display:flex;align-items:center}
+.foot nav>*{padding:0 12px;border:0;background:none;color:inherit;font:inherit;line-height:20px}
+.foot nav>:not([hidden])~*{border-left:1px solid var(--border)}
+.foot nav>:first-child:not([hidden]),.foot nav>[hidden]+*{padding-left:0}
+.foot nav>:last-child{padding-right:0}
+.foot button{cursor:pointer}
+.foot button:hover,.foot a:hover{color:var(--text)}
+.foot kbd{margin-left:4px}
 
 @media (max-width:860px){
   .cols,.runcols{grid-template-columns:minmax(0,1fr)}

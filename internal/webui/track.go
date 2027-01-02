@@ -638,3 +638,12 @@ func shortSHA(s string) string {
 	c := gitx.Commit{SHA: s}
 	return c.Short()
 }
+
+// shortVersion is the version of frg for the footer. A build without a tag can
+// have a whole commit ID as its version.
+func shortVersion(v string) string {
+	if isSHA(v) {
+		return shortSHA(v)
+	}
+	return v
+}

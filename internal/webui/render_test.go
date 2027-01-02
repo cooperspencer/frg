@@ -298,3 +298,16 @@ func TestSummarizeRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestShortVersion(t *testing.T) {
+	for v, want := range map[string]string{
+		"307e00ba502744aa0a6a54a2f966d288bbd75c41": "307e00ba",
+		"v1.4.0":                   "v1.4.0",
+		"v1.4.0-12-g307e00b-dirty": "v1.4.0-12-g307e00b-dirty",
+		"dev":                      "dev",
+	} {
+		if got := shortVersion(v); got != want {
+			t.Errorf("%s: %q, want %q", v, got, want)
+		}
+	}
+}

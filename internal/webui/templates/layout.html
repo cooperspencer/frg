@@ -34,10 +34,14 @@
 {{if .Saved}}<p class="saved" role="status">Done.</p>{{end}}
 {{block "content" .}}{{end}}
 </main>
-<footer class="wrap foot">
-  {{with .Version}}<span>frg {{.}}</span>{{end}}
-  <button type="button" data-palette-open hidden>Commands and shortcuts <kbd data-mod="K">Ctrl K</kbd></button>
-  <a href="/api/v1/docs">API</a>
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p>Powered by frg{{with .Version}} <span title="{{.}}">Version: {{version .}}</span>{{end}}</p>
+    <nav aria-label="Footer">
+      <button type="button" data-palette-open hidden>Commands and shortcuts <kbd data-mod="K">Ctrl K</kbd></button>
+      <a href="/api/v1/docs">API</a>
+    </nav>
+  </div>
 </footer>
 {{/* filled by app.js; without it, it stays closed */}}<dialog class="pal" aria-label="Command palette" data-palette>
   <input type="text" role="combobox" aria-expanded="true" aria-controls="pal-list" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false">

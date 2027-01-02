@@ -117,14 +117,14 @@ func TestWebPullRequestPipelines(t *testing.T) {
 	}
 
 	// who sees what
-	webVersion := "frg " + webui.Version
-	has(t, "footer", page, "<span>"+webVersion+"</span>")
+	webVersion := "Version: " + webui.Version
+	has(t, "footer", page, ">"+webVersion+"</span>")
 	code, body, _ := e.page(at + "/pipelines")
 	if code != http.StatusOK {
 		t.Errorf("anonymous: %d", code)
 	}
 	has(t, "anonymous", body, "compile", "waiting for a runner")
-	hasNot(t, "anonymous", body, "<span>"+webVersion+"</span>")
+	hasNot(t, "anonymous", body, ">"+webVersion+"</span>")
 
 	// the API and the command line list the same
 	var list []struct{ Number int64 }
