@@ -2113,8 +2113,9 @@ Replace the binary or image and restart. If the new version changes the database
 it, such as `frg.db.schema-21.bak`. Without enough room for the copy it doesn't start, and changes nothing. Delete old
 copies once you are happy with the upgrade; they hold everything the database does.
 
-An older frg refuses a database that a newer one has upgraded. To go back, stop the server, delete `frg.db-wal` and
-`frg.db-shm`, replace `frg.db` with the copy and start the old version. What happened since the upgrade is lost.
+An older frg refuses a database that a newer one has upgraded. Only v1.0.0 doesn't check that, so never start it
+with one. To go back, stop the server, delete `frg.db-wal` and `frg.db-shm`, replace `frg.db` with the copy and start
+the old version. What happened since the upgrade is lost.
 
 ### Upgrading from forge
 
